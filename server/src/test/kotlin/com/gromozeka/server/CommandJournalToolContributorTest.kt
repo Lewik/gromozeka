@@ -316,9 +316,63 @@ class CommandJournalToolContributorTest {
         assertEquals(1, secondEntries.size)
         assertFalse(firstEntries.single() == secondEntries.single())
 
-        val get = contributor.callbacks.single { it.definition.name == "grz_command_journal_get" }
-            .callResult(buildJsonObject { put("entry_id", entry.id.value) }.toString(), context)
-        assertFalse(get.isError)
+        val reportCall = journal.calls(entry.id).single()
+        val nestedCall = CommandJournal.Call(
+            id = CommandJournal.Call.Id("nested-call"),
+            entryId = entry.id,
+            parentId = reportCall.id,
+            sourceToolCallId = ContentItem.ToolCall.Id("nested-source"),
+            kind = CommandJournal.Call.Kind.TOOL,
+            toolName = "grz_read_file",
+            target = CommandJournal.Call.Target(),
+            createdAt = entry.createdAt + kotlin.time.Duration.parse("1s"),
+        )
+        journal.append(nestedCall)
+        val nestedEvent = CommandJournal.Event(
+            id = CommandJournal.Event.Id("nested-completed"),
+            entryId = entry.id,
+            callId = nestedCall.id,
+            sourceKey = "nested-completed",
+            kind = CommandJournal.Event.Kind.COMPLETED,
+            occurredAt = entry.createdAt + kotlin.time.Duration.parse("2s"),
+        )
+        journal.append(nestedEvent)
+        val getTool = contributor.callbacks.single { it.definition.name == "grz_command_journal_get" }
+        val firstGet = getTool.callResult(
+            buildJsonObject {
+                put("entry_id", entry.id.value)
+                put("call_limit", 1)
+                put("event_limit", 1)
+            }.toString(),
+            context,
+        )
+        assertFalse(firstGet.isError)
+        val firstDetails = assertNotNull(firstGet.structuredContent?.get("result")?.jsonObject)
+        val firstCalls = firstDetails.getValue("calls") as kotlinx.serialization.json.JsonArray
+        val firstEvents = firstDetails.getValue("events") as kotlinx.serialization.json.JsonArray
+        assertEquals(1, firstCalls.size)
+        assertEquals(1, firstEvents.size)
+        val callCursor = assertNotNull(firstDetails["nextCallCursor"]?.jsonObject)
+        val eventCursor = assertNotNull(firstDetails["nextEventCursor"]?.jsonObject)
+
+        val secondGet = getTool.callResult(
+            buildJsonObject {
+                put("entry_id", entry.id.value)
+                put("call_limit", 1)
+                put("event_limit", 1)
+                put("call_cursor", callCursor)
+                put("event_cursor", eventCursor)
+            }.toString(),
+            context,
+        )
+        assertFalse(secondGet.isError)
+        val secondDetails = assertNotNull(secondGet.structuredContent?.get("result")?.jsonObject)
+        assertEquals(nestedCall.id.value, (secondDetails.getValue("calls") as kotlinx.serialization.json.JsonArray)
+            .single().jsonObject.getValue("id").jsonPrimitive.content)
+        assertEquals(nestedEvent.id.value, (secondDetails.getValue("events") as kotlinx.serialization.json.JsonArray)
+            .single().jsonObject.getValue("id").jsonPrimitive.content)
+        assertEquals(null, secondDetails["nextCallCursor"])
+        assertEquals(null, secondDetails["nextEventCursor"])
 
         val read = contributor.callbacks.single { it.definition.name == "grz_command_journal_read_content" }
             .callResult(buildJsonObject { put("entry_id", entry.id.value) }.toString(), context)
@@ -479,22 +533,36 @@ class CommandJournalToolContributorTest {
         override suspend fun get(
             projectId: Project.Id,
             entryId: CommandJournal.Entry.Id,
+            callCursor: CommandJournal.CallCursor?,
+            eventCursor: CommandJournal.EventCursor?,
             callLimit: Int,
             eventLimit: Int,
         ): CommandJournal.EntryDetails? {
             val entry = entries[entryId]?.takeIf { it.projectId == projectId } ?: return null
-            val calls = calls(entryId)
-            val events = events(entryId)
-            val returnedCalls = calls.take(callLimit)
-            val returnedEvents = events.take(eventLimit)
+            val allCalls = calls(entryId).sortedWith(compareBy<CommandJournal.Call> { it.createdAt }.thenBy { it.id.value })
+            val callRows = allCalls.filter { call ->
+                callCursor == null || call.createdAt > callCursor.createdAt ||
+                    (call.createdAt == callCursor.createdAt && call.id.value > callCursor.callId.value)
+            }.take(callLimit + 1)
+            val returnedCalls = callRows.take(callLimit)
+            val allEventRows = eventValues.values.mapIndexed { index, event -> (index + 1L) to event }
+                .filter { it.second.entryId == entryId }
+            val eventRows = allEventRows.filter { (sequence, _) ->
+                eventCursor == null || sequence > eventCursor.appendSequence
+            }.take(eventLimit + 1)
+            val returnedEventRows = eventRows.take(eventLimit)
             return CommandJournal.EntryDetails(
                 entry = entry,
                 calls = returnedCalls,
-                events = returnedEvents,
-                callCount = calls.size.toLong(),
-                eventCount = events.size.toLong(),
-                callsTruncated = calls.size > returnedCalls.size,
-                eventsTruncated = events.size > returnedEvents.size,
+                events = returnedEventRows.map { it.second },
+                callCount = allCalls.size.toLong(),
+                eventCount = allEventRows.size.toLong(),
+                nextCallCursor = if (callRows.size > callLimit) returnedCalls.lastOrNull()?.let {
+                    CommandJournal.CallCursor(it.createdAt, it.id)
+                } else null,
+                nextEventCursor = if (eventRows.size > eventLimit) returnedEventRows.lastOrNull()?.let {
+                    CommandJournal.EventCursor(it.first)
+                } else null,
             )
         }
 

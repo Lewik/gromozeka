@@ -73,7 +73,7 @@ bounded UTF-8 limits. Its optional status and comment form one short status summ
 The following read tools remain on-demand and are discoverable through the ordinary tool catalog:
 
 - `grz_command_journal_search` — bounded project search with exact metadata filters;
-- `grz_command_journal_get` — entry metadata, bounded calls, and bounded lifecycle events;
+- `grz_command_journal_get` — entry metadata plus independently paged calls and lifecycle events;
 - `grz_command_journal_read_content` — paged text with a cursor that resumes within oversized content and preserves slice/range metadata;
 - `grz_command_journal_stats` — logical project counts plus physical Journal/database sizes; owner-only.
 

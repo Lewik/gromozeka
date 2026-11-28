@@ -86,31 +86,57 @@ class PostgresCommandJournalTest {
             )
             assertEquals(started, journal.append(started, listOf(output)))
             assertEquals(started, journal.append(started, listOf(output)))
+            val completed = CommandJournal.Event(
+                id = CommandJournal.Event.Id("completed-event"),
+                entryId = entry.id,
+                callId = root.id,
+                sourceKey = "command-task:task:completed",
+                kind = CommandJournal.Event.Kind.COMPLETED,
+                occurredAt = at + kotlin.time.Duration.parse("3s"),
+                commandTaskId = CommandTask.Id("task"),
+                exitCode = 0,
+            )
+            assertEquals(completed, journal.append(completed))
             assertEquals(root, journal.findCallByCommandTask(CommandTask.Id("task")))
-            assertEquals(listOf(started), journal.events(entry.id))
+            assertEquals(listOf(started, completed), journal.events(entry.id))
 
             val search = journal.search(
                 CommandJournal.SearchQuery(
                     projectId = entry.projectId,
                     conversationId = entry.conversationId,
-                    eventKind = CommandJournal.Event.Kind.STARTED,
+                    eventKind = CommandJournal.Event.Kind.COMPLETED,
                     limit = 1,
                 )
             )
             assertEquals(entry.id, search.entries.single().entry.id)
             assertEquals(root.id, search.entries.single().rootCall.id)
-            assertEquals(started.id, search.entries.single().latestEvent?.id)
+            assertEquals(completed.id, search.entries.single().latestEvent?.id)
             assertEquals(2, search.entries.single().callCount)
-            assertEquals(1, search.entries.single().eventCount)
+            assertEquals(2, search.entries.single().eventCount)
             assertEquals(null, search.nextCursor)
 
             assertNull(journal.get(Project.Id("other-project"), entry.id, callLimit = 1, eventLimit = 1))
             val details = assertNotNull(journal.get(entry.projectId, entry.id, callLimit = 1, eventLimit = 1))
             assertEquals(2, details.callCount)
-            assertEquals(1, details.eventCount)
-            assertEquals(1, details.calls.size)
-            assertEquals(true, details.callsTruncated)
-            assertEquals(false, details.eventsTruncated)
+            assertEquals(2, details.eventCount)
+            assertEquals(listOf(root), details.calls)
+            assertEquals(listOf(started), details.events)
+            val nextCallCursor = assertNotNull(details.nextCallCursor)
+            val nextEventCursor = assertNotNull(details.nextEventCursor)
+            val laterDetails = assertNotNull(
+                journal.get(
+                    projectId = entry.projectId,
+                    entryId = entry.id,
+                    callCursor = nextCallCursor,
+                    eventCursor = nextEventCursor,
+                    callLimit = 1,
+                    eventLimit = 1,
+                )
+            )
+            assertEquals(listOf(child), laterDetails.calls)
+            assertEquals(listOf(completed), laterDetails.events)
+            assertNull(laterDetails.nextCallCursor)
+            assertNull(laterDetails.nextEventCursor)
 
             assertNull(
                 journal.readContent(
@@ -170,7 +196,7 @@ class PostgresCommandJournalTest {
             val statistics = journal.statistics(entry.projectId)
             assertEquals(1, statistics.entryCount)
             assertEquals(2, statistics.callCount)
-            assertEquals(1, statistics.eventCount)
+            assertEquals(2, statistics.eventCount)
             assertEquals(3, statistics.contentLinkCount)
             assertEquals(3, statistics.uniqueContentCount)
             assert(statistics.uniqueContentBytes > 0)

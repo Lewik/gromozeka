@@ -397,28 +397,52 @@ internal class PostgresCommandJournal(
     override suspend fun get(
         projectId: Project.Id,
         entryId: CommandJournal.Entry.Id,
+        callCursor: CommandJournal.CallCursor?,
+        eventCursor: CommandJournal.EventCursor?,
         callLimit: Int,
         eventLimit: Int,
     ): CommandJournal.EntryDetails? = io {
         require(callLimit in 1..200) { "Command Journal call limit must be between 1 and 200" }
         require(eventLimit in 1..500) { "Command Journal event limit must be between 1 and 500" }
-        require(callLimit + eventLimit <= 500) { "Command Journal snapshot may request at most 500 records" }
+        require(callLimit + eventLimit <= 500) { "Command Journal read may request at most 500 records" }
         dataSource.connection.use { connection ->
             val entry = connection.findEntry(projectId, entryId) ?: return@use null
-            val calls = connection.prepareStatement(
-                "SELECT * FROM command_journal_calls WHERE entry_id=? ORDER BY created_at,id LIMIT ?"
+            val callRows = connection.prepareStatement(
+                if (callCursor == null) {
+                    "SELECT * FROM command_journal_calls WHERE entry_id=? ORDER BY created_at,id LIMIT ?"
+                } else {
+                    "SELECT * FROM command_journal_calls WHERE entry_id=? AND (created_at,id)>(?,?) ORDER BY created_at,id LIMIT ?"
+                }
             ).use { statement ->
-                statement.setString(1, entryId.value)
-                statement.setInt(2, callLimit)
+                var parameter = 1
+                statement.setString(parameter++, entryId.value)
+                callCursor?.let {
+                    statement.setTimestamp(parameter++, it.createdAt.sql())
+                    statement.setString(parameter++, it.callId.value)
+                }
+                statement.setInt(parameter, callLimit + 1)
                 statement.executeQuery().use { rows -> buildList { while (rows.next()) add(rows.call()) } }
             }
-            val events = connection.prepareStatement(
-                "SELECT * FROM command_journal_events WHERE entry_id=? ORDER BY append_sequence LIMIT ?"
+            val calls = callRows.take(callLimit)
+            val eventRows = connection.prepareStatement(
+                if (eventCursor == null) {
+                    "SELECT * FROM command_journal_events WHERE entry_id=? ORDER BY append_sequence LIMIT ?"
+                } else {
+                    "SELECT * FROM command_journal_events WHERE entry_id=? AND append_sequence>? ORDER BY append_sequence LIMIT ?"
+                }
             ).use { statement ->
-                statement.setString(1, entryId.value)
-                statement.setInt(2, eventLimit)
-                statement.executeQuery().use { rows -> buildList { while (rows.next()) add(rows.event()) } }
+                var parameter = 1
+                statement.setString(parameter++, entryId.value)
+                eventCursor?.let { statement.setLong(parameter++, it.appendSequence) }
+                statement.setInt(parameter, eventLimit + 1)
+                statement.executeQuery().use { rows ->
+                    buildList {
+                        while (rows.next()) add(rows.getLong("append_sequence") to rows.event())
+                    }
+                }
             }
+            val visibleEventRows = eventRows.take(eventLimit)
+            val events = visibleEventRows.map { it.second }
             val callCount = connection.count("command_journal_calls", entryId)
             val eventCount = connection.count("command_journal_events", entryId)
             CommandJournal.EntryDetails(
@@ -427,8 +451,12 @@ internal class PostgresCommandJournal(
                 events = events,
                 callCount = callCount,
                 eventCount = eventCount,
-                callsTruncated = callCount > calls.size.toLong(),
-                eventsTruncated = eventCount > events.size.toLong(),
+                nextCallCursor = if (callRows.size > callLimit) calls.lastOrNull()?.let {
+                    CommandJournal.CallCursor(it.createdAt, it.id)
+                } else null,
+                nextEventCursor = if (eventRows.size > eventLimit) visibleEventRows.lastOrNull()?.let {
+                    CommandJournal.EventCursor(it.first)
+                } else null,
             )
         }
     }

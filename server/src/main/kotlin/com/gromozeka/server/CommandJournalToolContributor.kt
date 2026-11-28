@@ -194,7 +194,7 @@ internal class CommandJournalToolContributor(
     private fun getTool(): AiToolCallback = toolFactory.create(
         source = CORE_TOOL_SOURCE,
         name = GET_TOOL_NAME,
-        description = "Read one Command Journal entry with bounded calls and lifecycle events. Content bodies are read separately.",
+        description = "Read one Command Journal entry with independently paged calls and lifecycle events. Pass returned cursors to continue; content bodies are read separately.",
         inputSchema = GET_SCHEMA,
         readOnly = true,
         idempotent = true,
@@ -202,15 +202,39 @@ internal class CommandJournalToolContributor(
             required = setOf(AiToolContextField.USER, AiToolContextField.PROJECT),
         ),
     ) { input ->
-        requireKeys(input, setOf("entry_id", "call_limit", "event_limit"))
+        requireKeys(input, setOf("entry_id", "call_cursor", "event_cursor", "call_limit", "event_limit"))
         val projectId = toolContext.requiredProjectId()
         projectAccess.requirePermission(user.id, projectId, ProjectPermission.READ)
         val entryId = CommandJournal.Entry.Id(input.requiredString("entry_id"))
+        val callCursor = input["call_cursor"]?.let {
+            val cursor = input.requiredObject("call_cursor")
+            requireKeys(cursor, setOf("createdAt", "callId"))
+            CommandJournal.CallCursor(
+                createdAt = parseInstant("call_cursor.createdAt", cursor.requiredString("createdAt")),
+                callId = CommandJournal.Call.Id(cursor.requiredString("callId")),
+            )
+        }
+        val eventCursor = input["event_cursor"]?.let {
+            val cursor = input.requiredObject("event_cursor")
+            requireKeys(cursor, setOf("appendSequence"))
+            val appendSequence = cursor.requiredLong("appendSequence")
+            if (appendSequence <= 0) {
+                throw ServerToolException("invalid_argument", "'event_cursor.appendSequence' must be positive")
+            }
+            CommandJournal.EventCursor(appendSequence)
+        }
+        val callLimit = input.optionalInt("call_limit", 100, 1..200)
+        val eventLimit = input.optionalInt("event_limit", 200, 1..500)
+        if (callLimit + eventLimit > 500) {
+            throw ServerToolException("invalid_argument", "'call_limit' plus 'event_limit' must not exceed 500")
+        }
         val details = reader.get(
             projectId = projectId,
             entryId = entryId,
-            callLimit = input.optionalInt("call_limit", 100, 1..200),
-            eventLimit = input.optionalInt("event_limit", 200, 1..500),
+            callCursor = callCursor,
+            eventCursor = eventCursor,
+            callLimit = callLimit,
+            eventLimit = eventLimit,
         ) ?: throw ServerToolException("not_found", "Command Journal entry not found in the current project")
         serverToolJson.encodeToJsonElement(CommandJournal.EntryDetails.serializer(), details).jsonObject
     }
@@ -406,6 +430,19 @@ internal class CommandJournalToolContributor(
         val GET_SCHEMA = ServerToolSchemas.objectSchema(
             properties = mapOf(
                 "entry_id" to ServerToolSchemas.string("Exact Command Journal entry id."),
+                "call_cursor" to ServerToolSchemas.objectSchema(
+                    properties = mapOf(
+                        "createdAt" to ServerToolSchemas.string("Call creation time returned by the previous page."),
+                        "callId" to ServerToolSchemas.string("Call id returned by the previous page."),
+                    ),
+                    required = listOf("createdAt", "callId"),
+                ),
+                "event_cursor" to ServerToolSchemas.objectSchema(
+                    properties = mapOf(
+                        "appendSequence" to ServerToolSchemas.integer("Event append sequence returned by the previous page.", 1),
+                    ),
+                    required = listOf("appendSequence"),
+                ),
                 "call_limit" to ServerToolSchemas.integer("Maximum calls returned; calls plus events may not exceed 500.", 1, 200),
                 "event_limit" to ServerToolSchemas.integer("Maximum events returned; calls plus events may not exceed 500.", 1, 500),
             ),

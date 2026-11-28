@@ -71,6 +71,8 @@ interface CommandJournal {
         suspend fun get(
             projectId: Project.Id,
             entryId: Entry.Id,
+            callCursor: CallCursor? = null,
+            eventCursor: EventCursor? = null,
             callLimit: Int = 100,
             eventLimit: Int = 200,
         ): EntryDetails?
@@ -126,21 +128,37 @@ interface CommandJournal {
     )
 
     @Serializable
+    data class CallCursor(
+        val createdAt: Instant,
+        val callId: Call.Id,
+    )
+
+    @Serializable
+    data class EventCursor(val appendSequence: Long) {
+        init {
+            require(appendSequence > 0) { "Command Journal event cursor must be positive" }
+        }
+    }
+
+    @Serializable
     data class EntryDetails(
         val entry: Entry,
         val calls: List<Call>,
         val events: List<Event>,
         val callCount: Long,
         val eventCount: Long,
-        val callsTruncated: Boolean,
-        val eventsTruncated: Boolean,
+        val nextCallCursor: CallCursor?,
+        val nextEventCursor: EventCursor?,
     ) {
         init {
             require(callCount >= calls.size && eventCount >= events.size) {
                 "Command Journal entry details counts cannot be smaller than their returned pages"
             }
-            require(callsTruncated == (callCount > calls.size) && eventsTruncated == (eventCount > events.size)) {
-                "Command Journal entry details truncation must match the returned pages and totals"
+            require(nextCallCursor == null || calls.isNotEmpty()) {
+                "Command Journal next call cursor requires a returned call"
+            }
+            require(nextEventCursor == null || events.isNotEmpty()) {
+                "Command Journal next event cursor requires a returned event"
             }
         }
     }
