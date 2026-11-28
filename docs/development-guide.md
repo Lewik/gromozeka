@@ -256,21 +256,27 @@ policies, not user-facing compatibility flags. Materialized image and document
 inputs use the shared Responses mapping; provider `file_id` image sources are
 rejected because this flow has no Files upload API.
 
-An enabled Server-targeted SIWC connection starts one loopback OAuth transaction
-and logs its authorization URL. Enabling the connection while the Server is
-running is sufficient; a restart is not required. The callback is bound only to
-`127.0.0.1` on the Server host. The one-time transaction expires after ten
-minutes; disable and re-enable the connection to start a fresh attempt. For a remote Server, forward the callback port
-shown inside the logged redirect URI over SSH before opening the URL locally.
-One execution host owns one rotating grant. Credentials live under
+Interactive SIWC authorization starts from the native desktop client's AI
+connection settings. The desktop binds a one-time callback to its own
+`127.0.0.1`, opens the system browser, exchanges the authorization code locally,
+and transfers the token response to the authenticated Server over HTTPS. The
+Server supplies its stable `ext_agent_host_id`, revalidates the ID token, nonce,
+audience, granted sharing scope and existing account binding, and imports the
+credentials. Browser/PWA clients can inspect status but direct users to the
+desktop app for initial or terminal reauthorization. There is no Server-hosted
+callback, logged authorization URL or SSH port forwarding. An authorization
+attempt expires after ten minutes.
+
+After import, the Server refreshes and uses the grant autonomously; the desktop
+client is not required to remain online. One execution host owns one rotating
+grant. Credentials live under
 `<GROMOZEKA_HOME>/openai-siwc`, are owner-only and encrypted with a host-local key;
 this prevents accidental plaintext disclosure but does not protect against an
 attacker who can read the complete Gromozeka home. Do not use one copied grant
 concurrently on multiple hosts. The current host record is intentionally
 single-account. Reauthorization uses the issued client ID but no ID-token/email
-hint, so the logged authorization URL contains no account token and ChatGPT shows
-its account selector. Disabling the connection stops use but does not revoke the
-renewable session; disconnect it in ChatGPT Settings when revocation is required.
+hint, so ChatGPT shows its account selector. Disabling the connection stops use
+but does not revoke the renewable session; disconnect it in ChatGPT Settings when revocation is required.
 An account picker, in-app revocation, and Worker enrollment can be added later
 without changing the Responses projection.
 

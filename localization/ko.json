@@ -293,7 +293,7 @@
     },
     "ai.connection.new": "새 연결 설정",
     "ai.connection.request_target_description": "단일 LLM, 임베딩, 음성 인식, 음성 합성 요청은 지정된 이 대상에서 실행됩니다. 스트리밍과 실시간 음성에는 서버가 필요합니다.",
-    "ai.connection.siwc_target_description": "SIWC 로그인과 자격 증명은 현재 서버에 저장됩니다. 연결을 활성화해 저장한 다음 서버 로그의 일회용 URL을 여세요. Responses 어댑터를 변경하지 않고 나중에 Worker 실행을 추가할 수 있습니다.",
+    "ai.connection.siwc_target_description": "SIWC 추론과 자격 증명은 서버에 저장됩니다. 데스크톱 앱에서 로그인을 완료하면 이후 서버는 앱 없이 계속 작동합니다. Responses 어댑터를 변경하지 않고 나중에 Worker 실행을 추가할 수 있습니다.",
     "ai.connection.request_timeout": "요청 제한 시간(초)",
     "ai.connection.session_idle_timeout": "CLI 세션 유휴 제한 시간(초)",
     "ai.connection.web_search": "OpenAI 호스팅 웹 검색",
@@ -302,6 +302,14 @@
     "ai.field.display_name": "표시 이름",
     "ai.field.enabled": "활성화",
     "ai.field.stable_id": "고정 ID",
+    "ai.siwc.account_description": "이 컴퓨터에서 로그인한 다음 자격 증명을 서버로 전송해 자율적으로 사용합니다.",
+    "ai.siwc.account_title": "ChatGPT 플랜 계정",
+    "ai.siwc.connect": "ChatGPT 연결",
+    "ai.siwc.desktop_required": "이 계정을 연결하거나 복구하려면 Gromozeka 데스크톱 앱을 여세요.",
+    "ai.siwc.reconnect": "ChatGPT 다시 연결",
+    "ai.siwc.status.connected": "연결됨",
+    "ai.siwc.status.disconnected": "연결되지 않음",
+    "ai.siwc.status.reauth_required": "로그인 필요",
     "ai.model.assignments": {
       "other": "할당 {count}개"
     },

@@ -296,7 +296,7 @@
     },
     "ai.connection.new": "New connection",
     "ai.connection.request_target_description": "Finite LLM, embedding, speech-to-text, and text-to-speech requests use this exact target. Streaming and live voice require Server.",
-    "ai.connection.siwc_target_description": "SIWC sign-in and credentials currently live on the Server. Enable and save the connection, then open the one-time URL from the Server log. Worker execution can be added later without changing the Responses adapter.",
+    "ai.connection.siwc_target_description": "SIWC inference and credentials live on the Server. Complete sign-in from the desktop app; the Server then continues working without that app. Worker execution can be added later without changing the Responses adapter.",
     "ai.connection.request_timeout": "Request timeout (seconds)",
     "ai.connection.session_idle_timeout": "CLI session idle timeout (seconds)",
     "ai.connection.web_search": "OpenAI hosted web search",
@@ -305,6 +305,14 @@
     "ai.field.display_name": "Display name",
     "ai.field.enabled": "Enabled",
     "ai.field.stable_id": "Stable id",
+    "ai.siwc.account_description": "Sign in on this computer, then transfer the credentials to the Server for autonomous use.",
+    "ai.siwc.account_title": "ChatGPT plan account",
+    "ai.siwc.connect": "Connect ChatGPT",
+    "ai.siwc.desktop_required": "Open the Gromozeka desktop app to connect or recover this account.",
+    "ai.siwc.reconnect": "Reconnect ChatGPT",
+    "ai.siwc.status.connected": "Connected",
+    "ai.siwc.status.disconnected": "Not connected",
+    "ai.siwc.status.reauth_required": "Sign-in required",
     "ai.model.assignments": {
       "one": "{count} assignment",
       "other": "{count} assignments"

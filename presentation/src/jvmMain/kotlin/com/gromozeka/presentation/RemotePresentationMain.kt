@@ -14,6 +14,7 @@ import com.gromozeka.presentation.services.DesktopRemoteSessionCredentialStore
 import com.gromozeka.presentation.services.DesktopAttachmentAcquisitionController
 import com.gromozeka.presentation.services.WindowStateService
 import com.gromozeka.presentation.services.DesktopTurnCompletionNotificationSink
+import com.gromozeka.presentation.services.DesktopOpenAiSiwcSignInService
 import com.gromozeka.presentation.ui.ClientPlatform
 import com.gromozeka.remote.protocol.AuthenticatedUserView
 import com.gromozeka.domain.model.KeyboardShortcutAction
@@ -66,6 +67,7 @@ internal suspend fun startRemotePresentation(
             turnCompletionNotificationSinkFactory = { currentTranslation ->
                 DesktopTurnCompletionNotificationSink(desktopNotificationService, currentTranslation)
             },
+            openAiSiwcSignInServiceFactory = ::DesktopOpenAiSiwcSignInService,
             httpClient = httpClient,
         )
     } catch (error: Throwable) {

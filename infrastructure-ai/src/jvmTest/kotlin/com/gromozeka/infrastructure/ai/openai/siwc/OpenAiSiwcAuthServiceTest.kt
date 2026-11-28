@@ -78,7 +78,7 @@ class OpenAiSiwcAuthServiceTest {
             httpClient = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).connectTimeout(Duration.ofSeconds(2)).build(),
             nowMillis = { now },
         )
-        val authorization = service.prepareAuthorization("http://127.0.0.1:14555/auth/callback")
+        val authorization = authorization(service)
         val query = parseQuery(URI.create(authorization.url).rawQuery)
         nonce = query.getValue("nonce")
         assertEquals("dynamic_agent_client", query["client_id"])
@@ -87,12 +87,12 @@ class OpenAiSiwcAuthServiceTest {
         assertTrue(query.getValue("ext_agent_host_id").startsWith("urn:uuid:"))
         assertTrue(query.getValue("scope").contains("chatgpt.tokens.use.direct"))
 
-        val connected = service.completeAuthorization(authorization, "one-time-code", "issued_client")
+        val connected = completeAuthorization(service, authorization, "issued_client")
         assertEquals(OpenAiSiwcStoredState.Status.CONNECTED, connected.status)
         assertEquals("subject-1", connected.subject)
         assertEquals("lev@example.test", connected.identity?.email)
         assertEquals("access-1", service.validAccessToken(Long.MAX_VALUE))
-        val returning = service.prepareAuthorization("http://127.0.0.1:14555/auth/callback")
+        val returning = authorization(service)
         val returningQuery = parseQuery(URI.create(returning.url).rawQuery)
         assertEquals("issued_client", returningQuery["client_id"])
         assertFalse(returningQuery.containsKey("login_hint"))
@@ -116,9 +116,9 @@ class OpenAiSiwcAuthServiceTest {
     fun `refresh rotation survives key service outage and process restart`() = runBlocking {
         val store = OpenAiSiwcCredentialStore(TestSettings(home))
         val initial = service(store)
-        val authorization = initial.prepareAuthorization("http://127.0.0.1:14555/auth/callback")
+        val authorization = authorization(initial)
         nonce = parseQuery(URI.create(authorization.url).rawQuery).getValue("nonce")
-        initial.completeAuthorization(authorization, "one-time-code", "issued_client")
+        completeAuthorization(initial, authorization, "issued_client")
 
         now += 3_600_000L
         jwksAvailable = false
@@ -150,9 +150,9 @@ class OpenAiSiwcAuthServiceTest {
     fun `non-json refresh rejection preserves status and the existing grant`() = runBlocking {
         val store = OpenAiSiwcCredentialStore(TestSettings(home))
         val service = service(store)
-        val authorization = service.prepareAuthorization("http://127.0.0.1:14555/auth/callback")
+        val authorization = authorization(service)
         nonce = parseQuery(URI.create(authorization.url).rawQuery).getValue("nonce")
-        service.completeAuthorization(authorization, "one-time-code", "issued_client")
+        completeAuthorization(service, authorization, "issued_client")
 
         now += 3_600_000L
         tokenFailure = TokenFailure(401, "unauthorized")
@@ -168,9 +168,9 @@ class OpenAiSiwcAuthServiceTest {
     fun `invalid client refresh rejection preserves the grant and request id`() = runBlocking {
         val store = OpenAiSiwcCredentialStore(TestSettings(home))
         val service = service(store)
-        val authorization = service.prepareAuthorization("http://127.0.0.1:14555/auth/callback")
+        val authorization = authorization(service)
         nonce = parseQuery(URI.create(authorization.url).rawQuery).getValue("nonce")
-        service.completeAuthorization(authorization, "one-time-code", "issued_client")
+        completeAuthorization(service, authorization, "issued_client")
 
         now += 3_600_000L
         tokenFailure = TokenFailure(401, """{"error":"invalid_client"}""", "req_invalid-client-1")
@@ -187,70 +187,60 @@ class OpenAiSiwcAuthServiceTest {
     fun `invalid grant refresh rejection clears unusable credentials`() = runBlocking {
         val store = OpenAiSiwcCredentialStore(TestSettings(home))
         val service = service(store)
-        val browser = OpenAiSiwcBrowserAuthService(service)
-        val authorization = service.prepareAuthorization("http://127.0.0.1:14555/auth/callback")
+        val connection = OpenAiSiwcConnectionService(service)
+        val authorization = authorization(service)
         nonce = parseQuery(URI.create(authorization.url).rawQuery).getValue("nonce")
-        service.completeAuthorization(authorization, "one-time-code", "issued_client")
+        completeAuthorization(service, authorization, "issued_client")
 
-        try {
-            now += 3_600_000L
-            tokenFailure = TokenFailure(400, """{"error":"invalid_grant"}""")
-            val error = assertFailsWith<OpenAiSiwcException> { browser.validAccessToken(Long.MAX_VALUE) }
+        now += 3_600_000L
+        tokenFailure = TokenFailure(400, """{"error":"invalid_grant"}""")
+        val error = assertFailsWith<OpenAiSiwcException> { connection.validAccessToken(Long.MAX_VALUE) }
 
-            assertEquals("invalid_grant", error.code)
-            assertEquals(OpenAiSiwcStoredState.Status.REAUTH_REQUIRED, store.read()?.status)
-            assertEquals(null, store.read()?.credentials)
-            assertTrue(browser.isLoginPending())
-            val retry = parseQuery(URI.create(service.prepareAuthorization(
-                "http://127.0.0.1:14555/auth/callback").url).rawQuery)
-            assertFalse(retry.containsKey("prompt"))
-        } finally {
-            browser.shutdown()
-        }
+        assertEquals("invalid_grant", error.code)
+        assertEquals(OpenAiSiwcStoredState.Status.REAUTH_REQUIRED, store.read()?.status)
+        assertEquals(OpenAiSiwcConnectionStatus.REAUTH_REQUIRED, connection.session().status)
+        assertEquals(null, store.read()?.credentials)
+        val retry = parseQuery(URI.create(authorization(service).url).rawQuery)
+        assertFalse(retry.containsKey("prompt"))
     }
 
     @Test
     fun `refresh without plan scope discards the rotated grant and starts reauthentication`() = runBlocking {
         val store = OpenAiSiwcCredentialStore(TestSettings(home))
         val service = service(store)
-        val authorization = service.prepareAuthorization("http://127.0.0.1:14555/auth/callback")
+        val authorization = authorization(service)
         nonce = parseQuery(URI.create(authorization.url).rawQuery).getValue("nonce")
-        service.completeAuthorization(authorization, "one-time-code", "issued_client")
-        val browser = OpenAiSiwcBrowserAuthService(service)
+        completeAuthorization(service, authorization, "issued_client")
+        val connection = OpenAiSiwcConnectionService(service)
 
-        try {
-            now += 3_600_000L
-            tokenScopes = "openid profile email offline_access resource.invoke"
-            val error = assertFailsWith<OpenAiSiwcException> { browser.validAccessToken(Long.MAX_VALUE) }
+        now += 3_600_000L
+        tokenScopes = "openid profile email offline_access resource.invoke"
+        val error = assertFailsWith<OpenAiSiwcException> { connection.validAccessToken(Long.MAX_VALUE) }
 
-            assertEquals("sharing_not_enabled", error.code)
-            val reauthentication = assertNotNull(store.read())
-            assertEquals(OpenAiSiwcStoredState.Status.DISCONNECTED, reauthentication.status)
-            assertTrue(reauthentication.scopes.isEmpty())
-            assertEquals(null, reauthentication.credentials)
-            assertEquals(null, reauthentication.pendingRefresh)
-            assertTrue(browser.isLoginPending())
-            assertEquals(2, tokenCalls.get())
-            val retry = parseQuery(URI.create(service.prepareAuthorization(
-                "http://127.0.0.1:14555/auth/callback").url).rawQuery)
-            assertEquals("consent", retry["prompt"])
+        assertEquals("sharing_not_enabled", error.code)
+        val reauthentication = assertNotNull(store.read())
+        assertEquals(OpenAiSiwcStoredState.Status.DISCONNECTED, reauthentication.status)
+        assertEquals(OpenAiSiwcConnectionStatus.DISCONNECTED, connection.session().status)
+        assertTrue(reauthentication.scopes.isEmpty())
+        assertEquals(null, reauthentication.credentials)
+        assertEquals(null, reauthentication.pendingRefresh)
+        assertEquals(2, tokenCalls.get())
+        val retry = parseQuery(URI.create(authorization(service).url).rawQuery)
+        assertEquals("consent", retry["prompt"])
 
-            val restarted = service(OpenAiSiwcCredentialStore(TestSettings(home)))
-            val signedOut = assertFailsWith<OpenAiSiwcException> { restarted.validAccessToken(Long.MAX_VALUE) }
-            assertEquals("sign_in_required", signedOut.code)
-            assertEquals(2, tokenCalls.get(), "Recovery must not retry the consumed refresh token")
-        } finally {
-            browser.shutdown()
-        }
+        val restarted = service(OpenAiSiwcCredentialStore(TestSettings(home)))
+        val signedOut = assertFailsWith<OpenAiSiwcException> { restarted.validAccessToken(Long.MAX_VALUE) }
+        assertEquals("sign_in_required", signedOut.code)
+        assertEquals(2, tokenCalls.get(), "Recovery must not retry the consumed refresh token")
     }
 
     @Test
     fun `resource rejection refreshes only the access token that was actually rejected`() = runBlocking {
         val store = OpenAiSiwcCredentialStore(TestSettings(home))
         val service = service(store)
-        val authorization = service.prepareAuthorization("http://127.0.0.1:14555/auth/callback")
+        val authorization = authorization(service)
         nonce = parseQuery(URI.create(authorization.url).rawQuery).getValue("nonce")
-        service.completeAuthorization(authorization, "one-time-code", "issued_client")
+        completeAuthorization(service, authorization, "issued_client")
         val originalExpiry = assertNotNull(store.read()?.credentials).expiresAtMillis
         val rejection = OpenAiSiwcResourceError(
             status = 401,
@@ -269,21 +259,17 @@ class OpenAiSiwcAuthServiceTest {
         )
         assertEquals(originalExpiry, store.read()?.credentials?.expiresAtMillis)
 
-        val browser = OpenAiSiwcBrowserAuthService(service)
-        try {
-            browser.resourceRejectedAccessToken(
-                credentialFingerprint("access-1"),
-                rejection.copy(status = 200),
-                Long.MAX_VALUE,
-            )
-            assertEquals(now, store.read()?.credentials?.expiresAtMillis)
-            assertEquals("access-2", browser.validAccessToken(Long.MAX_VALUE))
-            assertEquals(OpenAiSiwcStoredState.Status.CONNECTED, store.read()?.status)
-            assertEquals("refresh-2", store.read()?.credentials?.refreshToken)
-            assertEquals(null, store.read()?.accessTokenRejection)
-        } finally {
-            browser.shutdown()
-        }
+        val connection = OpenAiSiwcConnectionService(service)
+        connection.resourceRejectedAccessToken(
+            credentialFingerprint("access-1"),
+            rejection.copy(status = 200),
+            Long.MAX_VALUE,
+        )
+        assertEquals(now, store.read()?.credentials?.expiresAtMillis)
+        assertEquals("access-2", connection.validAccessToken(Long.MAX_VALUE))
+        assertEquals(OpenAiSiwcStoredState.Status.CONNECTED, store.read()?.status)
+        assertEquals("refresh-2", store.read()?.credentials?.refreshToken)
+        assertEquals(null, store.read()?.accessTokenRejection)
     }
 
     @Test
@@ -291,9 +277,9 @@ class OpenAiSiwcAuthServiceTest {
         earliestRefreshAtSeconds = now / 1000 + 60
         val store = OpenAiSiwcCredentialStore(TestSettings(home))
         val initial = service(store)
-        val authorization = initial.prepareAuthorization("http://127.0.0.1:14555/auth/callback")
+        val authorization = authorization(initial)
         nonce = parseQuery(URI.create(authorization.url).rawQuery).getValue("nonce")
-        initial.completeAuthorization(authorization, "one-time-code", "issued_client")
+        completeAuthorization(initial, authorization, "issued_client")
         val rejection = OpenAiSiwcResourceError(
             status = 200,
             code = "subscription_sharing_invalid_user",
@@ -329,9 +315,9 @@ class OpenAiSiwcAuthServiceTest {
     fun `refresh response body cannot outlive the inference deadline`() = runBlocking {
         val store = OpenAiSiwcCredentialStore(TestSettings(home))
         val service = service(store)
-        val authorization = service.prepareAuthorization("http://127.0.0.1:14555/auth/callback")
+        val authorization = authorization(service)
         nonce = parseQuery(URI.create(authorization.url).rawQuery).getValue("nonce")
-        service.completeAuthorization(authorization, "one-time-code", "issued_client")
+        completeAuthorization(service, authorization, "issued_client")
 
         now += 3_600_000L
         val gate = CountDownLatch(1)
@@ -360,74 +346,81 @@ class OpenAiSiwcAuthServiceTest {
     }
 
     @Test
-    fun `loopback callback completes the pending dynamic registration`() {
+    fun `connection manager imports locally exchanged credentials once`() {
         val store = OpenAiSiwcCredentialStore(TestSettings(home))
-        val browser = OpenAiSiwcBrowserAuthService(service(store))
-        try {
-            val authorization = browser.beginLogin().getOrThrow()
-            nonce = authorization.nonce
-            val callback = URI.create("${authorization.redirectUri}?" + listOf(
-                "code" to "one-time-code",
-                "state" to authorization.state,
-                "client_id" to "issued_client",
-            ).joinToString("&") { (name, value) ->
-                "$name=${java.net.URLEncoder.encode(value, StandardCharsets.UTF_8)}"
-            })
+        val manager = OpenAiSiwcConnectionService(service(store))
+        val prepared = manager.prepareAuthorization(CALLBACK_URI, TEST_CODE_CHALLENGE)
+        nonce = parseQuery(URI.create(prepared.authorizationUrl).rawQuery).getValue("nonce")
+        val tokenResponse = exchangeAuthorizationCode(prepared.tokenEndpoint, "issued_client")
 
-            val response = HttpClient.newHttpClient().send(
-                HttpRequest.newBuilder(callback).GET().build(),
-                HttpResponse.BodyHandlers.ofString(),
-            )
+        val connected = manager.importAuthorization(prepared.attemptId, "issued_client", tokenResponse)
 
-            assertEquals(200, response.statusCode())
-            assertTrue(response.body().contains("ChatGPT Connected"))
-            assertEquals(OpenAiSiwcStoredState.Status.CONNECTED, store.read()?.status)
-            assertEquals("issued_client", store.read()?.clientId)
-        } finally {
-            browser.shutdown()
+        assertEquals(OpenAiSiwcConnectionStatus.CONNECTED, connected.status)
+        assertEquals("lev@example.test", connected.email)
+        assertEquals(OpenAiSiwcStoredState.Status.CONNECTED, store.read()?.status)
+        assertEquals("issued_client", store.read()?.clientId)
+        val replay = assertFailsWith<OpenAiSiwcConnectionException> {
+            manager.importAuthorization(prepared.attemptId, "issued_client", tokenResponse)
         }
+        assertEquals("authorization_not_found", replay.code)
     }
 
     @Test
-    fun `loopback callback discards a sign-in without plan access and makes consent retryable`() {
+    fun `connection manager discards credentials without plan access and makes consent retryable`() {
         val store = OpenAiSiwcCredentialStore(TestSettings(home))
         val service = service(store)
-        val browser = OpenAiSiwcBrowserAuthService(service)
-        try {
-            tokenScopes = "openid profile email offline_access resource.invoke"
-            val authorization = browser.beginLogin().getOrThrow()
-            nonce = authorization.nonce
-            val callback = URI.create("${authorization.redirectUri}?" + listOf(
-                "code" to "one-time-code",
-                "state" to authorization.state,
-                "client_id" to "issued_client",
-            ).joinToString("&") { (name, value) ->
-                "$name=${java.net.URLEncoder.encode(value, StandardCharsets.UTF_8)}"
-            })
+        val manager = OpenAiSiwcConnectionService(service)
+        tokenScopes = "openid profile email offline_access resource.invoke"
+        val prepared = manager.prepareAuthorization(CALLBACK_URI, TEST_CODE_CHALLENGE)
+        nonce = parseQuery(URI.create(prepared.authorizationUrl).rawQuery).getValue("nonce")
+        val tokenResponse = exchangeAuthorizationCode(prepared.tokenEndpoint, "issued_client")
 
-            val response = HttpClient.newHttpClient().send(
-                HttpRequest.newBuilder(callback).GET().build(),
-                HttpResponse.BodyHandlers.ofString(),
-            )
-
-            assertEquals(403, response.statusCode())
-            assertTrue(response.body().contains("ChatGPT Plan Not Enabled"))
-            val discarded = assertNotNull(store.read())
-            assertEquals(OpenAiSiwcStoredState.Status.DISCONNECTED, discarded.status)
-            assertEquals("issued_client", discarded.clientId)
-            assertEquals(null, discarded.subject)
-            assertEquals(null, discarded.identity)
-            assertEquals(null, discarded.credentials)
-            assertTrue(discarded.scopes.isEmpty())
-
-            val retry = parseQuery(URI.create(service.prepareAuthorization(
-                "http://127.0.0.1:14555/auth/callback").url).rawQuery)
-            assertEquals("issued_client", retry["client_id"])
-            assertEquals("consent", retry["prompt"])
-            assertFalse(retry.containsKey("agent_name_hint"))
-        } finally {
-            browser.shutdown()
+        val rejected = assertFailsWith<OpenAiSiwcConnectionException> {
+            manager.importAuthorization(prepared.attemptId, "issued_client", tokenResponse)
         }
+
+        assertEquals("sharing_not_enabled", rejected.code)
+        val discarded = assertNotNull(store.read())
+        assertEquals(OpenAiSiwcStoredState.Status.DISCONNECTED, discarded.status)
+        assertEquals("issued_client", discarded.clientId)
+        assertEquals(null, discarded.subject)
+        assertEquals(null, discarded.identity)
+        assertEquals(null, discarded.credentials)
+        assertTrue(discarded.scopes.isEmpty())
+
+        val retry = parseQuery(URI.create(
+            manager.prepareAuthorization(CALLBACK_URI, TEST_CODE_CHALLENGE).authorizationUrl,
+        ).rawQuery)
+        assertEquals("issued_client", retry["client_id"])
+        assertEquals("consent", retry["prompt"])
+        assertFalse(retry.containsKey("agent_name_hint"))
+    }
+
+    private fun authorization(service: OpenAiSiwcAuthService): OpenAiSiwcAuthService.Authorization =
+        service.prepareAuthorization(CALLBACK_URI, TEST_CODE_CHALLENGE)
+
+    private fun completeAuthorization(
+        service: OpenAiSiwcAuthService,
+        authorization: OpenAiSiwcAuthService.Authorization,
+        clientId: String,
+    ): OpenAiSiwcStoredState = service.importAuthorization(
+        authorization = authorization,
+        returnedClientId = clientId,
+        tokenResponse = exchangeAuthorizationCode(authorization.tokenEndpoint, clientId),
+    )
+
+    private fun exchangeAuthorizationCode(tokenEndpoint: String, clientId: String): String {
+        val response = HttpClient.newHttpClient().send(
+            HttpRequest.newBuilder(URI.create(tokenEndpoint))
+                .header("Content-Type", "application/x-www-form-urlencoded")
+                .POST(HttpRequest.BodyPublishers.ofString(
+                    "grant_type=authorization_code&client_id=$clientId&resource=https%3A%2F%2Fapi.openai.com%2Fv1",
+                ))
+                .build(),
+            HttpResponse.BodyHandlers.ofString(),
+        )
+        assertEquals(200, response.statusCode())
+        return response.body()
     }
 
     private fun service(store: OpenAiSiwcCredentialStore) = OpenAiSiwcAuthService(
@@ -505,9 +498,9 @@ class OpenAiSiwcAuthServiceTest {
     private suspend fun assertTerminalPendingRefreshRequiresReauthentication(expectedCode: String) {
         val store = OpenAiSiwcCredentialStore(TestSettings(home))
         val initial = service(store)
-        val authorization = initial.prepareAuthorization("http://127.0.0.1:14555/auth/callback")
+        val authorization = authorization(initial)
         nonce = parseQuery(URI.create(authorization.url).rawQuery).getValue("nonce")
-        initial.completeAuthorization(authorization, "one-time-code", "issued_client")
+        completeAuthorization(initial, authorization, "issued_client")
 
         now += 3_600_000L
         jwksAvailable = false
@@ -517,20 +510,16 @@ class OpenAiSiwcAuthServiceTest {
 
         jwksAvailable = true
         val restartedStore = OpenAiSiwcCredentialStore(TestSettings(home))
-        val browser = OpenAiSiwcBrowserAuthService(service(restartedStore))
-        try {
-            val terminal = assertFailsWith<OpenAiSiwcException> { browser.validAccessToken(Long.MAX_VALUE) }
-            assertEquals(expectedCode, terminal.code)
-            val reauthentication = assertNotNull(restartedStore.read())
-            assertEquals(OpenAiSiwcStoredState.Status.REAUTH_REQUIRED, reauthentication.status)
-            assertEquals("subject-1", reauthentication.subject)
-            assertEquals(null, reauthentication.credentials)
-            assertEquals(null, reauthentication.pendingRefresh)
-            assertTrue(browser.isLoginPending())
-            assertEquals(2, tokenCalls.get(), "Recovery must not retry the consumed refresh token")
-        } finally {
-            browser.shutdown()
-        }
+        val connection = OpenAiSiwcConnectionService(service(restartedStore))
+        val terminal = assertFailsWith<OpenAiSiwcException> { connection.validAccessToken(Long.MAX_VALUE) }
+        assertEquals(expectedCode, terminal.code)
+        val reauthentication = assertNotNull(restartedStore.read())
+        assertEquals(OpenAiSiwcStoredState.Status.REAUTH_REQUIRED, reauthentication.status)
+        assertEquals(OpenAiSiwcConnectionStatus.REAUTH_REQUIRED, connection.session().status)
+        assertEquals("subject-1", reauthentication.subject)
+        assertEquals(null, reauthentication.credentials)
+        assertEquals(null, reauthentication.pendingRefresh)
+        assertEquals(2, tokenCalls.get(), "Recovery must not retry the consumed refresh token")
     }
 
     private fun HttpExchange.json(
@@ -583,6 +572,11 @@ class OpenAiSiwcAuthServiceTest {
     private fun base64Url(value: ByteArray): String = Base64.getUrlEncoder().withoutPadding().encodeToString(value)
 
     private data class TokenFailure(val status: Int, val body: String, val requestId: String? = null)
+
+    private companion object {
+        const val CALLBACK_URI = "http://127.0.0.1:14555/auth/callback"
+        const val TEST_CODE_CHALLENGE = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    }
 
     private class TestSettings(override val homeDirectory: String) : SettingsProvider {
         constructor(home: Path) : this(home.toAbsolutePath().toString())

@@ -1,0 +1,144 @@
+package com.gromozeka.presentation.services
+
+import com.gromozeka.remote.protocol.OpenAiSiwcAuthorizationResponse
+import com.gromozeka.remote.protocol.OpenAiSiwcConnectionStatus
+import com.gromozeka.remote.protocol.OpenAiSiwcSessionResponse
+import com.sun.net.httpserver.HttpExchange
+import com.sun.net.httpserver.HttpServer
+import kotlinx.coroutines.runBlocking
+import java.net.InetSocketAddress
+import java.net.URI
+import java.net.URLDecoder
+import java.net.URLEncoder
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse
+import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
+import java.util.Base64
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+class DesktopOpenAiSiwcSignInServiceTest {
+    private val provider = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+    private val providerBase = "http://127.0.0.1:${provider.address.port}"
+
+    init {
+        provider.createContext("/oauth/token", ::token)
+        provider.start()
+    }
+
+    @AfterTest
+    fun close() {
+        provider.stop(0)
+    }
+
+    @Test
+    fun `desktop receives loopback callback exchanges code locally and imports credentials`() = runBlocking {
+        val gateway = RecordingGateway("$providerBase/oauth/token")
+        val browserClient = HttpClient.newHttpClient()
+        val service = DesktopOpenAiSiwcSignInService(
+            remote = gateway,
+            openBrowser = {
+                val response = browserClient.send(
+                    HttpRequest.newBuilder(URI.create(
+                        "${gateway.redirectUri}?code=authorization-code&state=${gateway.state}&client_id=issued-client",
+                    )).GET().build(),
+                    HttpResponse.BodyHandlers.ofString(),
+                )
+                assertEquals(200, response.statusCode())
+                assertTrue(response.body().contains("Sign-In Received"))
+            },
+            providerHttpClient = HttpClient.newHttpClient(),
+        )
+
+        val connected = service.signIn()
+
+        assertEquals(OpenAiSiwcConnectionStatus.CONNECTED, connected.status)
+        assertEquals("issued-client", gateway.importedClientId)
+        assertTrue(gateway.importedTokenResponse?.contains("access-secret") == true)
+        assertTrue(gateway.redirectUri.startsWith("http://127.0.0.1:"))
+        assertTrue(gateway.redirectUri.endsWith("/auth/callback"))
+    }
+
+    private fun token(exchange: HttpExchange) {
+        val form = parseQuery(exchange.requestBody.readAllBytes().toString(StandardCharsets.UTF_8))
+        assertEquals("authorization_code", form["grant_type"])
+        assertEquals("issued-client", form["client_id"])
+        assertEquals("authorization-code", form["code"])
+        assertEquals("https://api.openai.com/v1", form["resource"])
+        assertEquals("S256", form["code_verifier"]?.let { verifier ->
+            val challenge = Base64.getUrlEncoder().withoutPadding().encodeToString(
+                MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray(StandardCharsets.US_ASCII)),
+            )
+            if (challenge == RecordingGateway.lastChallenge) "S256" else null
+        })
+        exchange.json(200, """{
+            "token_type":"Bearer","access_token":"access-secret","refresh_token":"refresh-secret",
+            "expires_in":3600,"scope":"openid chatgpt.tokens.use.direct","id_token":"identity"
+        }""")
+    }
+
+    private fun parseQuery(value: String): Map<String, String> = value.split('&').associate {
+        URLDecoder.decode(it.substringBefore('='), StandardCharsets.UTF_8) to
+            URLDecoder.decode(it.substringAfter('=', ""), StandardCharsets.UTF_8)
+    }
+
+    private fun HttpExchange.json(status: Int, value: String) {
+        val body = value.toByteArray(StandardCharsets.UTF_8)
+        responseHeaders.set("Content-Type", "application/json")
+        sendResponseHeaders(status, body.size.toLong())
+        responseBody.use { it.write(body) }
+        close()
+    }
+
+    private class RecordingGateway(
+        private val tokenEndpoint: String,
+    ) : OpenAiSiwcRemoteGateway {
+        lateinit var redirectUri: String
+        val state = "expected-state"
+        var importedClientId: String? = null
+        var importedTokenResponse: String? = null
+
+        override suspend fun session() = OpenAiSiwcSessionResponse(OpenAiSiwcConnectionStatus.DISCONNECTED)
+
+        override suspend fun prepareAuthorization(
+            redirectUri: String,
+            codeChallenge: String,
+        ): OpenAiSiwcAuthorizationResponse {
+            this.redirectUri = redirectUri
+            lastChallenge = codeChallenge
+            return OpenAiSiwcAuthorizationResponse(
+                attemptId = "attempt-1",
+                authorizationUrl = "https://auth.openai.test/authorize?redirect_uri=${encoded(redirectUri)}",
+                state = state,
+                tokenEndpoint = tokenEndpoint,
+                resource = "https://api.openai.com/v1",
+                expiresAtEpochMillis = System.currentTimeMillis() + 60_000,
+            )
+        }
+
+        override suspend fun importAuthorization(
+            attemptId: String,
+            clientId: String?,
+            tokenResponse: String,
+        ): OpenAiSiwcSessionResponse {
+            assertEquals("attempt-1", attemptId)
+            importedClientId = clientId
+            importedTokenResponse = tokenResponse
+            return OpenAiSiwcSessionResponse(
+                status = OpenAiSiwcConnectionStatus.CONNECTED,
+                displayName = "Lev",
+                email = "lev@example.test",
+            )
+        }
+
+        private fun encoded(value: String): String = URLEncoder.encode(value, StandardCharsets.UTF_8)
+
+        companion object {
+            var lastChallenge: String? = null
+        }
+    }
+}

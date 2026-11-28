@@ -293,7 +293,7 @@
     },
     "ai.connection.new": "新建连接配置",
     "ai.connection.request_target_description": "单次 LLM、嵌入、语音识别和语音合成请求均使用此指定目标。流式处理和实时语音需要服务器。",
-    "ai.connection.siwc_target_description": "SIWC 登录和凭据目前保存在服务器上。请启用并保存连接，然后打开服务器日志中的一次性网址。以后可以在不更改 Responses 适配器的情况下增加 Worker 执行。",
+    "ai.connection.siwc_target_description": "SIWC 推理和凭据保存在服务器上。请在桌面应用中完成登录；之后服务器无需该应用即可继续工作。以后可以在不更改 Responses 适配器的情况下增加 Worker 执行。",
     "ai.connection.request_timeout": "请求超时（秒）",
     "ai.connection.session_idle_timeout": "CLI 会话空闲超时（秒）",
     "ai.connection.web_search": "OpenAI 托管网页搜索",
@@ -302,6 +302,14 @@
     "ai.field.display_name": "显示名称",
     "ai.field.enabled": "启用",
     "ai.field.stable_id": "固定 ID",
+    "ai.siwc.account_description": "在此计算机上登录，然后将凭据传输到服务器以便自主使用。",
+    "ai.siwc.account_title": "ChatGPT 套餐账户",
+    "ai.siwc.connect": "连接 ChatGPT",
+    "ai.siwc.desktop_required": "请打开 Gromozeka 桌面应用以连接或恢复此账户。",
+    "ai.siwc.reconnect": "重新连接 ChatGPT",
+    "ai.siwc.status.connected": "已连接",
+    "ai.siwc.status.disconnected": "未连接",
+    "ai.siwc.status.reauth_required": "需要登录",
     "ai.model.assignments": {
       "other": "{count} 项分配"
     },

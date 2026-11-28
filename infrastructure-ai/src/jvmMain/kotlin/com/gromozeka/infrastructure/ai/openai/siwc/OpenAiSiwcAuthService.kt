@@ -70,22 +70,22 @@ internal class OpenAiSiwcAuthService @Autowired constructor(
         val url: String,
         val state: String,
         val nonce: String,
-        val verifier: String,
         val redirectUri: String,
         val existingClientId: String?,
+        val tokenEndpoint: String,
     )
 
-    fun prepareAuthorization(redirectUri: String): Authorization {
+    fun prepareAuthorization(redirectUri: String, codeChallenge: String): Authorization {
         val callback = URI.create(redirectUri)
         require(callback.scheme == "http" && callback.host == "127.0.0.1" && callback.port in 1..65535 &&
             callback.path == OPENAI_SIWC_CALLBACK_PATH && callback.rawQuery == null && callback.rawFragment == null) {
             "SIWC callback must use an IPv4 loopback URL ending in $OPENAI_SIWC_CALLBACK_PATH"
         }
+        require(codeChallenge.matches(PKCE_CHALLENGE)) { "Invalid SIWC PKCE challenge" }
         val provider = discovery()
         val saved = store.read()
         val state = randomValue()
         val nonce = randomValue()
-        val verifier = randomValue()
         val clientId = saved?.clientId
         val parameters = linkedMapOf(
             "client_id" to (clientId ?: DYNAMIC_CLIENT_ID),
@@ -96,7 +96,7 @@ internal class OpenAiSiwcAuthService @Autowired constructor(
             "state" to state,
             "nonce" to nonce,
             "code_challenge_method" to "S256",
-            "code_challenge" to base64Url(MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray())),
+            "code_challenge" to codeChallenge,
             "ext_agent_host_id" to store.hostId(),
         )
         if (clientId == null) parameters["agent_name_hint"] = APP_NAME
@@ -106,13 +106,17 @@ internal class OpenAiSiwcAuthService @Autowired constructor(
             url = "${provider.authorizationEndpoint}?$query",
             state = state,
             nonce = nonce,
-            verifier = verifier,
             redirectUri = redirectUri,
             existingClientId = clientId,
+            tokenEndpoint = provider.tokenEndpoint,
         )
     }
 
-    fun completeAuthorization(authorization: Authorization, code: String, returnedClientId: String?): OpenAiSiwcStoredState {
+    fun importAuthorization(
+        authorization: Authorization,
+        returnedClientId: String?,
+        tokenResponse: String,
+    ): OpenAiSiwcStoredState {
         val clientId = returnedClientId ?: authorization.existingClientId
             ?: throw OpenAiSiwcException("registration_incomplete", "ChatGPT did not complete app registration.")
         validateIssuedClientId(clientId)
@@ -120,27 +124,21 @@ internal class OpenAiSiwcAuthService @Autowired constructor(
             throw OpenAiSiwcException("registration_mismatch", "ChatGPT returned a different app registration.")
         }
 
-        // The authorization code is short-lived; retain a newly issued registration before exchanging it.
-        store.update { current ->
-            require(current?.clientId == null || current.clientId == clientId) { "The saved SIWC registration changed" }
-            (current ?: OpenAiSiwcStoredState()).copy(clientId = clientId, savedAt = Instant.ofEpochMilli(nowMillis()).toString()) to Unit
-        }
-
-        val token = tokenRequest(linkedMapOf(
-            "grant_type" to "authorization_code",
-            "client_id" to clientId,
-            "code" to code,
-            "code_verifier" to authorization.verifier,
-            "redirect_uri" to authorization.redirectUri,
-            "resource" to RESOURCE,
-        ), previousScopes = null, requireRefresh = true)
+        val receivedAtMillis = nowMillis()
+        val token = parseTokenResponse(
+            body = tokenResponse,
+            previousScopes = null,
+            requireRefresh = true,
+            receivedAtMillis = receivedAtMillis,
+        )
         val idToken = token.idToken
             ?: throw OpenAiSiwcException("invalid_id_token", "ChatGPT did not return a verifiable identity.")
-        val identity = verifyIdentity(idToken, clientId, authorization.nonce, nowMillis())
+        val identity = verifyIdentity(idToken, clientId, authorization.nonce, receivedAtMillis)
         if (SHARING_SCOPE !in token.scopes) {
             store.update { current ->
-                require(current?.clientId == clientId) { "The saved SIWC registration changed" }
-                current.copy(
+                require(current?.clientId == null || current.clientId == clientId) { "The saved SIWC registration changed" }
+                (current ?: OpenAiSiwcStoredState()).copy(
+                    clientId = clientId,
                     status = OpenAiSiwcStoredState.Status.DISCONNECTED,
                     scopes = emptyList(),
                     subject = null,
@@ -157,11 +155,12 @@ internal class OpenAiSiwcAuthService @Autowired constructor(
             )
         }
         return store.update { current ->
-            require(current?.clientId == clientId) { "The saved SIWC registration changed" }
-            if (current.subject != null && current.subject != identity.subject) {
+            require(current?.clientId == null || current.clientId == clientId) { "The saved SIWC registration changed" }
+            if (current?.subject != null && current.subject != identity.subject) {
                 throw OpenAiSiwcException("account_mismatch", "This sign-in returned a different ChatGPT account.")
             }
-            val connected = current.copy(
+            val connected = (current ?: OpenAiSiwcStoredState()).copy(
+                clientId = clientId,
                 status = OpenAiSiwcStoredState.Status.CONNECTED,
                 scopes = token.scopes,
                 subject = identity.subject,
@@ -353,22 +352,43 @@ internal class OpenAiSiwcAuthService @Autowired constructor(
                 })).build(),
             deadlineNanos,
         )
+        return parseTokenResponse(
+            body = response.body,
+            previousScopes = previousScopes,
+            requireRefresh = requireRefresh,
+            receivedAtMillis = nowMillis(),
+            status = response.status,
+            requestId = response.requestId,
+        )
+    }
+
+    private fun parseTokenResponse(
+        body: String,
+        previousScopes: List<String>?,
+        requireRefresh: Boolean,
+        receivedAtMillis: Long,
+        status: Int = 200,
+        requestId: String? = null,
+    ): TokenFields {
+        if (body.toByteArray(StandardCharsets.UTF_8).size > MAX_HTTP_BODY_BYTES) {
+            throw OpenAiSiwcException("response_too_large", "ChatGPT returned an oversized token response.")
+        }
         val payload = try {
-            parseObject(response.body, "token response")
+            parseObject(body, "token response")
         } catch (error: OpenAiSiwcException) {
-            if (response.status !in 200..299) {
+            if (status !in 200..299) {
                 throw OpenAiSiwcException(
                     code = "http_error",
-                    message = "ChatGPT authentication failed (HTTP ${response.status}).",
-                    retryable = response.status >= 500,
-                    status = response.status,
+                    message = "ChatGPT authentication failed (HTTP $status).",
+                    retryable = status >= 500,
+                    status = status,
                     cause = error,
-                    requestId = response.requestId,
+                    requestId = requestId,
                 )
             }
             throw error
         }
-        if (response.status !in 200..299) throw apiError(payload, response.status, response.requestId)
+        if (status !in 200..299) throw apiError(payload, status, requestId)
         val scopes = payload.string("scope")?.split(Regex("\\s+"))?.filter(String::isNotBlank) ?: previousScopes
             ?: throw OpenAiSiwcException("invalid_token_response", "ChatGPT did not confirm the granted permissions.")
         val accessToken = payload.string("access_token")
@@ -381,7 +401,7 @@ internal class OpenAiSiwcAuthService @Autowired constructor(
             throw OpenAiSiwcException("invalid_token_response", "ChatGPT returned incomplete credentials.")
         }
         val expiresAt = try {
-            Math.addExact(nowMillis(), Math.multiplyExact(expiresIn, 1000L))
+            Math.addExact(receivedAtMillis, Math.multiplyExact(expiresIn, 1000L))
         } catch (_: ArithmeticException) {
             throw OpenAiSiwcException("invalid_token_response", "ChatGPT returned an invalid credential lifetime.")
         }
@@ -636,6 +656,7 @@ internal class OpenAiSiwcAuthService @Autowired constructor(
         const val CLOCK_TOLERANCE_SECONDS = 5L
         const val MAX_TOKEN_CHARS = 1024 * 1024
         const val MAX_HTTP_BODY_BYTES = 1024 * 1024
+        val PKCE_CHALLENGE = Regex("[A-Za-z0-9_-]{43,128}")
         val SCOPES = listOf("openid", "profile", "email", "offline_access", "resource.invoke", SHARING_SCOPE)
         val REAUTH_REQUIRED_ERROR_CODES = setOf(
             "invalid_grant", "invalid_refresh_token", "token_expired", "refresh_token_expired",

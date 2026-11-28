@@ -28,9 +28,7 @@ import com.gromozeka.infrastructure.ai.runtime.TestAiAdmission
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.UUID
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -51,21 +49,8 @@ class OpenAiSiwcRealTest {
         val settings = TestSettings(home)
         val store = OpenAiSiwcCredentialStore(settings)
         val auth = OpenAiSiwcAuthService(store)
-        val browser = OpenAiSiwcBrowserAuthService(auth)
-        val authorizationFile = home.resolve("authorization-url.txt")
-        try {
-            if (auth.session()?.let { it.status == OpenAiSiwcStoredState.Status.CONNECTED && it.credentials != null } != true) {
-                val authorization = browser.beginLogin().getOrThrow()
-                Files.writeString(authorizationFile, authorization.url)
-                println("Complete ChatGPT sign-in using the URL in $authorizationFile")
-                withTimeout(10.minutes) {
-                    while (auth.session()?.status != OpenAiSiwcStoredState.Status.CONNECTED) delay(250)
-                    while (browser.isLoginPending()) delay(25)
-                }
-            }
-        } finally {
-            browser.shutdown()
-            Files.deleteIfExists(authorizationFile)
+        check(auth.session()?.let { it.status == OpenAiSiwcStoredState.Status.CONNECTED && it.credentials != null } == true) {
+            "Connect this Server to ChatGPT from the Gromozeka desktop client before running the real SIWC test"
         }
 
         val models = OpenAiSiwcModelsClient(auth).list(Clock.System.now() + 2.minutes).models.map { it.id }

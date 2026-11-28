@@ -63,6 +63,7 @@ import com.gromozeka.domain.model.ai.AiExecutionTarget
 import com.gromozeka.domain.model.ai.AiModelConfiguration
 import com.gromozeka.presentation.services.GlobalHotkeyController
 import com.gromozeka.presentation.services.OllamaModelService
+import com.gromozeka.presentation.services.OpenAiSiwcSignInService
 import com.gromozeka.domain.service.AiConfigurationService
 import com.gromozeka.domain.service.AiUsageReportService
 import com.gromozeka.domain.service.AgentDomainService
@@ -134,6 +135,7 @@ fun SettingsPanel(
     mcpServerService: RemoteMcpServerService,
     distributionService: RemoteDistributionService,
     deviceConnectionService: RemoteDeviceConnectionClient,
+    openAiSiwcSignInService: OpenAiSiwcSignInService,
     personalAccessTokenService: RemotePersonalAccessTokenService,
     aiUserCredentialService: CurrentUserAiCredentialService,
     namedSecretService: com.gromozeka.domain.service.CurrentUserNamedSecretService,
@@ -810,6 +812,7 @@ fun SettingsPanel(
                             runtimeCatalogTemplateService = runtimeCatalogTemplateService,
                             workerCatalogService = workerCatalogService,
                             aiUserCredentialService = aiUserCredentialService,
+                            openAiSiwcSignInService = openAiSiwcSignInService,
                             canManageCatalog = canAdministerUsers,
                             coroutineScope = coroutineScope,
                         )

@@ -21,6 +21,8 @@ import com.gromozeka.presentation.services.NoOpClientSideSpeechToTextService
 import com.gromozeka.presentation.services.NoOpSystemAudioMuteService
 import com.gromozeka.presentation.services.NoOpQuickTextActionRunner
 import com.gromozeka.presentation.services.OllamaModelService
+import com.gromozeka.presentation.services.OpenAiSiwcSignInService
+import com.gromozeka.presentation.services.RemoteOpenAiSiwcSignInService
 import com.gromozeka.presentation.services.RemotePttController
 import com.gromozeka.presentation.services.QuickTextActionRunner
 import com.gromozeka.presentation.services.ResourceSoundNotificationPlayer
@@ -77,6 +79,8 @@ suspend fun createRemoteAppComponents(
     },
     turnCompletionNotificationSinkFactory: (() -> Translation) -> TurnCompletionNotificationSink = { NoOpTurnCompletionNotificationSink },
     userNotificationSink: com.gromozeka.presentation.services.UserNotificationSink = com.gromozeka.presentation.services.NoOpUserNotificationSink,
+    openAiSiwcSignInServiceFactory: (com.gromozeka.client.RemoteOpenAiSiwcClient) -> OpenAiSiwcSignInService =
+        ::RemoteOpenAiSiwcSignInService,
     httpClient: HttpClient? = null,
 ): RemoteAppComponents {
     val remoteServices = GromozekaRemoteServices(
@@ -211,6 +215,7 @@ suspend fun createRemoteAppComponents(
             clientPresentationService = remoteServices.clientPresentationService,
             distributionService = remoteServices.distributionService,
             deviceConnectionService = remoteServices.deviceConnectionService,
+            openAiSiwcSignInService = openAiSiwcSignInServiceFactory(remoteServices.openAiSiwcClient),
             memoryActionItemService = remoteServices.memoryActionItemService,
             mcpServerService = remoteServices.mcpServerService,
             personalAccessTokenService = remoteServices.personalAccessTokenService,

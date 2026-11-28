@@ -85,7 +85,10 @@ import com.gromozeka.domain.service.CurrentUserAiCredentialService
 import com.gromozeka.domain.service.RuntimeCatalogTemplateService
 import com.gromozeka.domain.service.WorkerCatalogEntry
 import com.gromozeka.domain.service.WorkerCatalogService
+import com.gromozeka.presentation.services.OpenAiSiwcSignInService
 import com.gromozeka.presentation.services.translation.data.Translation
+import com.gromozeka.remote.protocol.OpenAiSiwcConnectionStatus
+import com.gromozeka.remote.protocol.OpenAiSiwcSessionResponse
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -155,6 +158,7 @@ fun AiCatalogSettings(
     runtimeCatalogTemplateService: RuntimeCatalogTemplateService,
     workerCatalogService: WorkerCatalogService,
     aiUserCredentialService: CurrentUserAiCredentialService,
+    openAiSiwcSignInService: OpenAiSiwcSignInService,
     canManageCatalog: Boolean,
     coroutineScope: CoroutineScope,
     modifier: Modifier = Modifier,
@@ -314,6 +318,8 @@ fun AiCatalogSettings(
                     templateCatalog = templates.aiCatalog,
                     workers = workers,
                     secretStates = currentSnapshot.secretStates,
+                    openAiSiwcSignInService = openAiSiwcSignInService,
+                    coroutineScope = coroutineScope,
                     onChange = { draft = it },
                     onError = { error = it },
                 )
@@ -675,6 +681,8 @@ private fun ConnectionsEditor(
     templateCatalog: AiCatalog,
     workers: List<WorkerCatalogEntry>,
     secretStates: List<AiCatalogSecretState>,
+    openAiSiwcSignInService: OpenAiSiwcSignInService,
+    coroutineScope: CoroutineScope,
     onChange: (AiCatalogDraft) -> Unit,
     onError: (String?) -> Unit,
 ) {
@@ -694,6 +702,10 @@ private fun ConnectionsEditor(
                 onChange(draft.copy(connections = draft.connections + missingTemplates))
             },
         )
+
+        if (draft.connections.any { it.kind == AiConnection.Kind.OPENAI_SIWC }) {
+            OpenAiSiwcAccountCard(openAiSiwcSignInService, coroutineScope)
+        }
 
         draft.connections.forEach { connection ->
             val modelCount = draft.modelConfigurations.count { it.connectionId == connection.id }
@@ -902,6 +914,108 @@ internal fun CatalogEntityCard(
                     contentDescription = translation.text("ai.catalog.delete_entity", "title" to title),
                     tint = MaterialTheme.colorScheme.error,
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun OpenAiSiwcAccountCard(
+    service: OpenAiSiwcSignInService,
+    coroutineScope: CoroutineScope,
+) {
+    val translation = LocalTranslation.current
+    var session by remember(service) { mutableStateOf<OpenAiSiwcSessionResponse?>(null) }
+    var loading by remember(service) { mutableStateOf(true) }
+    var error by remember(service) { mutableStateOf<String?>(null) }
+
+    fun refresh() {
+        coroutineScope.launch {
+            loading = true
+            error = null
+            runCatching { service.session() }
+                .onSuccess { session = it }
+                .onFailure { failure -> error = failure.message ?: failure::class.simpleName }
+            loading = false
+        }
+    }
+
+    LaunchedEffect(service) {
+        runCatching { service.session() }
+            .onSuccess { session = it }
+            .onFailure { failure -> error = failure.message ?: failure::class.simpleName }
+        loading = false
+    }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(translation.text("ai.siwc.account_title"), fontWeight = FontWeight.SemiBold)
+            Text(
+                translation.text("ai.siwc.account_description"),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            session?.let { current ->
+                Text(
+                    translation.text(when (current.status) {
+                        OpenAiSiwcConnectionStatus.CONNECTED -> "ai.siwc.status.connected"
+                        OpenAiSiwcConnectionStatus.DISCONNECTED -> "ai.siwc.status.disconnected"
+                        OpenAiSiwcConnectionStatus.REAUTH_REQUIRED -> "ai.siwc.status.reauth_required"
+                    }),
+                    color = if (current.status == OpenAiSiwcConnectionStatus.CONNECTED) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
+                listOfNotNull(current.displayName, current.email).distinct().takeIf { it.isNotEmpty() }?.let { identity ->
+                    Text(
+                        identity.joinToString(" · "),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            error?.let { message ->
+                Text(message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            }
+            if (service.interactiveSignInAvailable) {
+                Button(
+                    enabled = !loading,
+                    onClick = {
+                        coroutineScope.launch {
+                            loading = true
+                            error = null
+                            runCatching { service.signIn() }
+                                .onSuccess { session = it }
+                                .onFailure { failure -> error = failure.message ?: failure::class.simpleName }
+                            loading = false
+                        }
+                    },
+                ) {
+                    Text(translation.text(
+                        if (session?.status == OpenAiSiwcConnectionStatus.CONNECTED) {
+                            "ai.siwc.reconnect"
+                        } else {
+                            "ai.siwc.connect"
+                        }
+                    ))
+                }
+            } else {
+                Text(
+                    translation.text("ai.siwc.desktop_required"),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedButton(enabled = !loading, onClick = ::refresh) {
+                    Text(translation.text("ai.catalog.reload"))
+                }
             }
         }
     }

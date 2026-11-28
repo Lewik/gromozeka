@@ -415,6 +415,7 @@ fun GromozekaAppContent(
                                 mcpServerService = appComponents.mcpServerService,
                                 distributionService = appComponents.distributionService,
                                 deviceConnectionService = appComponents.deviceConnectionService,
+                                openAiSiwcSignInService = appComponents.openAiSiwcSignInService,
                                 personalAccessTokenService = appComponents.personalAccessTokenService,
                                 aiUserCredentialService = appComponents.aiUserCredentialService,
                                 namedSecretService = appComponents.namedSecretService,

@@ -1236,7 +1236,7 @@
     "source": [
       "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/AiCatalogSettings.kt"
     ],
-    "description": "Explains that official Sign in with ChatGPT credentials currently belong to the Server execution host, how to open the one-time authorization URL, and that Worker enrollment is intentionally deferred.",
+    "description": "Explains that official Sign in with ChatGPT inference and durable credentials belong to the Server, while interactive authorization is completed in the desktop app and Worker execution remains deferred.",
     "args": []
   },
   "ai.connection.request_timeout": {
@@ -1296,6 +1296,62 @@
       "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/AiCatalogSettings.kt:1529"
     ],
     "description": "Persistent identifier of a connection or model configuration used in references. Stable means it should continue identifying the same entity; it is not a software stability channel.",
+    "args": []
+  },
+  "ai.siwc.account_description": {
+    "source": [
+      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/AiCatalogSettings.kt"
+    ],
+    "description": "Explains that the interactive ChatGPT authorization runs on the current desktop while the resulting credentials are transferred to and retained by the Server for autonomous operation.",
+    "args": []
+  },
+  "ai.siwc.account_title": {
+    "source": [
+      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/AiCatalogSettings.kt"
+    ],
+    "description": "Heading for the single Server-owned ChatGPT plan identity used by SIWC connections.",
+    "args": []
+  },
+  "ai.siwc.connect": {
+    "source": [
+      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/AiCatalogSettings.kt"
+    ],
+    "description": "Button that starts interactive Sign in with ChatGPT in the native desktop browser.",
+    "args": []
+  },
+  "ai.siwc.desktop_required": {
+    "source": [
+      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/AiCatalogSettings.kt"
+    ],
+    "description": "Guidance shown on clients that can inspect SIWC status but cannot host the required native loopback callback and browser sign-in.",
+    "args": []
+  },
+  "ai.siwc.reconnect": {
+    "source": [
+      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/AiCatalogSettings.kt"
+    ],
+    "description": "Button that repeats interactive ChatGPT authorization for an existing Server registration.",
+    "args": []
+  },
+  "ai.siwc.status.connected": {
+    "source": [
+      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/AiCatalogSettings.kt"
+    ],
+    "description": "SIWC status indicating that the Server has usable ChatGPT plan credentials.",
+    "args": []
+  },
+  "ai.siwc.status.disconnected": {
+    "source": [
+      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/AiCatalogSettings.kt"
+    ],
+    "description": "SIWC status indicating that no usable ChatGPT plan credentials are stored on the Server.",
+    "args": []
+  },
+  "ai.siwc.status.reauth_required": {
+    "source": [
+      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/AiCatalogSettings.kt"
+    ],
+    "description": "SIWC status indicating that previously stored credentials can no longer refresh and interactive sign-in must be repeated.",
     "args": []
   },
   "ai.model.assignments": {
