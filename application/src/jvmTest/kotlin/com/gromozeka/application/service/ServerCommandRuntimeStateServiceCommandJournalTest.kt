@@ -14,6 +14,7 @@ import java.sql.SQLException
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
 import kotlin.time.Instant
 
 class ServerCommandRuntimeStateServiceCommandJournalTest {
@@ -97,6 +98,57 @@ class ServerCommandRuntimeStateServiceCommandJournalTest {
         assertEquals(21, output.totalBytes)
         assertEquals(true, output.truncatedBefore)
         assertEquals(false, output.truncatedAfter)
+    }
+
+    @Test
+    fun `long terminal status is bounded without changing the canonical task result`() = runBlocking {
+        val coordinator = Mockito.mock(ConversationRuntimeCoordinator::class.java)
+        val journal = InMemoryJournal()
+        val entry = CommandJournal.Entry(
+            id = CommandJournal.Entry.Id("entry"),
+            origin = CommandJournal.Entry.Origin.CONVERSATION_TOOL_CALL,
+            actorUserId = User.Id("user"),
+            projectId = Project.Id("project"),
+            conversationId = Conversation.Id("conversation"),
+            threadId = Conversation.Thread.Id("thread"),
+            sourceToolCallId = ContentItem.ToolCall.Id("call"),
+            createdAt = Instant.fromEpochSeconds(1),
+        )
+        journal.admit(
+            entry,
+            CommandJournal.Call(
+                id = CommandJournal.Call.Id("call"),
+                entryId = entry.id,
+                sourceToolCallId = entry.sourceToolCallId,
+                kind = CommandJournal.Call.Kind.COMMAND,
+                toolName = "grz_execute_command",
+                target = CommandJournal.Call.Target(),
+                createdAt = entry.createdAt,
+            ),
+        )
+        val longStatus = "x".repeat(512)
+        val terminal = task(CommandTask.Status.COMPLETED).copy(
+            statusMessage = longStatus,
+            exitCode = 0,
+            completedAt = Instant.fromEpochSeconds(3),
+            updatedAt = Instant.fromEpochSeconds(3),
+        )
+        Mockito.`when`(coordinator.upsertCommandTask(terminal)).thenReturn(CommandTaskUpsertResult(terminal))
+        val service = ServerCommandRuntimeStateService(
+            runtimeCoordinator = coordinator,
+            runtimeStateSyncService = Mockito.mock(ConversationRuntimeStateSyncService::class.java),
+            commandTaskLifecycleEventPublisher = CommandTaskLifecycleEventPublisher { },
+            commandMonitorLifecycleEventPublisher = CommandMonitorLifecycleEventPublisher { },
+            commandJournal = journal,
+        )
+
+        val result = service.upsertCommandTask(terminal)
+
+        assertEquals(terminal, result.task)
+        val status = assertNotNull(journal.events(entry.id).single().statusMessage)
+        assertEquals(CommandJournal.Event.MAX_STATUS_MESSAGE_LENGTH, status.length)
+        assertTrue(status.endsWith("…"))
+        assertEquals("x".repeat(CommandJournal.Event.MAX_STATUS_MESSAGE_LENGTH - 1) + "…", status)
     }
 
     @Test

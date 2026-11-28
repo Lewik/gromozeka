@@ -90,10 +90,10 @@ internal class CommandJournalToolContributor(
             requireUtf8Limit("working_directory", it, MAX_SMALL_TEXT_BYTES)
         }
         input.optionalString("target")?.let { requireUtf8Limit("target", it, MAX_SMALL_TEXT_BYTES) }
-        val status = input.optionalString("status")?.also { requireUtf8Limit("status", it, MAX_STATUS_BYTES) }
-        val comment = input.optionalString("comment")?.also { requireUtf8Limit("comment", it, MAX_STATUS_BYTES) }
+        val status = input.optionalString("status")?.also { requireCharacterLimit("status", it, MAX_STATUS_CHARACTERS) }
+        val comment = input.optionalString("comment")?.also { requireCharacterLimit("comment", it, MAX_STATUS_CHARACTERS) }
         val statusMessage = listOfNotNull(status, comment).joinToString("\n").takeIf(String::isNotEmpty)?.also {
-            requireUtf8Limit("combined status and comment", it, MAX_STATUS_BYTES)
+            requireCharacterLimit("combined status and comment", it, MAX_STATUS_CHARACTERS)
         }
         val exitCode = input.optionalInteger("exit_code")
         val observedAt = input.optionalString("observed_at")?.let {
@@ -324,6 +324,12 @@ internal class CommandJournalToolContributor(
         }
     }
 
+    private fun requireCharacterLimit(name: String, value: String, maximumCharacters: Int) {
+        if (value.length > maximumCharacters) {
+            throw ServerToolException("invalid_argument", "'$name' exceeds $maximumCharacters characters")
+        }
+    }
+
     private companion object {
         const val CORE_TOOL_SOURCE = "gromozeka"
         const val REPORT_TOOL_NAME = COMMAND_JOURNAL_REPORT_TOOL_NAME
@@ -335,7 +341,7 @@ internal class CommandJournalToolContributor(
         const val MAX_COMMAND_BYTES = 262_144
         const val MAX_OUTPUT_BYTES = 1_048_576
         const val MAX_SMALL_TEXT_BYTES = 4_096
-        const val MAX_STATUS_BYTES = 4_096
+        const val MAX_STATUS_CHARACTERS = CommandJournal.Event.MAX_STATUS_MESSAGE_LENGTH
 
         val REPORT_SCHEMA = buildJsonObject {
             put("type", "object")
@@ -346,9 +352,21 @@ internal class CommandJournalToolContributor(
                 put("working_directory", ServerToolSchemas.string("Optional caller-reported working directory."))
                 put("output", ServerToolSchemas.string("Optional caller-reported textual output."))
                 put("exit_code", ServerToolSchemas.integer("Optional caller-reported process exit code."))
-                put("status", ServerToolSchemas.string("Optional caller-reported status."))
+                put(
+                    "status",
+                    ServerToolSchemas.string(
+                        "Optional caller-reported status.",
+                        maximumLength = MAX_STATUS_CHARACTERS,
+                    ),
+                )
                 put("observed_at", ServerToolSchemas.string("Optional time when the caller says execution occurred."))
-                put("comment", ServerToolSchemas.string("Optional caller comment or qualification."))
+                put(
+                    "comment",
+                    ServerToolSchemas.string(
+                        "Optional caller comment or qualification.",
+                        maximumLength = MAX_STATUS_CHARACTERS,
+                    ),
+                )
             })
             put("oneOf", JsonArray(listOf(
                 buildJsonObject {

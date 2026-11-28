@@ -188,14 +188,18 @@ internal object ServerToolSchemas {
         if (required.isNotEmpty()) put("required", JsonArray(required.map(::JsonPrimitive)))
     }
 
-    fun string(description: String, enum: List<String> = emptyList()): JsonObject =
-        buildJsonObject {
-            put("type", "string")
-            put("description", description)
-            if (enum.isNotEmpty()) {
-                put("enum", JsonArray(enum.map(::JsonPrimitive)))
-            }
+    fun string(
+        description: String,
+        enum: List<String> = emptyList(),
+        maximumLength: Int? = null,
+    ): JsonObject = buildJsonObject {
+        put("type", "string")
+        put("description", description)
+        if (enum.isNotEmpty()) {
+            put("enum", JsonArray(enum.map(::JsonPrimitive)))
         }
+        maximumLength?.let { put("maxLength", it) }
+    }
 
     fun boolean(description: String): JsonObject =
         buildJsonObject {

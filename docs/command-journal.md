@@ -68,7 +68,7 @@ When the journal is enabled, `grz_command_journal_report` is preloaded. It recor
 invocation explicitly reported by the caller without executing it. Such entries have origin
 `REPORTED_BY_CALLER` and event kind `REPORTED`; they must never be presented as Worker-confirmed facts.
 The report tool is idempotent for its trusted ToolCall identity and records exact submitted text within
-bounded UTF-8 limits.
+bounded UTF-8 limits. Its optional status and comment form one short status summary of at most 256 characters.
 
 The following read tools remain on-demand and are discoverable through the ordinary tool catalog:
 

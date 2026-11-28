@@ -348,9 +348,13 @@ interface CommandJournal {
             require(sourceKey.isNotBlank() && sourceKey.length <= 255) {
                 "Invalid Command Journal event source key"
             }
-            require(statusMessage == null || statusMessage.length <= 4_096) {
-                "Command Journal status message must not exceed 4096 characters"
+            require(statusMessage == null || statusMessage.length <= MAX_STATUS_MESSAGE_LENGTH) {
+                "Command Journal status message must not exceed $MAX_STATUS_MESSAGE_LENGTH characters"
             }
+        }
+
+        companion object {
+            const val MAX_STATUS_MESSAGE_LENGTH = 256
         }
 
         @Serializable

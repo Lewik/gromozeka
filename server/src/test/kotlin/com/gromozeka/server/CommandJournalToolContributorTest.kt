@@ -20,6 +20,7 @@ import com.gromozeka.domain.tool.TOOL_CONTEXT_TOOL_CALL_ID
 import com.gromozeka.domain.tool.TOOL_CONTEXT_USER_ID
 import com.gromozeka.domain.tool.ToolExecutionContext
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
@@ -33,6 +34,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
 import kotlin.time.Instant
 
 class CommandJournalToolContributorTest {
@@ -155,6 +157,16 @@ class CommandJournalToolContributorTest {
         ).callbacks
         val report = callbacks.single { it.definition.name == COMMAND_JOURNAL_REPORT_TOOL_NAME }
         assertEquals(false, report.definition.annotations?.idempotentHint)
+        val reportProperties = Json.parseToJsonElement(report.definition.inputSchema).jsonObject
+            .getValue("properties").jsonObject
+        assertEquals(
+            CommandJournal.Event.MAX_STATUS_MESSAGE_LENGTH,
+            reportProperties.getValue("status").jsonObject.getValue("maxLength").jsonPrimitive.content.toInt(),
+        )
+        assertEquals(
+            CommandJournal.Event.MAX_STATUS_MESSAGE_LENGTH,
+            reportProperties.getValue("comment").jsonObject.getValue("maxLength").jsonPrimitive.content.toInt(),
+        )
         val input = buildJsonObject {
             put("command", "kubectl get pods")
             put("_grz", buildJsonObject { put("conversation_id", fixture.conversation.id.value) })
@@ -162,9 +174,19 @@ class CommandJournalToolContributorTest {
 
         val first = fixture.service.call(fixture.caller, COMMAND_JOURNAL_REPORT_TOOL_NAME, input)
         val second = fixture.service.call(fixture.caller, COMMAND_JOURNAL_REPORT_TOOL_NAME, input)
+        val oversizedStatus = fixture.service.call(
+            fixture.caller,
+            COMMAND_JOURNAL_REPORT_TOOL_NAME,
+            buildJsonObject {
+                put("command", "kubectl get pods")
+                put("status", "x".repeat(CommandJournal.Event.MAX_STATUS_MESSAGE_LENGTH + 1))
+                put("_grz", buildJsonObject { put("conversation_id", fixture.conversation.id.value) })
+            },
+        )
 
         assertFalse(first.isError)
         assertFalse(second.isError)
+        assertTrue(oversizedStatus.isError)
         val firstEntryId = first.structuredContent?.get("result")?.jsonObject
             ?.getValue("entry_id")?.jsonPrimitive?.content
         val secondEntryId = second.structuredContent?.get("result")?.jsonObject

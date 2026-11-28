@@ -111,7 +111,7 @@ class ServerCommandRuntimeStateService(
                 else -> task.completedAt ?: task.updatedAt
             },
             commandTaskId = task.id,
-            statusMessage = task.statusMessage.takeIf { task.isTerminal },
+            statusMessage = task.statusMessage.takeIf { task.isTerminal }?.truncateForCommandJournalStatus(),
             exitCode = task.exitCode,
         )
         val terminalBytes = task.terminalOutputContent?.bytes()
@@ -199,4 +199,20 @@ class ServerCommandRuntimeStateService(
     override suspend fun publishSnapshot(conversationId: Conversation.Id) {
         runtimeStateSyncService.invalidate(conversationId)
     }
+}
+
+private fun String.truncateForCommandJournalStatus(): String {
+    val maximumLength = CommandJournal.Event.MAX_STATUS_MESSAGE_LENGTH
+    if (length <= maximumLength) return this
+    val contentEnd = maximumLength - 1
+    val safeEnd = if (
+        contentEnd > 0 &&
+        Character.isHighSurrogate(this[contentEnd - 1]) &&
+        Character.isLowSurrogate(this[contentEnd])
+    ) {
+        contentEnd - 1
+    } else {
+        contentEnd
+    }
+    return take(safeEnd) + "…"
 }
