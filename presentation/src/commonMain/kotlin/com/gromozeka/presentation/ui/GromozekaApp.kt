@@ -196,11 +196,12 @@ fun GromozekaAppContent(
     val currentSettings by appComponents.settingsService.settingsFlow.collectAsState()
     val remoteClientSettings by appComponents.remoteClientSettingsService.settingsFlow.collectAsState()
     val remoteConnectionState by appComponents.remoteConnectionState.collectAsState()
-    val tabs by appComponents.appViewModel.tabs.collectAsState()
+    val appTabsState by appComponents.appViewModel.tabState.collectAsState()
+    val tabs = appTabsState.tabs
+    val currentTabIndex = appTabsState.currentTabIndex
+    val currentTab = appTabsState.currentTab
     val conversations by appComponents.appViewModel.conversations.collectAsState()
     val unreadConversationIds by appComponents.appViewModel.unreadConversationIds.collectAsState()
-    val currentTabIndex by appComponents.appViewModel.currentTabIndex.collectAsState()
-    val currentTab by appComponents.appViewModel.currentTab.collectAsState()
     LaunchedEffect(currentTab?.conversationId, appComponents.visualService) {
         val conversationId = currentTab?.conversationId ?: return@LaunchedEffect
         try {
@@ -215,8 +216,7 @@ fun GromozekaAppContent(
     val pttTarget by appComponents.pttService.target.collectAsState()
     val liveVoiceTarget by appComponents.liveVoiceInputService.target.collectAsState()
     val voiceTranscriptions by appComponents.voiceInputDelivery.transcriptions.collectAsState()
-    // The selected-tab flow may lag a tab-list update; keep the actually displayed tab observed until it switches.
-    val conversationActivities = (tabs + listOfNotNull(currentTab)).distinctBy { it.conversationId }.associate { tab ->
+    val conversationActivities = tabs.associate { tab ->
         tab.conversationId to key(tab.conversationId) {
             rememberConversationActivityPresentation(tab, tab.conversationId in unreadConversationIds,
                 remoteConnectionState.status == RemoteConnectionState.Status.CONNECTED,
@@ -628,6 +628,7 @@ fun GromozekaAppContent(
                                                 appComponents.appViewModel.selectTab(tabIndex)
                                             }
                                         },
+                                        onTabMove = appComponents.appViewModel::moveTab,
                                         onTabHover = { index -> hoveredTabIndex = index },
                                         onTabHoverExit = { hoveredTabIndex = -1 },
                                         onRenameConversation = { conversationId, newName ->
@@ -674,7 +675,7 @@ fun GromozekaAppContent(
                                                         isCompactLayout = isCompactLayout,
                                                     )
                                                 } else if (currentTab != null) {
-                                                    val tabViewModel = currentTab!!
+                                                    val tabViewModel = currentTab
                                                     SessionScreen(
                                                         viewModel = tabViewModel,
                                                         activityPresentation = conversationActivities.getValue(tabViewModel.conversationId),

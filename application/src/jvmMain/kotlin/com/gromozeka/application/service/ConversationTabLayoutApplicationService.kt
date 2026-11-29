@@ -43,6 +43,25 @@ class ConversationTabLayoutApplicationService(
             }
         }
 
+    override suspend fun move(
+        userId: User.Id,
+        conversationId: Conversation.Id,
+        targetIndex: Int,
+    ): ConversationTabLayout = mutate(userId) { current ->
+        val sourceIndex = current.conversationIds.indexOf(conversationId)
+        require(sourceIndex >= 0) { "Conversation tab is not open: ${conversationId.value}" }
+        require(targetIndex in current.conversationIds.indices) {
+            "Conversation tab index $targetIndex is outside 0..${current.conversationIds.lastIndex}"
+        }
+        if (sourceIndex == targetIndex) {
+            current
+        } else {
+            current.next(current.conversationIds.toMutableList().apply {
+                add(targetIndex, removeAt(sourceIndex))
+            })
+        }
+    }
+
     override suspend fun removeConversation(conversationId: Conversation.Id) {
         mutex.withLock {
             repository.loadAll().forEach { (userId, current) ->

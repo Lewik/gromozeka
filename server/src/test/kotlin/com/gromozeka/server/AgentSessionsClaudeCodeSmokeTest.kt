@@ -82,6 +82,7 @@ class AgentSessionsClaudeCodeSmokeTest {
                     assertEquals(fixture.b.conversationId.value, row.getValue("conversation_id").jsonPrimitive.content)
                     assertEquals("New conversation", row.getValue("title").jsonPrimitive.content)
                     assertTrue(row.getValue("title_is_fallback").jsonPrimitive.boolean)
+                    assertEquals(0, row.getValue("tab_index").jsonPrimitive.int)
                     assertEquals("PAUSED", row.getValue("runtime").jsonObject.getValue("foreground_state").jsonPrimitive.content)
                     assertFalse(row.getValue("runtime").jsonObject.getValue("agent_requests").jsonObject.containsKey("requests"))
                     assertFalse(listText.contains("PRIVATE_"))

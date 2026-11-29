@@ -2,6 +2,7 @@ package com.gromozeka.presentation.ui.viewmodel
 
 import com.gromozeka.domain.model.*
 import com.gromozeka.domain.service.ConversationDomainService
+import com.gromozeka.domain.service.ConversationTabLayoutService
 import com.gromozeka.domain.service.SettingsService
 import com.gromozeka.presentation.services.NoOpAttachmentAcquisitionController
 import com.gromozeka.presentation.services.NoOpTurnCompletionNotificationSink
@@ -16,6 +17,7 @@ import kotlin.time.Instant
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -106,7 +108,7 @@ class AppViewModelConversationSyncTest {
         advanceTimeBy(1_000)
         runCurrent()
 
-        assertEquals("Recovered agent", fixture.app.tabs.value.single().agentMentionCandidates.value.single().name)
+        assertEquals("Recovered agent", fixture.app.tabState.value.tabs.single().agentMentionCandidates.value.single().name)
         assertEquals(2, fixture.startedAgentObservers[conversation.projectId])
     }
 
@@ -116,7 +118,7 @@ class AppViewModelConversationSyncTest {
         val conversation = fixture.add("one", "project-a")
         fixture.open(conversation)
         runCurrent()
-        assertEquals("Default", fixture.app.tabs.value.single().agentMentionCandidates.value.single().name)
+        assertEquals("Default", fixture.app.tabState.value.tabs.single().agentMentionCandidates.value.single().name)
 
         fixture.app.closeTab(0)
         runCurrent()
@@ -125,11 +127,11 @@ class AppViewModelConversationSyncTest {
 
         fixture.open(conversation)
         runCurrent()
-        assertTrue(fixture.app.tabs.value.single().agentMentionCandidates.value.isEmpty())
+        assertTrue(fixture.app.tabState.value.tabs.single().agentMentionCandidates.value.isEmpty())
 
         observationGate.complete(Unit)
         runCurrent()
-        assertEquals("Fresh agent", fixture.app.tabs.value.single().agentMentionCandidates.value.single().name)
+        assertEquals("Fresh agent", fixture.app.tabState.value.tabs.single().agentMentionCandidates.value.single().name)
     }
 
     @Test
@@ -164,6 +166,99 @@ class AppViewModelConversationSyncTest {
         runCurrent()
         assertEquals(0, fixture.activeObservers[first.projectId])
         assertEquals(0, fixture.activeAgentObservers[first.projectId])
+    }
+
+    @Test
+    fun movingATabAppliesTheCanonicalOrderAndKeepsTheSelectedConversation() = runTest {
+        val fixture = Fixture(backgroundScope)
+        val first = fixture.add("one", "project-a")
+        val second = fixture.add("two", "project-a")
+        val third = fixture.add("three", "project-a")
+        fixture.open(first); fixture.open(second); fixture.open(third)
+        fixture.app.selectTab(1)
+        fixture.nextMovedLayout = ConversationTabLayout(listOf(second.id, third.id, first.id), revision = 4)
+
+        fixture.app.moveTab(first.id, 2)
+        runCurrent()
+
+        assertEquals(listOf(first.id to 2), fixture.movedTabs)
+        assertEquals(listOf(second.id, third.id, first.id), fixture.app.tabState.value.tabs.map { it.conversationId })
+        assertEquals(0, fixture.app.tabState.value.currentTabIndex)
+        assertEquals(second.id, fixture.app.tabState.value.currentTab?.conversationId)
+    }
+
+    @Test
+    fun lateMoveResponseCannotRollBackANewerLayoutOrPublishTheWrongCurrentTab() = runTest {
+        val fixture = Fixture(backgroundScope)
+        val first = fixture.add("one", "project-a")
+        val second = fixture.add("two", "project-a")
+        val third = fixture.add("three", "project-a")
+        fixture.open(first); fixture.open(second); fixture.open(third)
+        fixture.app.applyConversationTabLayout(
+            ConversationTabLayout(listOf(first.id, second.id, third.id), revision = 3),
+        )
+        fixture.app.selectTab(1)
+        runCurrent()
+
+        val currentTabEmissions = mutableListOf<Conversation.Id?>()
+        backgroundScope.launch {
+            fixture.app.tabState.map { it.currentTab?.conversationId }.collect(currentTabEmissions::add)
+        }
+        runCurrent()
+
+        fixture.moveResponseGate = CompletableDeferred()
+        val move = backgroundScope.launch { fixture.app.moveTab(first.id, 2) }
+        runCurrent()
+        assertEquals(listOf(first.id to 2), fixture.movedTabs)
+
+        fixture.app.applyConversationTabLayout(
+            ConversationTabLayout(listOf(second.id, third.id, first.id), revision = 5),
+        )
+        runCurrent()
+        fixture.moveResponseGate?.complete(
+            ConversationTabLayout(listOf(third.id, first.id, second.id), revision = 4),
+        )
+        move.join()
+        runCurrent()
+
+        assertEquals(listOf(second.id, third.id, first.id), fixture.app.tabState.value.tabs.map { it.conversationId })
+        assertEquals(0, fixture.app.tabState.value.currentTabIndex)
+        assertEquals(second.id, fixture.app.tabState.value.currentTab?.conversationId)
+        assertTrue(currentTabEmissions.isNotEmpty())
+        assertTrue(currentTabEmissions.all { it == second.id }, "Unexpected current-tab emissions: $currentTabEmissions")
+    }
+
+    @Test
+    fun olderLayoutIsIgnoredButEqualRevisionCanUpdateTheVisibleProjection() = runTest {
+        val fixture = Fixture(backgroundScope)
+        val first = fixture.add("one", "project-a")
+        val second = fixture.add("two", "project-a")
+        fixture.open(first); fixture.open(second)
+
+        fixture.app.applyConversationTabLayout(ConversationTabLayout(listOf(first.id, second.id), revision = 4))
+        fixture.app.applyConversationTabLayout(ConversationTabLayout(listOf(second.id, first.id), revision = 3))
+        assertEquals(listOf(first.id, second.id), fixture.app.tabState.value.tabs.map { it.conversationId })
+
+        fixture.app.applyConversationTabLayout(ConversationTabLayout(listOf(second.id, first.id), revision = 4))
+        assertEquals(listOf(second.id, first.id), fixture.app.tabState.value.tabs.map { it.conversationId })
+    }
+
+    @Test
+    fun equalRevisionRetriesATabThatWasTemporarilyUnavailable() = runTest {
+        val fixture = Fixture(backgroundScope)
+        val first = fixture.add("one", "project-a")
+        val unavailableId = Conversation.Id("two")
+
+        fixture.app.applyConversationTabLayout(
+            ConversationTabLayout(listOf(first.id, unavailableId), revision = 4),
+        )
+        assertEquals(listOf(first.id), fixture.app.tabState.value.tabs.map { it.conversationId })
+
+        val second = fixture.add("two", "project-a")
+        fixture.app.applyConversationTabLayout(
+            ConversationTabLayout(listOf(first.id, second.id), revision = 4),
+        )
+        assertEquals(listOf(first.id, second.id), fixture.app.tabState.value.tabs.map { it.conversationId })
     }
 
     @Test
@@ -204,8 +299,8 @@ class AppViewModelConversationSyncTest {
         assertEquals(listOf(source.id), fixture.closedTabs)
         val expected = setOf(Conversation.Participant.User(User.Id("user")), Conversation.Participant.Agent(fixture.defaultAgent.id))
         assertEquals(listOf(expected), fixture.copiedParticipants)
-        assertEquals(listOf(other.id, Conversation.Id("restart-1")), fixture.app.tabs.value.map { it.conversationId })
-        assertEquals(Conversation.Id("restart-1"), fixture.app.currentTab.value?.conversationId)
+        assertEquals(listOf(other.id, Conversation.Id("restart-1")), fixture.app.tabState.value.tabs.map { it.conversationId })
+        assertEquals(Conversation.Id("restart-1"), fixture.app.tabState.value.currentTab?.conversationId)
     }
 
     @Test
@@ -214,7 +309,7 @@ class AppViewModelConversationSyncTest {
         val source = fixture.add("source", "project-a")
         fixture.open(source); runCurrent(); fixture.failCopy = true
         assertFailsWith<ConversationPinOperationFailedException> { fixture.app.restartWithCopiedPins(source.id) }
-        assertEquals(listOf(source.id), fixture.app.tabs.value.map { it.conversationId })
+        assertEquals(listOf(source.id), fixture.app.tabState.value.tabs.map { it.conversationId })
         assertTrue(fixture.closedTabs.isEmpty())
         assertTrue(fixture.copiedSources.isEmpty())
     }
@@ -229,7 +324,7 @@ class AppViewModelConversationSyncTest {
             role = Conversation.Message.Role.USER, content = listOf(Conversation.Message.ContentItem.UserMessage(text)),
             createdAt = Instant.fromEpochSeconds(0))
         fixture.fullMessages[message.id.value] = message
-        val tab = fixture.app.tabs.value.single()
+        val tab = fixture.app.tabState.value.tabs.single()
         assertTrue(tab.allMessages.value.isEmpty())
         assertEquals(text, tab.loadPinMessageText(message.id))
         assertEquals(listOf(source.id.value to message.id.value), fixture.messageLoads)
@@ -243,7 +338,7 @@ class AppViewModelConversationSyncTest {
         val id = Conversation.Message.Id("wrong-owner")
         fixture.fullMessages[id.value] = Conversation.Message(id, Conversation.Id("other"), role = Conversation.Message.Role.USER,
             content = listOf(Conversation.Message.ContentItem.UserMessage("PRIVATE_OTHER_TEXT")), createdAt = Instant.fromEpochSeconds(0))
-        val failure = assertFailsWith<IllegalArgumentException> { fixture.app.tabs.value.single().loadPinMessageText(id) }
+        val failure = assertFailsWith<IllegalArgumentException> { fixture.app.tabState.value.tabs.single().loadPinMessageText(id) }
         assertTrue(!failure.message.orEmpty().contains("PRIVATE_OTHER_TEXT"))
     }
 
@@ -261,8 +356,8 @@ class AppViewModelConversationSyncTest {
         fixture.open(first)
         fixture.open(second)
         runCurrent()
-        val firstTab = fixture.app.tabs.value[0]
-        val secondTab = fixture.app.tabs.value[1]
+        val firstTab = fixture.app.tabState.value.tabs[0]
+        val secondTab = fixture.app.tabState.value.tabs[1]
         assertEquals(firstMessages.map { it.id }, firstTab.allMessages.value.map { it.id })
         assertEquals(secondMessages.map { it.id }, secondTab.allMessages.value.map { it.id })
 
@@ -280,7 +375,7 @@ class AppViewModelConversationSyncTest {
 
         fixture.app.selectTab(1)
         runCurrent()
-        assertEquals(secondTab, fixture.app.currentTab.value)
+        assertEquals(secondTab, fixture.app.tabState.value.currentTab)
         assertTrue(secondTab.uiState.value.selectedMessageIds.isEmpty())
         assertEquals(null, secondTab.uiState.value.lastToggledMessageId)
         assertEquals(null, secondTab.uiState.value.lastToggleAction)
@@ -294,7 +389,7 @@ class AppViewModelConversationSyncTest {
 
         fixture.app.selectTab(0)
         runCurrent()
-        assertEquals(firstTab, fixture.app.currentTab.value)
+        assertEquals(firstTab, fixture.app.tabState.value.currentTab)
         assertEquals(expectedFirstIds, firstTab.uiState.value.selectedMessageIds)
         assertEquals(firstMessages[2].id, firstTab.uiState.value.lastToggledMessageId)
         assertEquals(true, firstTab.uiState.value.lastToggleAction)
@@ -311,7 +406,7 @@ class AppViewModelConversationSyncTest {
         fixture.historySelectionIds[conversation.id to ConversationMessageSelection.ALL] = messages.map { it.id }
         fixture.open(conversation)
         runCurrent()
-        val tab = fixture.app.tabs.value.single()
+        val tab = fixture.app.tabState.value.tabs.single()
 
         tab.toggleHistorySelection(ConversationMessageSelection.ALL)
         runCurrent()
@@ -345,6 +440,9 @@ class AppViewModelConversationSyncTest {
         val copiedSources = mutableListOf<Conversation.Id>()
         val copiedParticipants = mutableListOf<Set<Conversation.Participant>>()
         val closedTabs = mutableListOf<Conversation.Id>()
+        val movedTabs = mutableListOf<Pair<Conversation.Id, Int>>()
+        var nextMovedLayout: ConversationTabLayout? = null
+        var moveResponseGate: CompletableDeferred<ConversationTabLayout>? = null
         val fullMessages = mutableMapOf<String, Conversation.Message>()
         val historyMessages = mutableMapOf<Conversation.Id, List<Conversation.Message>>()
         val historySelectionIds = mutableMapOf<Pair<Conversation.Id, ConversationMessageSelection>, List<Conversation.Message.Id>>()
@@ -462,9 +560,24 @@ class AppViewModelConversationSyncTest {
             artifactTransferService = stub(),
             defaultAgentProvider = stub { name, _ -> if (name.startsWith("getDefault")) defaultAgent else error(name) },
             tokenStatsService = stub { name, _ -> if (name.startsWith("getTokenStats")) null else error(name) },
-            conversationTabLayoutService = stub { name, args ->
-                if (name.startsWith("close")) closedTabs += Conversation.Id(args.first().toString())
-                if (name.startsWith("open") || name.startsWith("close")) ConversationTabLayout() else error(name)
+            conversationTabLayoutService = object : ConversationTabLayoutService {
+                override suspend fun snapshot(): ConversationTabLayout = ConversationTabLayout()
+
+                override suspend fun open(conversationId: Conversation.Id): ConversationTabLayout =
+                    ConversationTabLayout()
+
+                override suspend fun close(conversationId: Conversation.Id): ConversationTabLayout =
+                    ConversationTabLayout().also { closedTabs += conversationId }
+
+                override suspend fun move(
+                    conversationId: Conversation.Id,
+                    targetIndex: Int,
+                ): ConversationTabLayout {
+                    movedTabs += conversationId to targetIndex
+                    return moveResponseGate?.await() ?: requireNotNull(nextMovedLayout)
+                }
+
+                override fun observe(): Flow<ConversationTabLayout> = emptyFlow()
             },
             conversationUnreadStateService = stub { name, _ ->
                 if (name.startsWith("observe")) emptyFlow<Nothing>() else error(name)

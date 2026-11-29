@@ -22,8 +22,8 @@ class VoiceInputDeliveryTest {
         fixture.open("b")
         fixture.app.selectTab(0)
         runCurrent()
-        val first = fixture.app.tabs.value[0]
-        val second = fixture.app.tabs.value[1]
+        val first = fixture.app.tabState.value.tabs[0]
+        val second = fixture.app.tabState.value.tabs[1]
         first.setVoiceAutoSend(autoSend)
         val delivery = VoiceInputDelivery(fixture.app, fixture.settings, MessageInputContext.ClientPlatform.WEB_DESKTOP)
         val target = assertNotNull(delivery.captureTarget(MessageInputContext.Source.PUSH_TO_TALK))

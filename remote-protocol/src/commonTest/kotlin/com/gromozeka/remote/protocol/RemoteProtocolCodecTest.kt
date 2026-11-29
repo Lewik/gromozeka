@@ -118,6 +118,19 @@ class RemoteProtocolCodecTest {
     }
 
     @Test
+    fun roundTripSupportsMovingConversationTabs() {
+        val request = MoveConversationTabRequest(Conversation.Id("conversation-1"), targetIndex = 3)
+
+        val decoded = RemoteProtocolCodec.decodeClientBinary(
+            RemoteProtocolCodec.encodeClientBinary(
+                GromozekaClientEnvelope("move-conversation-tab", request)
+            )
+        ).payload as MoveConversationTabRequest
+
+        assertEquals(request, decoded)
+    }
+
+    @Test
     fun roundTripSupportsSuggestedRepliesRegeneration() {
         val request = RegenerateSuggestedRepliesRequest(
             conversationId = Conversation.Id("conversation-1"),

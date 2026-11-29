@@ -11,5 +11,7 @@ interface ConversationTabLayoutService {
 
     suspend fun close(conversationId: Conversation.Id): ConversationTabLayout
 
+    suspend fun move(conversationId: Conversation.Id, targetIndex: Int): ConversationTabLayout
+
     fun observe(): Flow<ConversationTabLayout>
 }

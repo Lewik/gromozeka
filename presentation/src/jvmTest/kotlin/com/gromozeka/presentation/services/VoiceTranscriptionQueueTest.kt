@@ -52,8 +52,8 @@ class VoiceTranscriptionQueueTest {
         second.complete("Second phrase")
         runCurrent()
 
-        assertEquals("First phrase", fixture.app.tabs.value[0].userInput)
-        assertEquals("Second phrase", fixture.app.tabs.value[1].userInput)
+        assertEquals("First phrase", fixture.app.tabState.value.tabs[0].userInput)
+        assertEquals("Second phrase", fixture.app.tabState.value.tabs[1].userInput)
     }
 
     @Test
@@ -74,7 +74,7 @@ class VoiceTranscriptionQueueTest {
         queue.submit(recording("immediate"), target)
         runCurrent()
 
-        assertEquals("Immediate phrase", fixture.app.tabs.value.single().userInput)
+        assertEquals("Immediate phrase", fixture.app.tabState.value.tabs.single().userInput)
         assertTrue(delivery.transcriptions.value.isEmpty())
     }
 
@@ -112,8 +112,8 @@ class VoiceTranscriptionQueueTest {
 
         started.getValue("b-1").complete("B phrase")
         runCurrent()
-        assertEquals("B phrase", fixture.app.tabs.value[1].userInput)
-        assertEquals("", fixture.app.tabs.value[0].userInput)
+        assertEquals("B phrase", fixture.app.tabState.value.tabs[1].userInput)
+        assertEquals("", fixture.app.tabState.value.tabs[0].userInput)
 
         started.getValue("a-1").complete("A first")
         runCurrent()
@@ -122,8 +122,8 @@ class VoiceTranscriptionQueueTest {
         next.complete("A second")
         runCurrent()
 
-        assertEquals("A first A second", fixture.app.tabs.value[0].userInput)
-        assertEquals("B phrase", fixture.app.tabs.value[1].userInput)
+        assertEquals("A first A second", fixture.app.tabState.value.tabs[0].userInput)
+        assertEquals("B phrase", fixture.app.tabState.value.tabs[1].userInput)
         assertFalse(delivery.transcriptions.value.any { it.error != null })
     }
 
@@ -157,7 +157,7 @@ class VoiceTranscriptionQueueTest {
         assertNotNull(delivery.transcriptions.value.single { it.target == firstTarget }.error)
         next.complete("Recovered")
         runCurrent()
-        assertEquals("Recovered", fixture.app.tabs.value[1].userInput)
+        assertEquals("Recovered", fixture.app.tabState.value.tabs[1].userInput)
     }
 
     @Test
@@ -185,7 +185,7 @@ class VoiceTranscriptionQueueTest {
         assertEquals("next", next.recording.sessionId)
         next.complete("Recovered")
         runCurrent()
-        assertEquals("Recovered", fixture.app.tabs.value.single().userInput)
+        assertEquals("Recovered", fixture.app.tabState.value.tabs.single().userInput)
     }
 
     @Test

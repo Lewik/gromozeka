@@ -30,8 +30,7 @@ class VoiceInputDelivery(
     val transcriptions = _transcriptions.asStateFlow()
 
     fun captureTarget(source: MessageInputContext.Source): VoiceInputTarget? {
-        val index = appViewModel.currentTabIndex.value ?: return null
-        val tab = appViewModel.tabs.value.getOrNull(index) ?: return null
+        val tab = appViewModel.tabState.value.currentTab ?: return null
         return VoiceInputTarget(
             Tab.Id(tab.uiState.value.tabId), source,
             tab.uiState.value.voiceAutoSend ?: settingsService.userDeviceSettings.voiceInputSettings.autoSend,

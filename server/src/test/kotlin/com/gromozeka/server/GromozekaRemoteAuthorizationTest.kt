@@ -22,6 +22,7 @@ import com.gromozeka.remote.protocol.ListProjectMembershipsRequest
 import com.gromozeka.remote.protocol.ListMcpServersRequest
 import com.gromozeka.remote.protocol.ListSecurityAuditEventsRequest
 import com.gromozeka.remote.protocol.ListUsersRequest
+import com.gromozeka.remote.protocol.MoveConversationTabRequest
 import com.gromozeka.remote.protocol.ConversationRuntimeStateQuery
 import com.gromozeka.remote.protocol.ActiveGenerationStateQuery
 import com.gromozeka.remote.protocol.ConversationTabLayoutStateQuery
@@ -85,6 +86,23 @@ class GromozekaRemoteAuthorizationTest {
             authorization.authorize(user, com.gromozeka.remote.protocol.GetAgentToolCatalogRequest())
         }
         authorization.authorize(testUser(User.Role.OWNER), com.gromozeka.remote.protocol.GetAgentToolCatalogRequest())
+    }
+
+    @Test
+    fun `moving a saved tab requires conversation membership and project read access`() = runBlocking<Unit> {
+        val user = testUser()
+        val conversation = testConversation()
+        Mockito.`when`(conversationService.findById(conversation.id)).thenReturn(conversation)
+
+        authorization.authorize(user, MoveConversationTabRequest(conversation.id, targetIndex = 0))
+
+        Mockito.verify(projectAccessService).requirePermission(user.id, conversation.projectId, ProjectPermission.READ)
+        Mockito.`when`(conversationService.findById(conversation.id)).thenReturn(conversation.copy(
+            participants = setOf(Conversation.Participant.User(User.Id("another-user"))),
+        ))
+        assertFailsWith<ProjectAccessDeniedException> {
+            authorization.authorize(user, MoveConversationTabRequest(conversation.id, targetIndex = 0))
+        }
     }
 
     @Test

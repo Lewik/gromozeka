@@ -565,6 +565,13 @@ data class CloseConversationTabRequest(
 ) : ClientRequest
 
 @Serializable
+@SerialName("move_conversation_tab")
+data class MoveConversationTabRequest(
+    val conversationId: Conversation.Id,
+    val targetIndex: Int,
+) : ClientRequest
+
+@Serializable
 @SerialName("find_workspace")
 data class FindWorkspaceRequest(
     val workspaceId: Workspace.Id,

@@ -66,6 +66,18 @@ class AgentCollaborationServiceTest {
         assertTrue(Mockito.mockingDetails(conversations).invocations.all { it.method.name.substringBefore('-') == "findById" })
     }
 
+    @Test fun `tab move authorizes the complete conversation target before changing the saved layout`(): Unit = runBlocking {
+        setup()
+        val moved = ConversationTabLayout(listOf(target.conversationId), revision = 2)
+        Mockito.`when`(tabLayouts.move(actor.id, target.conversationId, 0)).thenReturn(moved)
+
+        assertEquals(moved, service.moveOpenTab(source, actor.id, target.conversationId.value, 0))
+
+        Mockito.verify(tabLayouts).move(actor.id, target.conversationId, 0)
+        Mockito.verifyNoInteractions(coordinator, sync)
+        assertTrue(repo.items.isEmpty() && repo.deliveries.isEmpty())
+    }
+
     @Test fun `peer resolution requires an explicit connected agent for ambiguous conversations`(): Unit = runBlocking {
         setup()
         val several = conversation(target).copy(participants = conversation(target).participants +
@@ -317,6 +329,7 @@ class AgentCollaborationServiceTest {
         val closed = service.sessions(source, actor.id, "b", "bb", query = AgentSessionQuery(openOnly = false))
             .getValue("sessions").jsonArray.single().jsonObject
         assertEquals(JsonPrimitive(false), closed.getValue("is_open_tab"))
+        assertEquals(kotlinx.serialization.json.JsonNull, closed.getValue("tab_index"))
         assertEquals(kotlinx.serialization.json.JsonNull, closed.getValue("last_message_at"))
         Mockito.verify(tabLayouts, Mockito.times(2)).snapshot(actor.id)
     }
@@ -324,13 +337,14 @@ class AgentCollaborationServiceTest {
     @Test fun `open and title filters see conversations beyond the old first 200 cap`(): Unit = runBlocking {
         setup()
         val candidates = (0..220).map { i -> sessionConversation("entry-${i.toString().padStart(3, '0')}", if (i == 220) "Wanted [C++]" else "Other $i") }
-        directory(candidates.map { it to now }, listOf(candidates.last().id))
+        directory(candidates.map { it to now }, listOf(Conversation.Id("other-project-tab"), candidates.last().id))
         for (query in listOf(AgentSessionQuery(), AgentSessionQuery(openOnly = false, query = "wanted [c++]"),
             AgentSessionQuery(openOnly = false, query = "^wanted", queryMode = AgentSessionQuery.Mode.REGEX))) {
             val page = service.sessions(source, actor.id, query = query)
             val row = page.getValue("sessions").jsonArray.single().jsonObject
             assertEquals("entry-220", row.getValue("conversation_id").jsonPrimitive.content)
             assertEquals(JsonPrimitive(true), row.getValue("is_open_tab"))
+            assertEquals(JsonPrimitive(1), row.getValue("tab_index"))
             assertEquals(kotlinx.serialization.json.JsonNull, page.getValue("next_cursor"))
         }
         assertTrue(repo.items.isEmpty() && repo.deliveries.isEmpty())

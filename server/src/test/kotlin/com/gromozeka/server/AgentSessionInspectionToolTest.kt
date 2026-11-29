@@ -17,6 +17,7 @@ class AgentSessionInspectionToolTest {
     private val context = ToolExecutionContext()
     private val contributor = AgentCollaborationToolContributor(collaboration)
     private val tool = contributor.callbacks.single { it.definition.name == "grz_agent_sessions" }
+    private val moveTool = contributor.callbacks.single { it.definition.name == "grz_conversation_tab_move" }
     private val emptyPage = Json.parseToJsonElement("""{"sessions":[],"next_cursor":null}""").jsonObject
 
     @Test fun `discovery schema has optional filters and remains server-only`() {
@@ -33,8 +34,15 @@ class AgentSessionInspectionToolTest {
         assertFalse(range.getValue("additionalProperties").jsonPrimitive.boolean)
         assertEquals(AgentSessionQuery.DEFAULT_LIMIT, properties.getValue("limit").jsonObject.getValue("default").jsonPrimitive.int)
         assertEquals(AiToolExecutionScope.SERVER, tool.metadata.executionScope)
+        assertEquals(AiToolLoadingPolicy.PRELOAD_WHEN_AVAILABLE, tool.metadata.loadingPolicy)
         assertFalse(tool.metadata.logInput)
         assertFalse(tool.metadata.visibleToMemoryPipeline)
+
+        val moveSchema = Json.parseToJsonElement(moveTool.definition.inputSchema).jsonObject
+        assertEquals(setOf("conversation_id", "tab_index"), moveSchema.getValue("properties").jsonObject.keys)
+        assertEquals(setOf("conversation_id", "tab_index"), moveSchema.getValue("required").jsonArray.map { it.jsonPrimitive.content }.toSet())
+        assertEquals(AiToolLoadingPolicy.ON_DEMAND, moveTool.metadata.loadingPolicy)
+        assertEquals(AiToolExecutionScope.SERVER, moveTool.metadata.executionScope)
     }
 
     @Test fun `empty input returns a page using open tabs by default through the read path only`(): Unit = runBlocking {
@@ -73,6 +81,34 @@ class AgentSessionInspectionToolTest {
             Mockito.`when`(collaboration.sessions(source, actor, null, null, false, query)).thenReturn(emptyPage)
             assertEquals(emptyPage, Json.parseToJsonElement(tool.call(input, context)))
         }
+    }
+
+    @Test fun `on demand tab move returns the canonical saved position`(): Unit = runBlocking {
+        Mockito.`when`(collaboration.source(context)).thenReturn(source to actor)
+        val layout = ConversationTabLayout(
+            conversationIds = listOf(Conversation.Id("target"), Conversation.Id("other")),
+            revision = 7,
+        )
+        Mockito.`when`(collaboration.moveOpenTab(source, actor, "target", 0)).thenReturn(layout)
+
+        val result = Json.parseToJsonElement(
+            moveTool.call("""{"conversation_id":"target","tab_index":0}""", context)
+        ).jsonObject
+
+        assertEquals("target", result.getValue("conversation_id").jsonPrimitive.content)
+        assertEquals(0, result.getValue("tab_index").jsonPrimitive.int)
+        assertEquals(7, result.getValue("revision").jsonPrimitive.long)
+        Mockito.verify(collaboration).moveOpenTab(source, actor, "target", 0)
+    }
+
+    @Test fun `invalid tab moves fail before changing the layout`(): Unit = runBlocking {
+        for (input in listOf(
+            "{}", """{"conversation_id":"target"}""", """{"tab_index":0}""",
+            """{"conversation_id":" ","tab_index":0}""", """{"conversation_id":"target","tab_index":-1}""",
+            """{"conversation_id":"target","tab_index":1.5}""", """{"conversation_id":"target","tab_index":"1"}""",
+            """{"conversation_id":"target","tab_index":0,"extra":true}""",
+        )) assertFailsWith<IllegalArgumentException>(input) { moveTool.call(input, context) }
+        assertTrue(Mockito.mockingDetails(collaboration).invocations.none { it.method.name == "moveOpenTab" })
     }
 
     @Test fun `invalid selectors filters and action-like arguments cannot reach inspection`(): Unit = runBlocking {

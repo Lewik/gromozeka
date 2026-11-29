@@ -265,6 +265,7 @@ class GromozekaRemoteAuthorization(
             is GetProjectRequest,
             is OpenConversationTabRequest,
             is CloseConversationTabRequest,
+            is MoveConversationTabRequest,
             is MarkConversationReadRequest,
             is GetTokenStatsRequest,
             is GetMemoryActionItemsRequest,
@@ -488,6 +489,7 @@ private fun ClientRequest.conversationId(): Conversation.Id = when (this) {
     is GetProjectRequest -> conversationId
     is OpenConversationTabRequest -> conversationId
     is CloseConversationTabRequest -> conversationId
+    is MoveConversationTabRequest -> conversationId
     is MarkConversationReadRequest -> conversationId
     is DeleteConversationRequest -> conversationId
     is UpdateConversationDisplayNameRequest -> conversationId

@@ -80,8 +80,10 @@ including an explicit `conversation_id`. Existing same-project, participant,
 agent-tool-policy and current-thread checks remain in force.
 
 The result is a page: `{"sessions":[...],"next_cursor":null}`. Each session retains
-its existing identity and Runtime fields and adds `is_open_tab` and
-`last_message_at`. The latter is the creation timestamp of the last message by
+its existing identity and Runtime fields and adds `is_open_tab`, zero-based
+`tab_index` (null for a closed conversation), and `last_message_at`. The index is
+from the user's complete saved layout even though result rows remain filtered by
+project and agent eligibility. The latter timestamp is the creation time of the last message by
 position in the current thread, irrespective of author, or null for an empty
 thread. It is not conversation `updatedAt`, a heartbeat or a Runtime transition.
 A batched metadata query reads timestamps without loading message bodies.
@@ -104,6 +106,13 @@ unchanged selectors/filters; the page size may change. Cursors are opaque query-
 and caller-scoped positions, not authorization grants or frozen snapshots.
 Permissions are rechecked, and concurrent history/tab changes can move rows
 between pages. Runtime facts are read only for the returned eligible rows.
+
+`grz_conversation_tab_move` is deliberately on-demand rather than preloaded. It
+accepts an eligible open `conversation_id` and a zero-based `tab_index`, mutates
+the current canonical user layout atomically, and returns the actual index and
+layout revision. It never selects, opens, closes, starts, wakes or activates a
+Conversation. An uncertain result must be inspected through `grz_agent_sessions`
+before deciding whether another move is still wanted.
 
 This replaces the old bare-array response and first-200-conversations cutoff.
 The normal immutable tool-contract registry assigns the changed schema/descriptor
