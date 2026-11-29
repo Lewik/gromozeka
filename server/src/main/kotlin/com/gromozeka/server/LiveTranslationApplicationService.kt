@@ -3,8 +3,6 @@ package com.gromozeka.server
 import com.gromozeka.application.service.AiConversationMessageMapper
 import com.gromozeka.domain.model.Conversation
 import com.gromozeka.domain.model.User
-import com.gromozeka.domain.model.ai.AiConnection
-import com.gromozeka.domain.model.ai.AiExecutionTarget
 import com.gromozeka.domain.model.ai.AiResponseFormat
 import com.gromozeka.domain.model.ai.AiRuntimeAssignment
 import com.gromozeka.domain.model.ai.AiRuntimeOptions
@@ -41,10 +39,6 @@ class LiveTranslationApplicationService(
         val selection = request.runtimeSelection
             ?: configuration.runtimeSelectionFor(AiRuntimeAssignment.Purpose.LIVE_TRANSLATION)
         val resolved = configuration.resolveAiRuntime(selection)
-        require(resolved.connection.kind == AiConnection.Kind.OPENAI_API &&
-            resolved.connection.executionTarget == AiExecutionTarget.Server) {
-            "Live translation requires a Server-targeted OpenAI API connection"
-        }
         require(resolved.modelSpec.capabilities.containsAll(AiRuntimeAssignment.Purpose.LIVE_TRANSLATION.requiredCapabilities)) {
             "Live translation requires text generation and structured output"
         }

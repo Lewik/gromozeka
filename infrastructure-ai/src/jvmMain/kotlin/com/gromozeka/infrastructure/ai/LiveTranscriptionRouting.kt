@@ -1,6 +1,5 @@
 package com.gromozeka.infrastructure.ai
 
-import com.gromozeka.domain.model.ai.AiConnection
 import com.gromozeka.domain.model.ai.AiExecutionTarget
 import com.gromozeka.domain.model.ai.AiModelCapability
 import com.gromozeka.domain.model.ai.AiRuntimeSelection
@@ -11,7 +10,7 @@ import com.gromozeka.domain.service.ResolvedAiRuntime
 import org.springframework.stereotype.Service
 
 interface LiveTranscriptionBackend {
-    fun supports(connectionKind: AiConnection.Kind): Boolean
+    fun supports(runtime: ResolvedAiRuntime): Boolean
 
     suspend fun open(
         userStableId: String,
@@ -39,9 +38,10 @@ class RoutingLiveTranscriptionProvider(
         require(AiModelCapability.REALTIME_TRANSCRIPTION in runtime.modelSpec.capabilities) {
             "The selected model does not support Live transcription"
         }
-        val matching = backends.filter { it.supports(runtime.connection.kind) }
+        val matching = backends.filter { it.supports(runtime) }
         require(matching.size == 1) {
-            "Expected one Live transcription backend for ${runtime.connection.kind}, found ${matching.size}"
+            "Expected one Live transcription backend for ${runtime.connection.kind}/" +
+                "${runtime.modelConfiguration.providerModelId}, found ${matching.size}"
         }
         return matching.single().open(userStableId, runtime, languages, nativeTranslationLanguage)
     }

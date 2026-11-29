@@ -78,7 +78,10 @@ class SonioxLiveTranscriptionProvider(
     private val settingsProvider: SettingsProvider,
     private val admission: AiCallAdmission,
 ) : LiveTranscriptionBackend {
-    override fun supports(connectionKind: AiConnection.Kind): Boolean = connectionKind == AiConnection.Kind.SONIOX_API
+    override fun supports(runtime: ResolvedAiRuntime): Boolean =
+        runtime.connection.kind == AiConnection.Kind.SONIOX_API &&
+            AiModelCapability.REALTIME_TRANSCRIPTION in runtime.modelSpec.capabilities &&
+            AiModelCapability.SPEAKER_DIARIZATION in runtime.modelSpec.capabilities
 
     override suspend fun open(
         userStableId: String,

@@ -159,15 +159,19 @@ class LiveTranslationApplicationServiceTest {
     }
 
     @Test
-    fun `non OpenAI and speech only configurations are rejected before execution`() = runBlocking {
-        for (model in listOf("anthropic-opus-5-5", "openai-api-gpt-transcribe")) {
-            val fixture = Fixture()
-            assertFailsWith<IllegalArgumentException> {
-                fixture.service.translate(liveTranslationTestUser(), request().copy(
-                    runtimeSelection = AiRuntimeSelection(AiModelConfiguration.Id(model))))
-            }
-            assertTrue(fixture.runtime.requests.isEmpty())
+    fun `any structured text runtime is accepted while speech only configurations fail before execution`() = runBlocking {
+        val anthropic = Fixture()
+        anthropic.service.translate(liveTranslationTestUser(), request().copy(
+            runtimeSelection = AiRuntimeSelection(AiModelConfiguration.Id("anthropic-opus-5-5"))))
+        assertEquals("anthropic-opus-5-5", anthropic.selections.single().modelConfigurationId.value)
+        assertEquals(1, anthropic.runtime.requests.size)
+
+        val speechOnly = Fixture()
+        assertFailsWith<IllegalArgumentException> {
+            speechOnly.service.translate(liveTranslationTestUser(), request().copy(
+                runtimeSelection = AiRuntimeSelection(AiModelConfiguration.Id("openai-api-gpt-transcribe"))))
         }
+        assertTrue(speechOnly.runtime.requests.isEmpty())
     }
 
     @Test
