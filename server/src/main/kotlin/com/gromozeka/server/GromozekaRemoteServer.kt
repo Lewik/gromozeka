@@ -734,6 +734,12 @@ class GromozekaRemoteServer(
                         conversationTabLayoutService.close(user.id, request.conversationId),
                     )
                 )
+                is MoveConversationTabRequest -> ConversationTabLayoutResponse(
+                    filterConversationTabLayout(
+                        user,
+                        conversationTabLayoutService.move(user.id, request.conversationId, request.targetIndex),
+                    )
+                )
                 is FindWorkspaceRequest -> WorkspaceResponse(workspaceCatalogService.findById(request.workspaceId))
                 is FindWorkspacesByProjectRequest -> WorkspacesResponse(
                     workspaceCatalogService.findByProject(request.projectId)

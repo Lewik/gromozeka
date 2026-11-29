@@ -231,6 +231,10 @@ open class AppViewModel(
         }
     }
 
+    suspend fun moveTab(conversationId: Conversation.Id, targetIndex: Int) {
+        applyConversationTabLayout(conversationTabLayoutService.move(conversationId, targetIndex))
+    }
+
     suspend fun selectTab(index: Int?) = mutex.withLock {
         if (index != null && index !in systemTabIndexes) {
             require(index >= 0 && index < _tabs.value.size) {

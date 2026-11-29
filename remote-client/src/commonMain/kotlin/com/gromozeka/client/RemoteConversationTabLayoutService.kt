@@ -8,6 +8,7 @@ import com.gromozeka.remote.protocol.ConversationTabLayoutResponse
 import com.gromozeka.remote.protocol.ConversationTabLayoutStatePayload
 import com.gromozeka.remote.protocol.ConversationTabLayoutStateQuery
 import com.gromozeka.remote.protocol.GetConversationTabLayoutRequest
+import com.gromozeka.remote.protocol.MoveConversationTabRequest
 import com.gromozeka.remote.protocol.OpenConversationTabRequest
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -28,6 +29,11 @@ internal class RemoteConversationTabLayoutService(
     override suspend fun close(conversationId: Conversation.Id): ConversationTabLayout =
         client.requestTyped<CloseConversationTabRequest, ConversationTabLayoutResponse>(
             CloseConversationTabRequest(conversationId),
+        ).layout
+
+    override suspend fun move(conversationId: Conversation.Id, targetIndex: Int): ConversationTabLayout =
+        client.requestTyped<MoveConversationTabRequest, ConversationTabLayoutResponse>(
+            MoveConversationTabRequest(conversationId, targetIndex),
         ).layout
 
     override fun observe(): Flow<ConversationTabLayout> =

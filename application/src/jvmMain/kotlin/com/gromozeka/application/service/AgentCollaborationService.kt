@@ -101,12 +101,13 @@ class AgentCollaborationService(
             put("gt", query.messageGt?.toString()); put("lt", query.messageLt?.toString())
         }.toString())
         val after = query.after(cursorScope)
-        val openTabs = tabLayouts.snapshot(actor).conversationIds.toSet()
+        val openTabIndexes = tabLayouts.snapshot(actor).conversationIds
+            .withIndex().associate { (index, id) -> id to index }
         val candidates = (if (conversationId == null) conversations.findByProject(conversation.projectId)
             else listOfNotNull(conversations.findById(Conversation.Id(conversationId)))).filter { candidate ->
             candidate.id != source.conversationId && candidate.projectId == conversation.projectId &&
                 candidate.externalChannel == null && Conversation.Participant.User(actor) in candidate.participants &&
-                (!query.openOnly || candidate.id in openTabs)
+                (!query.openOnly || candidate.id in openTabIndexes)
         }
         val threads = candidates.mapTo(mutableSetOf()) { it.currentThread }
         val times = if (threads.isEmpty()) emptyMap() else messageHistory.latestMessageTimes(threads)
@@ -145,7 +146,8 @@ class AgentCollaborationService(
                     put("title_is_fallback", storedTitle.isBlank())
                     put("agent_id", eligible.agent.id.value)
                     put("agent_name", eligible.agent.name)
-                    put("is_open_tab", id in openTabs)
+                    put("is_open_tab", id in openTabIndexes)
+                    put("tab_index", openTabIndexes[id])
                     put("last_message_at", position.lastMessageAt?.toString())
                     put("runtime", AgentSessionRuntimeProjection.project(eligible.endpoint.address, actor,
                         observed.scheduling, observed.requests, observed.readAt, details))
@@ -156,6 +158,16 @@ class AgentCollaborationService(
             put("sessions", rows)
             put("next_cursor", if (selected.size > query.limit) selected[query.limit - 1].position.cursor(cursorScope) else null)
         }
+    }
+
+    suspend fun moveOpenTab(
+        source: AgentContextRef,
+        actor: User.Id,
+        conversationId: String,
+        targetIndex: Int,
+    ): ConversationTabLayout {
+        val target = agentAccess.resolveEligibleConversation(source, actor, conversationId)
+        return tabLayouts.move(actor, target.id, targetIndex)
     }
 
     internal suspend fun readOnlyOrigin(source: AgentContextRef, actor: User.Id, sourceMessageId: Conversation.Message.Id): Boolean {

@@ -7,12 +7,15 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.unit.dp
 import com.gromozeka.domain.model.Conversation
 import com.gromozeka.domain.service.AiRequestWaitReason
 import com.gromozeka.presentation.ui.session.*
+import kotlinx.coroutines.CompletableDeferred
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -228,6 +231,223 @@ class ConversationNavigationTabsTest {
     }
 
     @Test
+    fun horizontalDragMovesTheTabAfterCrossingANeighbourCenterWithoutSelectingIt() = runComposeUiTest {
+        val current = mutableStateOf(listOf(alpha, beta, alpha.copy(conversationId = Conversation.Id("gamma"), title = "Gamma")))
+        val moves = mutableListOf<Pair<Conversation.Id, Int>>()
+        val selections = mutableListOf<Int?>()
+        setContent {
+            Navigation(
+                headers = current.value,
+                onSelect = selections::add,
+                onMove = { conversationId, targetIndex ->
+                    moves += conversationId to targetIndex
+                    current.value = current.value.toMutableList().apply {
+                        add(targetIndex, removeAt(indexOfFirst { it.conversationId == conversationId }))
+                    }
+                },
+            )
+        }
+
+        val first = onNodeWithTag(UiTestTag.SessionTab(0).value)
+        val firstBounds = first.fetchSemanticsNode().boundsInRoot
+        val thirdCenter = onNodeWithTag(UiTestTag.SessionTab(2).value).fetchSemanticsNode().boundsInRoot.center.x
+        first.performMouseInput {
+            moveTo(center)
+            press()
+            moveTo(Offset(center.x + thirdCenter - firstBounds.center.x + 1f, center.y))
+            release()
+        }
+        waitForIdle()
+
+        assertEquals(listOf(alpha.conversationId to 2), moves)
+        assertTrue(selections.isEmpty())
+        onNodeWithTag(UiTestTag.SessionTab(0).value).assertTextContains("Beta")
+        onNodeWithTag(UiTestTag.SessionTab(1).value).assertTextContains("Gamma")
+        onNodeWithTag(UiTestTag.SessionTab(2).value).assertTextContains("Alpha")
+    }
+
+    @Test
+    fun horizontalDragCanMoveTheLastTabAcrossSeveralNeighboursToTheLeft() = runComposeUiTest {
+        val gamma = alpha.copy(conversationId = Conversation.Id("gamma"), title = "Gamma")
+        val current = mutableStateOf(listOf(alpha, beta, gamma))
+        val moves = mutableListOf<Pair<Conversation.Id, Int>>()
+        setContent {
+            Navigation(current.value, onMove = { conversationId, targetIndex ->
+                moves += conversationId to targetIndex
+                current.value = current.value.toMutableList().apply {
+                    add(targetIndex, removeAt(indexOfFirst { it.conversationId == conversationId }))
+                }
+            })
+        }
+
+        val third = onNodeWithTag(UiTestTag.SessionTab(2).value)
+        val thirdBounds = third.fetchSemanticsNode().boundsInRoot
+        val firstCenter = onNodeWithTag(UiTestTag.SessionTab(0).value).fetchSemanticsNode().boundsInRoot.center.x
+        third.performMouseInput {
+            moveTo(center)
+            press()
+            moveTo(Offset(center.x + firstCenter - thirdBounds.center.x - 1f, center.y))
+            release()
+        }
+        waitForIdle()
+
+        assertEquals(listOf(gamma.conversationId to 0), moves)
+        onNodeWithTag(UiTestTag.SessionTab(0).value).assertTextContains("Gamma")
+        onNodeWithTag(UiTestTag.SessionTab(1).value).assertTextContains("Alpha")
+        onNodeWithTag(UiTestTag.SessionTab(2).value).assertTextContains("Beta")
+    }
+
+    @Test
+    fun sequentialDragsUseTheLatestCanonicalOrder() = runComposeUiTest {
+        val gamma = alpha.copy(conversationId = Conversation.Id("gamma"), title = "Gamma")
+        val current = mutableStateOf(listOf(alpha, beta, gamma))
+        val moves = mutableListOf<Pair<Conversation.Id, Int>>()
+        setContent {
+            Navigation(current.value, onMove = { conversationId, targetIndex ->
+                moves += conversationId to targetIndex
+                current.value = current.value.toMutableList().apply {
+                    add(targetIndex, removeAt(indexOfFirst { it.conversationId == conversationId }))
+                }
+            })
+        }
+
+        fun drag(fromIndex: Int, toIndex: Int) {
+            val source = onNodeWithTag(UiTestTag.SessionTab(fromIndex).value)
+            val sourceBounds = source.fetchSemanticsNode().boundsInRoot
+            val targetCenter = onNodeWithTag(UiTestTag.SessionTab(toIndex).value)
+                .fetchSemanticsNode().boundsInRoot.center.x
+            val crossing = if (toIndex > fromIndex) 1f else -1f
+            source.performMouseInput {
+                moveTo(center)
+                press()
+                moveTo(Offset(center.x + targetCenter - sourceBounds.center.x + crossing, center.y))
+                release()
+            }
+            waitForIdle()
+        }
+
+        drag(fromIndex = 2, toIndex = 0)
+        onNodeWithTag(UiTestTag.SessionTab(0).value).assertTextContains("Gamma")
+        drag(fromIndex = 0, toIndex = 2)
+
+        assertEquals(listOf(gamma.conversationId to 0, gamma.conversationId to 2), moves)
+        onNodeWithTag(UiTestTag.SessionTab(0).value).assertTextContains("Alpha")
+        onNodeWithTag(UiTestTag.SessionTab(1).value).assertTextContains("Beta")
+        onNodeWithTag(UiTestTag.SessionTab(2).value).assertTextContains("Gamma")
+    }
+
+    @Test
+    fun holdingTheMouseWithoutMovingStillClicksTheTab() = runComposeUiTest {
+        val selections = mutableListOf<Int?>()
+        setContent { Navigation(listOf(alpha, beta), selected = 5, onSelect = selections::add) }
+
+        onNodeWithTag(UiTestTag.SessionTab(0).value).performMouseInput {
+            moveTo(center)
+            press()
+            advanceEventTime(1_000)
+            release()
+        }
+        waitForIdle()
+
+        assertEquals(listOf<Int?>(0), selections)
+    }
+
+    @Test
+    fun smallMouseJitterStillClicksTheTab() = runComposeUiTest {
+        val selections = mutableListOf<Int?>()
+        val moves = mutableListOf<Pair<Conversation.Id, Int>>()
+        setContent {
+            Navigation(
+                headers = listOf(alpha, beta),
+                selected = 5,
+                onSelect = selections::add,
+                onMove = { id, index -> moves += id to index },
+            )
+        }
+
+        onNodeWithTag(UiTestTag.SessionTab(0).value).performMouseInput {
+            val clickPoint = center
+            moveTo(clickPoint)
+            press()
+            moveTo(clickPoint + Offset(5f, 0f))
+            advanceEventTime(250)
+            release()
+        }
+        waitForIdle()
+
+        assertEquals(listOf<Int?>(0), selections)
+        assertTrue(moves.isEmpty())
+    }
+
+    @Test
+    fun horizontalDragBeforeTheNeighbourCenterDoesNotMoveOrSelectTheTab() = runComposeUiTest {
+        val moves = mutableListOf<Pair<Conversation.Id, Int>>()
+        val selections = mutableListOf<Int?>()
+        setContent { Navigation(listOf(alpha, beta), onSelect = selections::add, onMove = { id, index -> moves += id to index }) }
+
+        val first = onNodeWithTag(UiTestTag.SessionTab(0).value)
+        val firstBounds = first.fetchSemanticsNode().boundsInRoot
+        val secondCenter = onNodeWithTag(UiTestTag.SessionTab(1).value).fetchSemanticsNode().boundsInRoot.center.x
+        first.performMouseInput {
+            moveTo(center)
+            press()
+            moveTo(Offset(center.x + secondCenter - firstBounds.center.x - 2f, center.y))
+            release()
+        }
+        waitForIdle()
+
+        assertTrue(moves.isEmpty())
+        assertTrue(selections.isEmpty())
+        onNodeWithTag(UiTestTag.SessionTab(0).value).assertTextContains("Alpha")
+        onNodeWithTag(UiTestTag.SessionTab(1).value).assertTextContains("Beta")
+    }
+
+    @Test
+    fun tabsStayNonInteractiveUntilTheCanonicalMoveCompletes() = runComposeUiTest {
+        val gamma = alpha.copy(conversationId = Conversation.Id("gamma"), title = "Gamma")
+        val canonical = mutableStateOf(listOf(alpha, beta, gamma))
+        val moveStarted = CompletableDeferred<Unit>()
+        val releaseMove = CompletableDeferred<Unit>()
+        val selections = mutableListOf<Int?>()
+        setContent {
+            Navigation(
+                headers = canonical.value,
+                onSelect = selections::add,
+                onMove = { conversationId, targetIndex ->
+                    moveStarted.complete(Unit)
+                    releaseMove.await()
+                    canonical.value = canonical.value.toMutableList().apply {
+                        add(targetIndex, removeAt(indexOfFirst { it.conversationId == conversationId }))
+                    }
+                },
+            )
+        }
+
+        val first = onNodeWithTag(UiTestTag.SessionTab(0).value)
+        val firstBounds = first.fetchSemanticsNode().boundsInRoot
+        val thirdCenter = onNodeWithTag(UiTestTag.SessionTab(2).value).fetchSemanticsNode().boundsInRoot.center.x
+        first.performMouseInput {
+            moveTo(center)
+            press()
+            moveTo(Offset(center.x + thirdCenter - firstBounds.center.x + 1f, center.y))
+            release()
+        }
+        try {
+            waitUntil { moveStarted.isCompleted }
+            mainClock.advanceTimeBy(300)
+            waitForIdle()
+            onNodeWithTag(UiTestTag.SessionTab(1).value).performSemanticsAction(SemanticsActions.OnClick)
+            runOnIdle { assertTrue(selections.isEmpty()) }
+        } finally {
+            releaseMove.complete(Unit)
+        }
+        waitUntil { canonical.value.first().conversationId == beta.conversationId }
+        waitForIdle()
+        onNodeWithTag(UiTestTag.SessionTab(0).value).assertTextContains("Beta").performClick()
+        runOnIdle { assertEquals(listOf<Int?>(0), selections) }
+    }
+
+    @Test
     fun startupLogoIsLargeAndCentered() = runComposeUiTest {
         setContent { MaterialTheme { Box(Modifier.size(400.dp, 300.dp)) { ClientStartupLoadingScreen() } } }
         onNodeWithTag("client-startup-logo").assertWidthIsEqualTo(80.dp).assertHeightIsEqualTo(80.dp)
@@ -243,12 +463,13 @@ class ConversationNavigationTabsTest {
         hovered: Int = -1,
         width: Int = 900,
         onSelect: (Int?) -> Unit = {},
+        onMove: suspend (Conversation.Id, Int) -> Unit = { _, _ -> },
         onRename: (ConversationTabHeader) -> Unit = {},
     ) {
         MaterialTheme {
             ConversationNavigationTabs(
                 selectedTabIndex = selected, showTabsAtBottom = false, isCompactLayout = false,
-                headers = headers, hoveredTabIndex = hovered, onTabSelect = onSelect,
+                headers = headers, hoveredTabIndex = hovered, onTabSelect = onSelect, onTabMove = onMove,
                 onTabHover = {}, onTabHoverExit = {}, onRename = onRename,
                 modifier = Modifier.width(width.dp),
             )

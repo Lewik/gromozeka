@@ -52,6 +52,31 @@ class ConversationTabLayoutApplicationServiceTest {
     }
 
     @Test
+    fun `move changes one open tab position and only advances revision on change`() = runBlocking {
+        val first = conversation("conversation-1")
+        val second = conversation("conversation-2")
+        val third = conversation("conversation-3")
+        val repository = TestConversationTabLayoutRepository()
+        val service = ConversationTabLayoutApplicationService(
+            repository = repository,
+            conversationRepository = TestConversationRepository(first, second, third),
+            stateSyncService = ConversationTabLayoutStateSyncApplicationService(repository, this),
+        )
+
+        service.open(userId, first.id)
+        service.open(userId, second.id)
+        val opened = service.open(userId, third.id)
+
+        val moved = service.move(userId, first.id, 2)
+        assertEquals(listOf(second.id, third.id, first.id), moved.conversationIds)
+        assertEquals(opened.revision + 1, moved.revision)
+        assertEquals(moved, service.move(userId, first.id, 2))
+        assertFailsWith<IllegalArgumentException> { service.move(userId, Conversation.Id("closed"), 0) }
+        assertFailsWith<IllegalArgumentException> { service.move(userId, first.id, 3) }
+        assertEquals(moved, service.snapshot(userId))
+    }
+
+    @Test
     fun `cannot open a missing conversation`() = runBlocking {
         val repository = TestConversationTabLayoutRepository()
         val service = ConversationTabLayoutApplicationService(

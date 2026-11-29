@@ -893,7 +893,11 @@ workspace files between sessions. Do not enable it in production yet.
 optional conversation/agent selectors, `details`, saved-open-tab filtering, title
 search (literal or RE2), strict last-message time bounds, and keyset pagination.
 `limit` defaults to 50 and is capped at 200; filters apply before pagination.
-`open_only` defaults to true; explicitly set false to inspect a closed tab.
+`open_only` defaults to true; explicitly set false to inspect a closed tab. Open
+rows include the zero-based `tab_index` from the user's complete saved layout;
+closed rows use null. `grz_conversation_tab_move` is an on-demand tool which moves
+one eligible open Conversation to a zero-based index without selecting, opening,
+closing, waking or activating it. Inspect the latest indices before moving.
 `agent_id` requires `conversation_id`, and `details=true` requires both IDs.
 Missing conversation IDs, unmatched agents, ineligible and current-conversation
 selections return an empty page. An explicit selector never bypasses authorization.

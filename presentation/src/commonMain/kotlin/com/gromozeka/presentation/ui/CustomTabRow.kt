@@ -8,14 +8,20 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import com.gromozeka.domain.model.Conversation
 import com.gromozeka.presentation.ui.icons.Icon
 import com.gromozeka.presentation.ui.icons.Icons
@@ -23,6 +29,10 @@ import com.gromozeka.presentation.ui.viewmodel.TabViewModel
 import com.gromozeka.presentation.ui.session.ConversationActivityPresentation
 import com.gromozeka.presentation.ui.session.CompactConversationIndicator
 import com.gromozeka.presentation.ui.session.CompactIndicatorMode
+import klog.KLoggers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 
 internal data class ConversationTabHeader(
     val conversationId: Conversation.Id,
@@ -30,6 +40,9 @@ internal data class ConversationTabHeader(
     val displayName: String = title,
     val activity: ConversationActivityPresentation,
 )
+
+private val tabNavigationLog = KLoggers.logger("ConversationNavigationTabs")
+private val tabReorderStartDistance = 10.dp
 
 @Composable
 internal fun CustomTabRow(
@@ -41,6 +54,7 @@ internal fun CustomTabRow(
     activities: Map<Conversation.Id, ConversationActivityPresentation>,
     hoveredTabIndex: Int,
     onTabSelect: (Int?) -> Unit,
+    onTabMove: suspend (Conversation.Id, Int) -> Unit,
     onTabHover: (Int) -> Unit,
     onTabHoverExit: () -> Unit,
     onRenameConversation: suspend (Conversation.Id, String) -> Unit,
@@ -65,6 +79,7 @@ internal fun CustomTabRow(
         headers = headers,
         hoveredTabIndex = hoveredTabIndex,
         onTabSelect = onTabSelect,
+        onTabMove = onTabMove,
         onTabHover = onTabHover,
         onTabHoverExit = onTabHoverExit,
         onRename = { renaming = it },
@@ -93,6 +108,7 @@ internal fun ConversationNavigationTabs(
     headers: List<ConversationTabHeader>,
     hoveredTabIndex: Int,
     onTabSelect: (Int?) -> Unit,
+    onTabMove: suspend (Conversation.Id, Int) -> Unit,
     onTabHover: (Int) -> Unit,
     onTabHoverExit: () -> Unit,
     onRename: (ConversationTabHeader) -> Unit,
@@ -100,6 +116,22 @@ internal fun ConversationNavigationTabs(
     trailingContent: @Composable RowScope.() -> Unit = {},
 ) {
     val translation = LocalTranslation.current
+    val scope = rememberCoroutineScope()
+    val dragStartDistancePx = with(LocalDensity.current) { tabReorderStartDistance.toPx() }
+    val tabCenters = remember { mutableMapOf<Conversation.Id, Float>() }
+    var dragState by remember { mutableStateOf<ConversationTabReorderState?>(null) }
+    val headerIds = headers.map(ConversationTabHeader::conversationId)
+    val headersById = headers.associateBy(ConversationTabHeader::conversationId)
+    val displayedHeaders = dragState?.originalOrder?.mapNotNull(headersById::get) ?: headers
+    val selectedConversationId = headers.getOrNull(selectedTabIndex - 4)?.conversationId
+
+    LaunchedEffect(headerIds) {
+        val current = dragState
+        if (current != null && !current.settling && headerIds != current.originalOrder) {
+            dragState = null
+        }
+    }
+
     BoxWithConstraints(modifier.fillMaxWidth().testTag(UiTestTag.TabRow.value)) {
         val compact = isCompactLayout || maxWidth < 600.dp
         Row(Modifier.fillMaxWidth().height(48.dp).background(MaterialTheme.colorScheme.surface).selectableGroup()) {
@@ -126,16 +158,102 @@ internal fun ConversationNavigationTabs(
                         Modifier.weight(1f).fillMaxHeight(),
                     )
                 } else {
-                    headers.forEachIndexed { index, header ->
+                    displayedHeaders.forEachIndexed { index, header ->
                         key(header.conversationId) {
-                            // TooltipBox is a semantics boundary; keep it outside the selectable tab.
-                            Box(Modifier.weight(1f).fillMaxHeight()
-                                .onTabHover({ onTabHover(index) }, onTabHoverExit)) {
-                                OptionalTooltip(header.title) {
+                            // Keep pointer input in the fixed layout slot; only drawing offsets move during drag.
+                            val currentDrag = dragState
+                            val isDragged = currentDrag?.conversationId == header.conversationId
+                            val neighbourOffset = rememberConversationTabOffset(
+                                target = if (currentDrag != null && !isDragged) {
+                                    currentDrag.neighbourTargetOffset(index)
+                                } else 0f,
+                                animate = currentDrag != null,
+                            )
+                            Box(
+                                Modifier.weight(1f).fillMaxHeight()
+                                    .onGloballyPositioned { coordinates ->
+                                        tabCenters[header.conversationId] = coordinates.boundsInRoot().center.x
+                                    }
+                                    .pointerInput(header.conversationId, headerIds) {
+                                        detectConversationTabHorizontalDragGestures(
+                                            minimumDragDistance = dragStartDistancePx,
+                                            onDragStart = start@{
+                                                if (dragState != null) return@start false
+                                                val order = headerIds
+                                                val centers = order.map { tabCenters[it] ?: return@start false }
+                                                onTabHoverExit()
+                                                dragState = ConversationTabReorderState.start(
+                                                    conversationId = header.conversationId,
+                                                    order = order,
+                                                    slotCenters = centers,
+                                                )
+                                                true
+                                            },
+                                            onHorizontalDrag = { _, amount ->
+                                                val current = dragState?.takeIf {
+                                                    it.conversationId == header.conversationId && !it.settling
+                                                } ?: return@detectConversationTabHorizontalDragGestures
+                                                current.dragBy(amount)
+                                            },
+                                            onDragEnd = {
+                                                val current = dragState?.takeIf {
+                                                    it.conversationId == header.conversationId && !it.settling
+                                                } ?: return@detectConversationTabHorizontalDragGestures
+                                                val targetIndex = current.targetIndex
+                                                scope.launch {
+                                                    try {
+                                                        current.beginSettling()
+                                                        val persistence = if (current.changed) async {
+                                                            try {
+                                                                onTabMove(current.conversationId, targetIndex)
+                                                                null
+                                                            } catch (cancelled: CancellationException) {
+                                                                throw cancelled
+                                                            } catch (error: Exception) {
+                                                                error
+                                                            }
+                                                        } else null
+                                                        current.settleIntoTarget()
+                                                        persistence?.await()?.let { error ->
+                                                            tabNavigationLog.warn(error) {
+                                                                "Failed to move conversation tab: ${error.message}"
+                                                            }
+                                                            current.returnToSource()
+                                                        }
+                                                    } finally {
+                                                        if (dragState === current) dragState = null
+                                                    }
+                                                }
+                                            },
+                                            onDragCancel = {
+                                                if (dragState?.conversationId == header.conversationId) {
+                                                    dragState = null
+                                                }
+                                            },
+                                        )
+                                    }
+                                    .onTabHover({ onTabHover(index) }, onTabHoverExit)
+                                    .zIndex(if (isDragged) 1f else 0f)
+                                    .graphicsLayer {
+                                        translationX = if (isDragged) currentDrag.translationX() else neighbourOffset.value
+                                    }
+                                    .then(
+                                        if (isDragged) Modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                        else Modifier
+                                    ),
+                            ) {
+                                OptionalTooltip(header.title.takeIf { dragState == null }) {
                                     NavigationTab(
-                                        selected = selectedTabIndex == index + 4,
+                                        selected = header.conversationId == selectedConversationId,
                                         showTabsAtBottom = showTabsAtBottom,
-                                        onClick = { onTabSelect(index) },
+                                        onClick = select@{
+                                            if (dragState != null) return@select
+                                            val canonicalIndex = headers.indexOfFirst {
+                                                it.conversationId == header.conversationId
+                                            }
+                                            check(canonicalIndex >= 0) { "Displayed tab is missing from canonical headers" }
+                                            onTabSelect(canonicalIndex)
+                                        },
                                         modifier = Modifier.fillMaxSize().testTag(UiTestTag.SessionTab(index).value),
                                     ) {
                                         ConversationActivitySlot(header, Modifier.size(24.dp))
@@ -143,7 +261,7 @@ internal fun ConversationNavigationTabs(
                                         Text(header.title, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         // Both slots stay allocated: activity, attention and hover never move the title.
                                         Box(Modifier.size(20.dp), contentAlignment = Alignment.Center) {
-                                            if (hoveredTabIndex == index) IconButton(
+                                            if (dragState == null && hoveredTabIndex == index) IconButton(
                                                 onClick = { onRename(header) },
                                                 modifier = Modifier.size(20.dp).testTag(UiTestTag.SessionTabRename(index).value),
                                             ) { Icon(Icons.Default.Edit, translation.text("chat.navigation.renameTab"), Modifier.size(16.dp)) }

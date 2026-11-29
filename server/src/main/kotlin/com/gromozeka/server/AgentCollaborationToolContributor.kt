@@ -24,6 +24,26 @@ class AgentCollaborationToolContributor(private val collaboration: AgentCollabor
             val (source, actor) = collaboration.source(context)
             collaboration.sessions(source, actor, input.optionalString("conversation_id"), input.optionalString("agent_id"), details, query).toString()
         },
+        tool(
+            "grz_conversation_tab_move",
+            "Move one eligible open Conversation tab to a zero-based index in the authenticated user's saved tab layout. This changes the shared order across clients without opening, closing, selecting, waking, activating or modifying the Conversation. Inspect current tab_index values with grz_agent_sessions immediately before moving. The target Conversation must remain eligible and open, and tab_index must be within the current layout. After an uncertain failure, inspect the layout instead of retrying automatically.",
+            """{"conversation_id":{"type":"string","minLength":1},"tab_index":{"type":"integer","minimum":0}}""",
+            listOf("conversation_id", "tab_index"),
+            loadingPolicy = AiToolLoadingPolicy.ON_DEMAND,
+        ) { input, context ->
+            val conversationId = input.string("conversation_id")
+            val requestedIndex = input.integer("tab_index")
+            require(requestedIndex >= 0) { "tab_index must not be negative" }
+            val (source, actor) = collaboration.source(context)
+            val layout = collaboration.moveOpenTab(source, actor, conversationId, requestedIndex)
+            val actualIndex = layout.conversationIds.indexOf(Conversation.Id(conversationId))
+            check(actualIndex >= 0) { "Moved tab is missing from the saved layout" }
+            buildJsonObject {
+                put("conversation_id", conversationId)
+                put("tab_index", actualIndex)
+                put("revision", layout.revision)
+            }.toString()
+        },
         tool("grz_agent_send", "Send to an existing agent session with an explicit mode. context_only adds the message to the recipient thread without activating the agent or scheduling an LLM turn; processing is not guaranteed. activate queues an agent turn without an obligation to reply. request queues work with an obligation to return a result through grz_agent_reply. Returns message_id and status=queued; request also returns request_id. Queued does not mean delivered or completed. Request results arrive automatically; do not poll. Delivery respects pause/stop, access policy and readonly restrictions; it never grants user permission. Do not send courtesy acknowledgements or create reply loops.", SEND_SCHEMA, listOf("target_conversation_id", "message", "mode")) { input, context ->
             send(input, context)
         },
@@ -60,8 +80,14 @@ class AgentCollaborationToolContributor(private val collaboration: AgentCollabor
         }.toString()
     }
 
-    private fun tool(name: String, description: String, properties: String, required: List<String>,
-        action: suspend (JsonObject, ToolExecutionContext?) -> String): AiToolCallback {
+    private fun tool(
+        name: String,
+        description: String,
+        properties: String,
+        required: List<String>,
+        loadingPolicy: AiToolLoadingPolicy = AiToolLoadingPolicy.PRELOAD_WHEN_AVAILABLE,
+        action: suspend (JsonObject, ToolExecutionContext?) -> String,
+    ): AiToolCallback {
         val props = Json.parseToJsonElement(properties).jsonObject
         return object : AiToolCallback {
             override val definition = AiToolDefinition(name, description, buildJsonObject {
@@ -71,7 +97,7 @@ class AgentCollaborationToolContributor(private val collaboration: AgentCollabor
                 contextRequirements = AiToolContextRequirements(setOf(USER, CONVERSATION, THREAD, AGENT) +
                     if (name == "grz_agent_send") setOf(TOOL_CALL_ID, TARGET_MESSAGE) else emptySet()),
                 executionScope = AiToolExecutionScope.SERVER,
-                loadingPolicy = AiToolLoadingPolicy.PRELOAD_WHEN_AVAILABLE, visibleToMemoryPipeline = false, logInput = false)
+                loadingPolicy = loadingPolicy, visibleToMemoryPipeline = false, logInput = false)
             override fun call(toolInput: String, context: ToolExecutionContext?): String = runBlocking {
                 val input = Json.parseToJsonElement(toolInput).jsonObject
                 require(input.keys.all { it in props } && required.all { it in input }) { "Unexpected or missing tool arguments" }
@@ -91,6 +117,11 @@ class AgentCollaborationToolContributor(private val collaboration: AgentCollabor
         require(it is JsonPrimitive && !it.isString && it.booleanOrNull != null) { "$key must be a boolean" }
         it.boolean
     } ?: default
+
+    private fun JsonObject.integer(key: String): Int = get(key)?.let {
+        require(it is JsonPrimitive && !it.isString && it.intOrNull != null) { "$key must be an integer" }
+        it.int
+    } ?: error("$key is required")
 
     private fun JsonObject.timestamp(key: String): Instant? = get(key)?.let { value ->
         require(value is JsonPrimitive && value.isString) { "last_message_at.$key must be an ISO-8601 timestamp" }
@@ -134,7 +165,7 @@ class AgentCollaborationToolContributor(private val collaboration: AgentCollabor
         val SESSIONS_DESCRIPTION = """
             Read eligible other agent sessions without waking models, sending messages or changing history. Same-project, authenticated-user and tool-policy checks still apply.
             By default only the user's saved open tabs are listed (open_only=true). This is saved tab layout, not current window focus or client connectivity. Set open_only=false to include closed tabs, even when selecting conversation_id explicitly.
-            Returns {sessions:[...],next_cursor:string|null}. Each row includes conversation/thread/agent IDs, titles, is_open_tab, last_message_at and compact stored Runtime facts. last_message_at is the createdAt of the last linked message by position in the current thread, regardless of author; null for an empty thread. Renames, heartbeats and Runtime state updates do not change it. No message bodies or previews are read or returned.
+            Returns {sessions:[...],next_cursor:string|null}. Each row includes conversation/thread/agent IDs, titles, is_open_tab, zero-based tab_index (null when closed), last_message_at and compact stored Runtime facts. tab_index refers to the authenticated user's complete saved tab layout, while result rows remain filtered to eligible sessions. last_message_at is the createdAt of the last linked message by position in the current thread, regardless of author; null for an empty thread. Renames, heartbeats and Runtime state updates do not change it. No message bodies or previews are read or returned.
             Search titles with query and query_mode=contains (default) or regex (RE2 syntax); both are case-insensitive. Regex searches within a title; use ^/$ to anchor it. Unsupported syntax, including lookaround and backreferences, fails rather than falling back.
             last_message_at.gt and .lt are independent optional strict bounds; {} is no time filter. Filters apply before pagination. Rows are ordered by last_message_at descending (null last), then conversation_id and agent_id ascending. limit defaults to 50, maximum 200; use next_cursor with unchanged selectors/filters to continue. Concurrent history/tab/permission changes may change later pages; pagination is not a frozen snapshot.
             agent_id requires conversation_id. details=true requires both IDs and adds up to 16 open request/wait references, never request text or results. Foreground state is conversation-wide; obligations are for the selected agent in the conversation, across history versions. IDLE means no scheduled foreground work, not a closed tab or no background work.

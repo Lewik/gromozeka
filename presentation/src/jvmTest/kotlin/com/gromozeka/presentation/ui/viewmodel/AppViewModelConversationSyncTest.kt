@@ -167,6 +167,25 @@ class AppViewModelConversationSyncTest {
     }
 
     @Test
+    fun movingATabAppliesTheCanonicalOrderAndKeepsTheSelectedConversation() = runTest {
+        val fixture = Fixture(backgroundScope)
+        val first = fixture.add("one", "project-a")
+        val second = fixture.add("two", "project-a")
+        val third = fixture.add("three", "project-a")
+        fixture.open(first); fixture.open(second); fixture.open(third)
+        fixture.app.selectTab(1)
+        fixture.nextMovedLayout = ConversationTabLayout(listOf(second.id, third.id, first.id), revision = 4)
+
+        fixture.app.moveTab(first.id, 2)
+        runCurrent()
+
+        assertEquals(listOf(first.id to 2), fixture.movedTabs)
+        assertEquals(listOf(second.id, third.id, first.id), fixture.app.tabs.value.map { it.conversationId })
+        assertEquals(0, fixture.app.currentTabIndex.value)
+        assertEquals(second.id, fixture.app.currentTab.value?.conversationId)
+    }
+
+    @Test
     fun restoredTabsReceiveExternalRenames() = runTest {
         val fixture = Fixture(backgroundScope)
         val conversation = fixture.add("restored", "project-a")
@@ -345,6 +364,8 @@ class AppViewModelConversationSyncTest {
         val copiedSources = mutableListOf<Conversation.Id>()
         val copiedParticipants = mutableListOf<Set<Conversation.Participant>>()
         val closedTabs = mutableListOf<Conversation.Id>()
+        val movedTabs = mutableListOf<Pair<Conversation.Id, Int>>()
+        var nextMovedLayout: ConversationTabLayout? = null
         val fullMessages = mutableMapOf<String, Conversation.Message>()
         val historyMessages = mutableMapOf<Conversation.Id, List<Conversation.Message>>()
         val historySelectionIds = mutableMapOf<Pair<Conversation.Id, ConversationMessageSelection>, List<Conversation.Message.Id>>()
@@ -463,8 +484,16 @@ class AppViewModelConversationSyncTest {
             defaultAgentProvider = stub { name, _ -> if (name.startsWith("getDefault")) defaultAgent else error(name) },
             tokenStatsService = stub { name, _ -> if (name.startsWith("getTokenStats")) null else error(name) },
             conversationTabLayoutService = stub { name, args ->
-                if (name.startsWith("close")) closedTabs += Conversation.Id(args.first().toString())
-                if (name.startsWith("open") || name.startsWith("close")) ConversationTabLayout() else error(name)
+                when {
+                    name.startsWith("close") -> ConversationTabLayout().also {
+                        closedTabs += Conversation.Id(args.first().toString())
+                    }
+                    name.startsWith("open") -> ConversationTabLayout()
+                    name.startsWith("move") -> requireNotNull(nextMovedLayout).also {
+                        movedTabs += Conversation.Id(args[0].toString()) to args[1] as Int
+                    }
+                    else -> error(name)
+                }
             },
             conversationUnreadStateService = stub { name, _ ->
                 if (name.startsWith("observe")) emptyFlow<Nothing>() else error(name)

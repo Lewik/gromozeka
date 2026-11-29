@@ -606,6 +606,7 @@ fun GromozekaAppContent(
                                                 appComponents.appViewModel.selectTab(tabIndex)
                                             }
                                         },
+                                        onTabMove = appComponents.appViewModel::moveTab,
                                         onTabHover = { index -> hoveredTabIndex = index },
                                         onTabHoverExit = { hoveredTabIndex = -1 },
                                         onRenameConversation = { conversationId, newName ->
