@@ -5,9 +5,13 @@ import com.gromozeka.domain.model.ai.AiReasoningCapabilities
 import com.gromozeka.infrastructure.ai.runtime.ModelGenerationPolicy
 import com.gromozeka.domain.model.ai.AiModelConfiguration
 import com.gromozeka.domain.model.ai.AiStepOutcome
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 import com.gromozeka.domain.model.Conversation
 import com.gromozeka.domain.model.ai.AiConnection
@@ -51,6 +55,70 @@ class AnthropicSdkMessageMapperTest {
         assertTrue(payload.contains("\"role\":\"user\""))
         assertTrue(payload.contains("CURRENT_RUNTIME_STATE"))
         assertTrue(payload.contains("RUNTIME_CONTENT"))
+    }
+
+    @Test
+    fun `API and Bedrock put parallel tool results before runtime text`() {
+        val conversationId = Conversation.Id("conversation-1")
+        val firstCall = Conversation.Message.ContentItem.ToolCall(
+            id = Conversation.Message.ContentItem.ToolCall.Id("call-1"),
+            call = Conversation.Message.ContentItem.ToolCall.Data("first", buildJsonObject {}),
+        )
+        val secondCall = Conversation.Message.ContentItem.ToolCall(
+            id = Conversation.Message.ContentItem.ToolCall.Id("call-2"),
+            call = Conversation.Message.ContentItem.ToolCall.Data("second", buildJsonObject {}),
+        )
+        val assistant = Conversation.Message(
+            id = Conversation.Message.Id("assistant-tools"),
+            conversationId = conversationId,
+            role = Conversation.Message.Role.ASSISTANT,
+            content = listOf(firstCall, secondCall),
+            createdAt = Instant.parse("2026-01-01T00:00:00Z"),
+        )
+        val results = Conversation.Message(
+            id = Conversation.Message.Id("tool-results"),
+            conversationId = conversationId,
+            role = Conversation.Message.Role.USER,
+            author = Conversation.Message.Author.Runtime(),
+            content = listOf(
+                Conversation.Message.ContentItem.ToolResult(
+                    toolUseId = firstCall.id,
+                    toolName = firstCall.call.name,
+                    result = listOf(Conversation.Message.ContentItem.ToolResult.Data.Text("first result")),
+                ),
+                Conversation.Message.ContentItem.ToolResult(
+                    toolUseId = secondCall.id,
+                    toolName = secondCall.call.name,
+                    result = listOf(Conversation.Message.ContentItem.ToolResult.Data.Text("second result")),
+                ),
+            ),
+            instructions = listOf(
+                Conversation.Message.Instruction.RuntimeObservation("CURRENT_RUNTIME_STATE")
+            ),
+            createdAt = Instant.parse("2026-01-01T00:00:01Z"),
+        )
+
+        for (kind in listOf(AiConnection.Kind.ANTHROPIC_API, AiConnection.Kind.ANTHROPIC_BEDROCK)) {
+            val params = mapper(kind).toCreateParams(
+                "claude-haiku-5-5",
+                requestWithoutJsonSchema().copy(messages = listOf(assistant, results)),
+            )
+            val wireMessages = Json.parseToJsonElement(
+                com.anthropic.core.jsonMapper().writeValueAsString(params.messages())
+            ).jsonArray
+            val resultBlocks = wireMessages[1].jsonObject.getValue("content").jsonArray
+
+            assertEquals(listOf("tool_result", "tool_result", "text"), resultBlocks.map {
+                it.jsonObject.getValue("type").jsonPrimitive.content
+            }, kind.name)
+            assertEquals(listOf("call-1", "call-2"), resultBlocks.take(2).map {
+                it.jsonObject.getValue("tool_use_id").jsonPrimitive.content
+            }, kind.name)
+            assertTrue(
+                resultBlocks.last().jsonObject.getValue("text").jsonPrimitive.content.contains("CURRENT_RUNTIME_STATE"),
+                kind.name,
+            )
+        }
     }
 
     @Test
