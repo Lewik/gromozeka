@@ -83,8 +83,7 @@ internal class DesktopOpenAiSiwcSignInService internal constructor(
             openBrowser(URI.create(prepared.authorizationUrl))
             val waitMillis = (prepared.expiresAtEpochMillis - System.currentTimeMillis()).coerceAtLeast(1L)
             val result = withTimeout(waitMillis) { callback.await() }
-            val clientId = result.clientId ?: prepared.existingClientId
-                ?: error("ChatGPT did not complete app registration")
+            val clientId = remote.checkpointRegistration(prepared.attemptId, result.clientId)
             val tokenResponse = exchangeCode(
                 prepared = prepared,
                 clientId = clientId,
@@ -92,7 +91,7 @@ internal class DesktopOpenAiSiwcSignInService internal constructor(
                 verifier = verifier,
                 redirectUri = callbackUri,
             )
-            return remote.importAuthorization(prepared.attemptId, result.clientId, tokenResponse)
+            return remote.importAuthorization(prepared.attemptId, tokenResponse)
         } finally {
             callbackServer.stop(0)
             callbackExecutor.shutdownNow()
@@ -269,7 +268,8 @@ internal class DesktopOpenAiSiwcSignInService internal constructor(
 internal interface OpenAiSiwcRemoteGateway {
     suspend fun session(): OpenAiSiwcSessionResponse
     suspend fun prepareAuthorization(redirectUri: String, codeChallenge: String): OpenAiSiwcAuthorizationResponse
-    suspend fun importAuthorization(attemptId: String, clientId: String?, tokenResponse: String): OpenAiSiwcSessionResponse
+    suspend fun checkpointRegistration(attemptId: String, returnedClientId: String?): String
+    suspend fun importAuthorization(attemptId: String, tokenResponse: String): OpenAiSiwcSessionResponse
 }
 
 private class RemoteOpenAiSiwcGateway(
@@ -282,9 +282,11 @@ private class RemoteOpenAiSiwcGateway(
         codeChallenge: String,
     ): OpenAiSiwcAuthorizationResponse = remote.prepareAuthorization(redirectUri, codeChallenge)
 
+    override suspend fun checkpointRegistration(attemptId: String, returnedClientId: String?): String =
+        remote.checkpointRegistration(attemptId, returnedClientId)
+
     override suspend fun importAuthorization(
         attemptId: String,
-        clientId: String?,
         tokenResponse: String,
-    ): OpenAiSiwcSessionResponse = remote.importAuthorization(attemptId, clientId, tokenResponse)
+    ): OpenAiSiwcSessionResponse = remote.importAuthorization(attemptId, tokenResponse)
 }

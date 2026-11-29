@@ -42,7 +42,9 @@ interface OpenAiSiwcConnectionManager {
 
     fun prepareAuthorization(redirectUri: String, codeChallenge: String): OpenAiSiwcPreparedAuthorization
 
-    fun importAuthorization(attemptId: String, clientId: String?, tokenResponse: String): OpenAiSiwcConnectionSession
+    fun checkpointRegistration(attemptId: String, returnedClientId: String?): String
+
+    fun importAuthorization(attemptId: String, tokenResponse: String): OpenAiSiwcConnectionSession
 }
 
 @Service
@@ -80,6 +82,7 @@ internal class OpenAiSiwcConnectionService(
         val created = Pending(
             id = randomValue(),
             authorization = authorization,
+            clientId = authorization.existingClientId,
             expiresAtEpochMillis = Math.addExact(createdAt, AUTHORIZATION_TTL_MILLIS),
         )
         synchronized(this) {
@@ -88,24 +91,40 @@ internal class OpenAiSiwcConnectionService(
         created.prepared()
     }
 
-    override fun importAuthorization(
+    override fun checkpointRegistration(
         attemptId: String,
-        clientId: String?,
-        tokenResponse: String,
-    ): OpenAiSiwcConnectionSession = synchronized(this) {
-        val current = pending
-            ?.takeIf { it.id == attemptId }
-            ?: throw OpenAiSiwcConnectionException(
-                code = "authorization_not_found",
-                retryable = false,
-                message = "The ChatGPT sign-in attempt is no longer active.",
-            )
-        if (System.currentTimeMillis() > current.expiresAtEpochMillis) {
+        returnedClientId: String?,
+    ): String = synchronized(this) {
+        val current = activePending(attemptId)
+        try {
+            authService.checkpointRegistration(current.authorization, returnedClientId).also { clientId ->
+                pending = current.copy(clientId = clientId)
+            }
+        } catch (error: OpenAiSiwcException) {
+            if (!error.retryable) pending = null
+            throw error.toConnectionException()
+        } catch (error: IllegalArgumentException) {
             pending = null
             throw OpenAiSiwcConnectionException(
-                code = "authorization_expired",
+                code = "invalid_authorization",
                 retryable = false,
-                message = "The ChatGPT sign-in attempt expired. Start it again.",
+                message = error.message ?: "The ChatGPT registration could not be saved.",
+                cause = error,
+            )
+        }
+    }
+
+    override fun importAuthorization(
+        attemptId: String,
+        tokenResponse: String,
+    ): OpenAiSiwcConnectionSession = synchronized(this) {
+        val current = activePending(attemptId)
+        val clientId = current.clientId ?: run {
+            pending = null
+            throw OpenAiSiwcConnectionException(
+                code = "registration_not_checkpointed",
+                retryable = false,
+                message = "The ChatGPT registration was not saved before import.",
             )
         }
         try {
@@ -124,6 +143,25 @@ internal class OpenAiSiwcConnectionService(
                 cause = error,
             )
         }
+    }
+
+    private fun activePending(attemptId: String): Pending {
+        val current = pending
+            ?.takeIf { it.id == attemptId }
+            ?: throw OpenAiSiwcConnectionException(
+                code = "authorization_not_found",
+                retryable = false,
+                message = "The ChatGPT sign-in attempt is no longer active.",
+            )
+        if (System.currentTimeMillis() > current.expiresAtEpochMillis) {
+            pending = null
+            throw OpenAiSiwcConnectionException(
+                code = "authorization_expired",
+                retryable = false,
+                message = "The ChatGPT sign-in attempt expired. Start it again.",
+            )
+        }
+        return current
     }
 
     private fun OpenAiSiwcStoredState?.toConnectionSession(): OpenAiSiwcConnectionSession =
@@ -174,6 +212,7 @@ internal class OpenAiSiwcConnectionService(
     private data class Pending(
         val id: String,
         val authorization: OpenAiSiwcAuthService.Authorization,
+        val clientId: String?,
         val expiresAtEpochMillis: Long,
     )
 

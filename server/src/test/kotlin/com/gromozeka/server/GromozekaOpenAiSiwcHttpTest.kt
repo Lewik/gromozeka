@@ -51,13 +51,24 @@ class GromozekaOpenAiSiwcHttpTest {
             assertEquals("attempt-1", prepared.json().getValue("attemptId").jsonPrimitive.content)
             assertFalse(prepared.contentAsString.contains("access-secret"))
 
+            val checkpointed = http.perform(
+                post("/api/openai-siwc/authorizations/registration")
+                    .secureTestRequest("owner-session")
+                    .contentType("application/json")
+                    .content(buildJsonObject {
+                        put("attemptId", "attempt-1")
+                        put("returnedClientId", "issued-client")
+                    }.toString()),
+            )
+            assertEquals(200, checkpointed.status, checkpointed.contentAsString)
+            assertEquals("issued-client", checkpointed.json().getValue("clientId").jsonPrimitive.content)
+
             val imported = http.perform(
                 post("/api/openai-siwc/authorizations/import")
                     .secureTestRequest("owner-session")
                     .contentType("application/json")
                     .content(buildJsonObject {
                         put("attemptId", "attempt-1")
-                        put("clientId", "issued-client")
                         put("tokenResponse", "{\"access_token\":\"access-secret\"}")
                     }.toString()),
             )
@@ -131,13 +142,16 @@ class GromozekaOpenAiSiwcHttpTest {
             )
         }
 
+        override fun checkpointRegistration(attemptId: String, returnedClientId: String?): String {
+            assertEquals("attempt-1", attemptId)
+            return requireNotNull(returnedClientId).also { clientId = it }
+        }
+
         override fun importAuthorization(
             attemptId: String,
-            clientId: String?,
             tokenResponse: String,
         ): OpenAiSiwcConnectionSession {
             assertEquals("attempt-1", attemptId)
-            this.clientId = clientId
             this.tokenResponse = tokenResponse
             return OpenAiSiwcConnectionSession(
                 status = OpenAiSiwcConnectionStatus.CONNECTED,

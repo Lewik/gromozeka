@@ -3,6 +3,8 @@ package com.gromozeka.client
 import com.gromozeka.remote.protocol.OpenAiSiwcAuthorizationPrepareRequest
 import com.gromozeka.remote.protocol.OpenAiSiwcAuthorizationResponse
 import com.gromozeka.remote.protocol.OpenAiSiwcErrorResponse
+import com.gromozeka.remote.protocol.OpenAiSiwcRegistrationCheckpointRequest
+import com.gromozeka.remote.protocol.OpenAiSiwcRegistrationCheckpointResponse
 import com.gromozeka.remote.protocol.OpenAiSiwcSessionResponse
 import com.gromozeka.remote.protocol.OpenAiSiwcTokenImportRequest
 import io.ktor.client.HttpClient
@@ -31,13 +33,20 @@ class RemoteOpenAiSiwcClient internal constructor(client: GromozekaWsClient) {
         payload = OpenAiSiwcAuthorizationPrepareRequest(redirectUri, codeChallenge),
     )
 
+    suspend fun checkpointRegistration(
+        attemptId: String,
+        returnedClientId: String?,
+    ): String = post<OpenAiSiwcRegistrationCheckpointRequest, OpenAiSiwcRegistrationCheckpointResponse>(
+        path = "/api/openai-siwc/authorizations/registration",
+        payload = OpenAiSiwcRegistrationCheckpointRequest(attemptId, returnedClientId),
+    ).clientId
+
     suspend fun importAuthorization(
         attemptId: String,
-        clientId: String?,
         tokenResponse: String,
     ): OpenAiSiwcSessionResponse = post(
         path = "/api/openai-siwc/authorizations/import",
-        payload = OpenAiSiwcTokenImportRequest(attemptId, clientId, tokenResponse),
+        payload = OpenAiSiwcTokenImportRequest(attemptId, tokenResponse),
     )
 
     private suspend inline fun <reified TResponse> get(path: String): TResponse {

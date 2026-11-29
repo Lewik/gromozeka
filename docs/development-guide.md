@@ -258,11 +258,13 @@ rejected because this flow has no Files upload API.
 
 Interactive SIWC authorization starts from the native desktop client's AI
 connection settings. The desktop binds a one-time callback to its own
-`127.0.0.1`, opens the system browser, exchanges the authorization code locally,
-and transfers the token response to the authenticated Server over HTTPS. The
-Server supplies its stable `ext_agent_host_id`, revalidates the ID token, nonce,
-audience, granted sharing scope and existing account binding, and imports the
-credentials. Browser/PWA clients can inspect status but direct users to the
+`127.0.0.1` and opens the system browser. Before exchanging the authorization
+code, it sends the callback's issued client ID to the authenticated Server over
+HTTPS. The Server rejects a returning mismatch and durably checkpoints a new ID,
+then the desktop exchanges the code locally and transfers the token response.
+The Server supplies its stable `ext_agent_host_id`, revalidates the ID token,
+nonce, audience, granted sharing scope and existing account binding, and imports
+the credentials. Browser/PWA clients can inspect status but direct users to the
 desktop app for initial or terminal reauthorization. There is no Server-hosted
 callback, logged authorization URL or SSH port forwarding. An authorization
 attempt expires after ten minutes.

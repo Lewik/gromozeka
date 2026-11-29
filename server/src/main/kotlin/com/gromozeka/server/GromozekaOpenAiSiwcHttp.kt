@@ -10,6 +10,8 @@ import com.gromozeka.remote.protocol.OpenAiSiwcAuthorizationPrepareRequest
 import com.gromozeka.remote.protocol.OpenAiSiwcAuthorizationResponse
 import com.gromozeka.remote.protocol.OpenAiSiwcConnectionStatus
 import com.gromozeka.remote.protocol.OpenAiSiwcErrorResponse
+import com.gromozeka.remote.protocol.OpenAiSiwcRegistrationCheckpointRequest
+import com.gromozeka.remote.protocol.OpenAiSiwcRegistrationCheckpointResponse
 import com.gromozeka.remote.protocol.OpenAiSiwcSessionResponse
 import com.gromozeka.remote.protocol.OpenAiSiwcTokenImportRequest
 import jakarta.servlet.http.HttpServletRequest
@@ -60,6 +62,28 @@ internal class GromozekaOpenAiSiwcHttp(
         response.writeJson(prepared.toProtocol(), HttpStatus.CREATED)
     }
 
+    @PostMapping("/authorizations/registration")
+    suspend fun checkpointRegistration(request: HttpServletRequest, response: HttpServletResponse) {
+        request.requireOwner()
+        if (!request.isSecureTransport(settings)) {
+            response.writeHttpError(HttpStatus.UPGRADE_REQUIRED, "ChatGPT credential transfer requires HTTPS")
+            return
+        }
+        val payload = request.receive<OpenAiSiwcRegistrationCheckpointRequest>(response) ?: return
+        val clientId = try {
+            withContext(Dispatchers.IO) {
+                connections.checkpointRegistration(payload.attemptId, payload.returnedClientId)
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: OpenAiSiwcConnectionException) {
+            response.writeConnectionError(error)
+            return
+        }
+        response.noStore()
+        response.writeJson(OpenAiSiwcRegistrationCheckpointResponse(clientId))
+    }
+
     @PostMapping("/authorizations/import")
     suspend fun importAuthorization(request: HttpServletRequest, response: HttpServletResponse) {
         request.requireOwner()
@@ -70,7 +94,7 @@ internal class GromozekaOpenAiSiwcHttp(
         val payload = request.receive<OpenAiSiwcTokenImportRequest>(response) ?: return
         val session = try {
             withContext(Dispatchers.IO) {
-                connections.importAuthorization(payload.attemptId, payload.clientId, payload.tokenResponse)
+                connections.importAuthorization(payload.attemptId, payload.tokenResponse)
             }
         } catch (cancelled: CancellationException) {
             throw cancelled

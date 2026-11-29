@@ -351,18 +351,72 @@ class OpenAiSiwcAuthServiceTest {
         val manager = OpenAiSiwcConnectionService(service(store))
         val prepared = manager.prepareAuthorization(CALLBACK_URI, TEST_CODE_CHALLENGE)
         nonce = parseQuery(URI.create(prepared.authorizationUrl).rawQuery).getValue("nonce")
+        assertEquals("issued_client", manager.checkpointRegistration(prepared.attemptId, "issued_client"))
         val tokenResponse = exchangeAuthorizationCode(prepared.tokenEndpoint, "issued_client")
 
-        val connected = manager.importAuthorization(prepared.attemptId, "issued_client", tokenResponse)
+        val connected = manager.importAuthorization(prepared.attemptId, tokenResponse)
 
         assertEquals(OpenAiSiwcConnectionStatus.CONNECTED, connected.status)
         assertEquals("lev@example.test", connected.email)
         assertEquals(OpenAiSiwcStoredState.Status.CONNECTED, store.read()?.status)
         assertEquals("issued_client", store.read()?.clientId)
         val replay = assertFailsWith<OpenAiSiwcConnectionException> {
-            manager.importAuthorization(prepared.attemptId, "issued_client", tokenResponse)
+            manager.importAuthorization(prepared.attemptId, tokenResponse)
         }
         assertEquals("authorization_not_found", replay.code)
+    }
+
+    @Test
+    fun `issued registration survives a failed local code exchange`() {
+        val store = OpenAiSiwcCredentialStore(TestSettings(home))
+        val manager = OpenAiSiwcConnectionService(service(store))
+        val prepared = manager.prepareAuthorization(CALLBACK_URI, TEST_CODE_CHALLENGE)
+
+        assertEquals("issued_client", manager.checkpointRegistration(prepared.attemptId, "issued_client"))
+
+        val restarted = OpenAiSiwcConnectionService(service(OpenAiSiwcCredentialStore(TestSettings(home))))
+        val retry = parseQuery(URI.create(
+            restarted.prepareAuthorization(CALLBACK_URI, TEST_CODE_CHALLENGE).authorizationUrl,
+        ).rawQuery)
+        assertEquals("issued_client", retry["client_id"])
+        assertFalse(retry.containsKey("agent_name_hint"))
+    }
+
+    @Test
+    fun `issued registration survives a failed credential import`() {
+        val store = OpenAiSiwcCredentialStore(TestSettings(home))
+        val manager = OpenAiSiwcConnectionService(service(store))
+        val prepared = manager.prepareAuthorization(CALLBACK_URI, TEST_CODE_CHALLENGE)
+        manager.checkpointRegistration(prepared.attemptId, "issued_client")
+
+        assertFailsWith<OpenAiSiwcConnectionException> {
+            manager.importAuthorization(prepared.attemptId, "{}")
+        }
+
+        val retry = parseQuery(URI.create(
+            OpenAiSiwcConnectionService(service(store))
+                .prepareAuthorization(CALLBACK_URI, TEST_CODE_CHALLENGE).authorizationUrl,
+        ).rawQuery)
+        assertEquals("issued_client", retry["client_id"])
+        assertFalse(retry.containsKey("agent_name_hint"))
+    }
+
+    @Test
+    fun `returning registration mismatch is rejected before import`() {
+        val store = OpenAiSiwcCredentialStore(TestSettings(home))
+        val manager = OpenAiSiwcConnectionService(service(store))
+        val initial = manager.prepareAuthorization(CALLBACK_URI, TEST_CODE_CHALLENGE)
+        nonce = parseQuery(URI.create(initial.authorizationUrl).rawQuery).getValue("nonce")
+        manager.checkpointRegistration(initial.attemptId, "issued_client")
+        manager.importAuthorization(initial.attemptId, exchangeAuthorizationCode(initial.tokenEndpoint, "issued_client"))
+        val returning = manager.prepareAuthorization(CALLBACK_URI, TEST_CODE_CHALLENGE)
+
+        val mismatch = assertFailsWith<OpenAiSiwcConnectionException> {
+            manager.checkpointRegistration(returning.attemptId, "different_client")
+        }
+
+        assertEquals("registration_mismatch", mismatch.code)
+        assertEquals("issued_client", store.read()?.clientId)
     }
 
     @Test
@@ -373,10 +427,11 @@ class OpenAiSiwcAuthServiceTest {
         tokenScopes = "openid profile email offline_access resource.invoke"
         val prepared = manager.prepareAuthorization(CALLBACK_URI, TEST_CODE_CHALLENGE)
         nonce = parseQuery(URI.create(prepared.authorizationUrl).rawQuery).getValue("nonce")
+        manager.checkpointRegistration(prepared.attemptId, "issued_client")
         val tokenResponse = exchangeAuthorizationCode(prepared.tokenEndpoint, "issued_client")
 
         val rejected = assertFailsWith<OpenAiSiwcConnectionException> {
-            manager.importAuthorization(prepared.attemptId, "issued_client", tokenResponse)
+            manager.importAuthorization(prepared.attemptId, tokenResponse)
         }
 
         assertEquals("sharing_not_enabled", rejected.code)
@@ -403,11 +458,14 @@ class OpenAiSiwcAuthServiceTest {
         service: OpenAiSiwcAuthService,
         authorization: OpenAiSiwcAuthService.Authorization,
         clientId: String,
-    ): OpenAiSiwcStoredState = service.importAuthorization(
-        authorization = authorization,
-        returnedClientId = clientId,
-        tokenResponse = exchangeAuthorizationCode(authorization.tokenEndpoint, clientId),
-    )
+    ): OpenAiSiwcStoredState {
+        val checkpointedClientId = service.checkpointRegistration(authorization, clientId)
+        return service.importAuthorization(
+            authorization = authorization,
+            clientId = checkpointedClientId,
+            tokenResponse = exchangeAuthorizationCode(authorization.tokenEndpoint, clientId),
+        )
+    }
 
     private fun exchangeAuthorizationCode(tokenEndpoint: String, clientId: String): String {
         val response = HttpClient.newHttpClient().send(

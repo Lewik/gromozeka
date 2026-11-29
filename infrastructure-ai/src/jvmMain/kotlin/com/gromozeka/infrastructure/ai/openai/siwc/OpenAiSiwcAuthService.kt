@@ -112,16 +112,39 @@ internal class OpenAiSiwcAuthService @Autowired constructor(
         )
     }
 
-    fun importAuthorization(
+    fun checkpointRegistration(
         authorization: Authorization,
         returnedClientId: String?,
-        tokenResponse: String,
-    ): OpenAiSiwcStoredState {
+    ): String {
         val clientId = returnedClientId ?: authorization.existingClientId
             ?: throw OpenAiSiwcException("registration_incomplete", "ChatGPT did not complete app registration.")
         validateIssuedClientId(clientId)
         if (authorization.existingClientId != null && returnedClientId != null && authorization.existingClientId != returnedClientId) {
             throw OpenAiSiwcException("registration_mismatch", "ChatGPT returned a different app registration.")
+        }
+        store.update { current ->
+            if (current?.clientId != null && current.clientId != clientId) {
+                throw OpenAiSiwcException("registration_mismatch", "The saved ChatGPT registration changed.")
+            }
+            (current ?: OpenAiSiwcStoredState()).copy(
+                clientId = clientId,
+                savedAt = Instant.ofEpochMilli(nowMillis()).toString(),
+            ) to Unit
+        }
+        return clientId
+    }
+
+    fun importAuthorization(
+        authorization: Authorization,
+        clientId: String,
+        tokenResponse: String,
+    ): OpenAiSiwcStoredState {
+        validateIssuedClientId(clientId)
+        if (authorization.existingClientId != null && authorization.existingClientId != clientId) {
+            throw OpenAiSiwcException("registration_mismatch", "ChatGPT returned a different app registration.")
+        }
+        if (store.read()?.clientId != clientId) {
+            throw OpenAiSiwcException("registration_not_checkpointed", "The ChatGPT registration was not saved before import.")
         }
 
         val receivedAtMillis = nowMillis()
@@ -136,7 +159,9 @@ internal class OpenAiSiwcAuthService @Autowired constructor(
         val identity = verifyIdentity(idToken, clientId, authorization.nonce, receivedAtMillis)
         if (SHARING_SCOPE !in token.scopes) {
             store.update { current ->
-                require(current?.clientId == null || current.clientId == clientId) { "The saved SIWC registration changed" }
+                if (current?.clientId != clientId) {
+                    throw OpenAiSiwcException("registration_mismatch", "The saved ChatGPT registration changed.")
+                }
                 (current ?: OpenAiSiwcStoredState()).copy(
                     clientId = clientId,
                     status = OpenAiSiwcStoredState.Status.DISCONNECTED,
@@ -155,7 +180,9 @@ internal class OpenAiSiwcAuthService @Autowired constructor(
             )
         }
         return store.update { current ->
-            require(current?.clientId == null || current.clientId == clientId) { "The saved SIWC registration changed" }
+            if (current?.clientId != clientId) {
+                throw OpenAiSiwcException("registration_mismatch", "The saved ChatGPT registration changed.")
+            }
             if (current?.subject != null && current.subject != identity.subject) {
                 throw OpenAiSiwcException("account_mismatch", "This sign-in returned a different ChatGPT account.")
             }

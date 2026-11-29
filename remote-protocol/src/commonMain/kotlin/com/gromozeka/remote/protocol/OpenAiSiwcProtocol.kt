@@ -35,9 +35,19 @@ data class OpenAiSiwcAuthorizationResponse(
 )
 
 @Serializable
+data class OpenAiSiwcRegistrationCheckpointRequest(
+    val attemptId: String,
+    val returnedClientId: String? = null,
+)
+
+@Serializable
+data class OpenAiSiwcRegistrationCheckpointResponse(
+    val clientId: String,
+)
+
+@Serializable
 data class OpenAiSiwcTokenImportRequest(
     val attemptId: String,
-    val clientId: String? = null,
     val tokenResponse: String,
 )
 
