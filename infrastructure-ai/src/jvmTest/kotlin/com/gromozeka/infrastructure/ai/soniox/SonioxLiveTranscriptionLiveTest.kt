@@ -47,11 +47,14 @@ class SonioxLiveTranscriptionLiveTest {
             displayName = "Soniox Live smoke",
         )
         val session = SonioxLiveTranscriptionSession(
-            SonioxLiveTranscriptionConfiguration(
+            SonioxRealtimeSttConfiguration(
                 baseUrl = "https://stt-rt.soniox.com/transcribe-websocket",
                 apiKey = key,
                 model = model.providerModelId,
                 languages = languages,
+                enableLanguageIdentification = true,
+                enableSpeakerDiarization = true,
+                enableEndpointDetection = false,
                 nativeTranslationLanguage = translationLanguage,
             ),
             admission.openSession(model, "LIVE_TRANSCRIPTION_SMOKE"),

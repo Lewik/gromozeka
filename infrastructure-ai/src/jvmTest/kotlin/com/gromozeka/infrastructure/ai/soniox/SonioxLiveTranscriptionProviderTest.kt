@@ -14,11 +14,14 @@ import kotlin.test.assertTrue
 class SonioxLiveTranscriptionProviderTest {
     @Test
     fun `configuration sends raw pcm language hints and diarization without endpointing`() {
-        val configuration = SonioxLiveTranscriptionConfiguration(
+        val configuration = SonioxRealtimeSttConfiguration(
             baseUrl = "https://stt-rt.eu.soniox.com",
             apiKey = "synthetic",
             model = "stt-rt-v6",
             languages = listOf("he", "en", "ru"),
+            enableLanguageIdentification = true,
+            enableSpeakerDiarization = true,
+            enableEndpointDetection = false,
             nativeTranslationLanguage = "ru",
         )
 
@@ -26,6 +29,7 @@ class SonioxLiveTranscriptionProviderTest {
         val request = Json.parseToJsonElement(configuration.startRequest()).jsonObject
         assertEquals("stt-rt-v6", request.getValue("model").jsonPrimitive.content)
         assertEquals("pcm_s16be", request.getValue("audio_format").jsonPrimitive.content)
+        assertEquals("true", request.getValue("enable_language_identification").jsonPrimitive.content)
         assertEquals("true", request.getValue("enable_speaker_diarization").jsonPrimitive.content)
         assertEquals("false", request.getValue("enable_endpoint_detection").jsonPrimitive.content)
         val translation = request.getValue("translation").jsonObject
@@ -41,19 +45,25 @@ class SonioxLiveTranscriptionProviderTest {
         assertEquals("en", normalizeSonioxLanguageCode("EN"))
         assertFailsWith<IllegalArgumentException> { normalizeSonioxLanguageCode("eng-US") }
         assertFailsWith<IllegalArgumentException> {
-            SonioxLiveTranscriptionConfiguration(
+            SonioxRealtimeSttConfiguration(
                 baseUrl = "https://stt-rt.soniox.com",
                 apiKey = "synthetic",
                 model = "stt-rt-v6",
                 languages = listOf("pt-br"),
+                enableLanguageIdentification = true,
+                enableSpeakerDiarization = true,
+                enableEndpointDetection = false,
             )
         }
         assertFailsWith<IllegalArgumentException> {
-            SonioxLiveTranscriptionConfiguration(
+            SonioxRealtimeSttConfiguration(
                 baseUrl = "https://stt-rt.soniox.com",
                 apiKey = "synthetic",
                 model = "stt-rt-v6",
                 languages = emptyList(),
+                enableLanguageIdentification = true,
+                enableSpeakerDiarization = true,
+                enableEndpointDetection = false,
                 nativeTranslationLanguage = "zh-hant",
             )
         }
