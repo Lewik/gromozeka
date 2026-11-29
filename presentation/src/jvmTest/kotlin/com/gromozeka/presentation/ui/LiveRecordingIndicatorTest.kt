@@ -27,6 +27,7 @@ class LiveRecordingIndicatorTest {
                         headers = emptyList(),
                         hoveredTabIndex = -1,
                         onTabSelect = {},
+                        onTabMove = { _, _ -> },
                         onTabHover = {},
                         onTabHoverExit = {},
                         onRename = {},
