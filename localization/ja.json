@@ -313,6 +313,7 @@
     "ai.siwc.plan_usage.limit_body": "ChatGPTの設定で、プランまたはこのアプリの上限を確認してください。",
     "ai.siwc.plan_usage.limit_title": "利用上限に達しました",
     "ai.siwc.plan_usage.manage": "利用状況を管理",
+    "ai.siwc.plan_usage.resume": "リクエストを再開",
     "ai.siwc.status.connected": "接続済み",
     "ai.siwc.status.disconnected": "未接続",
     "ai.siwc.status.reauth_required": "サインインが必要です",

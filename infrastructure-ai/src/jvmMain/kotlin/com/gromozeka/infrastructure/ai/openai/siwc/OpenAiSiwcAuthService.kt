@@ -2,7 +2,7 @@ package com.gromozeka.infrastructure.ai.openai.siwc
 
 import com.gromozeka.domain.model.ai.AiCallFailure
 import com.gromozeka.infrastructure.ai.diagnostics.AiTrafficDumpHttpClient
-import com.gromozeka.infrastructure.ai.runtime.credentialFingerprint
+import com.gromozeka.infrastructure.ai.runtime.credentialFingerprint as fingerprintCredential
 import klog.KLoggers
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -171,6 +171,7 @@ internal class OpenAiSiwcAuthService @Autowired constructor(
                     credentials = null,
                     pendingRefresh = null,
                     accessTokenRejection = null,
+                    usageLimitPause = null,
                     savedAt = Instant.ofEpochMilli(nowMillis()).toString(),
                 ) to Unit
             }
@@ -195,6 +196,7 @@ internal class OpenAiSiwcAuthService @Autowired constructor(
                 credentials = token.credentials,
                 pendingRefresh = null,
                 accessTokenRejection = null,
+                usageLimitPause = null,
                 savedAt = Instant.ofEpochMilli(nowMillis()).toString(),
             )
             connected to connected
@@ -209,6 +211,7 @@ internal class OpenAiSiwcAuthService @Autowired constructor(
                 throw OpenAiSiwcException("sign_in_required", "Sign in with ChatGPT to continue.")
             }
             try {
+                current.usageLimitPause?.let { throw usageLimitPaused(it) }
                 current.pendingRefresh?.let { pending ->
                     current = finishPendingRefresh(current, pending, deadlineNanos)
                     save(current)
@@ -249,6 +252,7 @@ internal class OpenAiSiwcAuthService @Autowired constructor(
                         credentials = null,
                         pendingRefresh = null,
                         accessTokenRejection = null,
+                        usageLimitPause = null,
                         savedAt = Instant.ofEpochMilli(nowMillis()).toString(),
                     ))
                 }
@@ -257,33 +261,41 @@ internal class OpenAiSiwcAuthService @Autowired constructor(
         }
     }
 
-    override fun resourceRejectedAccessToken(
-        rejectedFingerprint: String,
+    override fun resourceFailure(
+        credentialFingerprint: String,
         error: OpenAiSiwcResourceError,
         deadlineNanos: Long,
     ) {
-        if (error.status != 401 && error.code != "subscription_sharing_invalid_user") return
+        if (error.code != USAGE_LIMIT_ERROR_CODE &&
+            error.status != 401 && error.code != "subscription_sharing_invalid_user") return
         try {
             store.lockedState(deadlineNanos) {
                 val current = state ?: return@lockedState
                 val credentials = current.credentials ?: return@lockedState
-                val actualFingerprint = credentialFingerprint(credentials.accessToken)
+                val actualFingerprint = fingerprintCredential(credentials.accessToken)
                 if (!MessageDigest.isEqual(
                         actualFingerprint.toByteArray(StandardCharsets.US_ASCII),
-                        rejectedFingerprint.toByteArray(StandardCharsets.US_ASCII),
+                        credentialFingerprint.toByteArray(StandardCharsets.US_ASCII),
                     )) return@lockedState
-                val rejectedAt = nowMillis()
-                save(current.copy(
-                    credentials = credentials.copy(
-                        expiresAtMillis = minOf(credentials.expiresAtMillis, rejectedAt),
-                    ),
-                    accessTokenRejection = error,
-                    savedAt = Instant.ofEpochMilli(rejectedAt).toString(),
-                ))
+                val failedAt = nowMillis()
+                save(if (error.code == USAGE_LIMIT_ERROR_CODE) {
+                    current.copy(
+                        usageLimitPause = error,
+                        savedAt = Instant.ofEpochMilli(failedAt).toString(),
+                    )
+                } else {
+                    current.copy(
+                        credentials = credentials.copy(
+                            expiresAtMillis = minOf(credentials.expiresAtMillis, failedAt),
+                        ),
+                        accessTokenRejection = error,
+                        savedAt = Instant.ofEpochMilli(failedAt).toString(),
+                    )
+                })
             }
         } catch (failure: OpenAiSiwcException) {
             log.warn(failure) {
-                "Could not record rejected ChatGPT access token" +
+                "Could not record ChatGPT resource failure" +
                     error.requestId?.let { " (request $it)" }.orEmpty()
             }
         }
@@ -296,6 +308,16 @@ internal class OpenAiSiwcAuthService @Autowired constructor(
             ?: throw OpenAiSiwcException("sign_in_required", "Sign in with ChatGPT to continue.")
         val acknowledged = connected.copy(planUsageNoticeAcknowledged = true)
         acknowledged to acknowledged
+    }
+
+    fun resumePlanUsage(): OpenAiSiwcStoredState = store.update { current ->
+        val connected = current?.takeIf { it.status == OpenAiSiwcStoredState.Status.CONNECTED }
+            ?: throw OpenAiSiwcException("sign_in_required", "Sign in with ChatGPT to continue.")
+        val resumed = connected.copy(
+            usageLimitPause = null,
+            savedAt = Instant.ofEpochMilli(nowMillis()).toString(),
+        )
+        resumed to resumed
     }
 
     private fun OpenAiSiwcCredentialStore.LockedState.refresh(
@@ -368,6 +390,15 @@ internal class OpenAiSiwcAuthService @Autowired constructor(
         providerParameter = error.parameter,
         outcome = AiCallFailure.Outcome.REJECTED,
         attempts = 1,
+    )
+
+    private fun usageLimitPaused(error: OpenAiSiwcResourceError) = OpenAiSiwcException(
+        code = "usage_limit_paused",
+        message = "ChatGPT plan requests are paused after reaching a usage limit.",
+        status = 429,
+        requestId = error.requestId,
+        providerCode = USAGE_LIMIT_ERROR_CODE,
+        providerParameter = error.parameter,
     )
 
     private fun tokenRequest(
@@ -686,6 +717,7 @@ internal class OpenAiSiwcAuthService @Autowired constructor(
         const val APP_NAME = "Gromozeka"
         const val DYNAMIC_CLIENT_ID = "dynamic_agent_client"
         const val SHARING_SCOPE = "chatgpt.tokens.use.direct"
+        const val USAGE_LIMIT_ERROR_CODE = "subscription_sharing_usage_limit_exceeded"
         const val REFRESH_MARGIN_MILLIS = 60_000L
         const val CLOCK_TOLERANCE_SECONDS = 5L
         const val MAX_TOKEN_CHARS = 1024 * 1024

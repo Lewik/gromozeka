@@ -316,6 +316,7 @@
     "ai.siwc.plan_usage.limit_body": "Prüfen Sie Ihren Tarif oder das Limit dieser App in den ChatGPT-Einstellungen.",
     "ai.siwc.plan_usage.limit_title": "Nutzungslimit erreicht",
     "ai.siwc.plan_usage.manage": "Nutzung verwalten",
+    "ai.siwc.plan_usage.resume": "Anfragen fortsetzen",
     "ai.siwc.status.connected": "Verbunden",
     "ai.siwc.status.disconnected": "Nicht verbunden",
     "ai.siwc.status.reauth_required": "Anmeldung erforderlich",

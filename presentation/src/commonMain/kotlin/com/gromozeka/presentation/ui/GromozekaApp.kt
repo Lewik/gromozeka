@@ -669,6 +669,8 @@ fun GromozekaAppContent(
                                                         onOpenSlots = { openSidePanel(SidebarSection.SLOTS) },
                                                         contentPadding = contentPadding,
                                                         coroutineScope = coroutineScope,
+                                                        openAiSiwcSignInService = appComponents.openAiSiwcSignInService,
+                                                        aiConfigurationProvider = appComponents.aiConfigurationService,
                                                         pttEventHandler = appComponents.pttEventRouter,
                                                         pttState = pttState,
                                                         pttStatusMessage = pttStatusMessage?.resolve(localization),

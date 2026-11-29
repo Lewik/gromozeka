@@ -66,6 +66,9 @@ internal class DesktopOpenAiSiwcSignInService internal constructor(
     override suspend fun acknowledgePlanUsageNotice(): OpenAiSiwcSessionResponse =
         remote.acknowledgePlanUsageNotice()
 
+    override suspend fun resumePlanUsage(): OpenAiSiwcSessionResponse =
+        remote.resumePlanUsage()
+
     override suspend fun signIn(): OpenAiSiwcSessionResponse {
         val callbackExecutor = Executors.newSingleThreadExecutor { task ->
             Thread(task, "openai-siwc-desktop-callback").apply { isDaemon = true }
@@ -323,6 +326,7 @@ private class BoundedTokenBodySubscriber(private val maxBytes: Int) : HttpRespon
 internal interface OpenAiSiwcRemoteGateway {
     suspend fun session(): OpenAiSiwcSessionResponse
     suspend fun acknowledgePlanUsageNotice(): OpenAiSiwcSessionResponse
+    suspend fun resumePlanUsage(): OpenAiSiwcSessionResponse
     suspend fun prepareAuthorization(redirectUri: String, codeChallenge: String): OpenAiSiwcAuthorizationResponse
     suspend fun checkpointRegistration(attemptId: String, returnedClientId: String?): String
     suspend fun importAuthorization(attemptId: String, tokenResponse: String): OpenAiSiwcSessionResponse
@@ -335,6 +339,9 @@ private class RemoteOpenAiSiwcGateway(
 
     override suspend fun acknowledgePlanUsageNotice(): OpenAiSiwcSessionResponse =
         remote.acknowledgePlanUsageNotice()
+
+    override suspend fun resumePlanUsage(): OpenAiSiwcSessionResponse =
+        remote.resumePlanUsage()
 
     override suspend fun prepareAuthorization(
         redirectUri: String,

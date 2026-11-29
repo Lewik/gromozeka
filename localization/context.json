@@ -1375,6 +1375,13 @@
     "description": "Action opening ChatGPT usage settings from the active-plan indicator or SIWC usage-limit message.",
     "args": []
   },
+  "ai.siwc.plan_usage.resume": {
+    "source": [
+      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/session/OpenAiSiwcUsageUi.kt"
+    ],
+    "description": "Explicit action that resumes ChatGPT plan requests after the Server paused them on a provider usage-limit response.",
+    "args": []
+  },
   "ai.siwc.status.connected": {
     "source": [
       "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/AiCatalogSettings.kt"

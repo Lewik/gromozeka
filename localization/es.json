@@ -319,6 +319,7 @@
     "ai.siwc.plan_usage.limit_body": "Revisa tu plan o el límite de esta aplicación en la configuración de ChatGPT.",
     "ai.siwc.plan_usage.limit_title": "Se alcanzó el límite de uso",
     "ai.siwc.plan_usage.manage": "Administrar uso",
+    "ai.siwc.plan_usage.resume": "Reanudar solicitudes",
     "ai.siwc.status.connected": "Conectado",
     "ai.siwc.status.disconnected": "No conectado",
     "ai.siwc.status.reauth_required": "Se requiere iniciar sesión",

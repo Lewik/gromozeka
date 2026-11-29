@@ -313,6 +313,7 @@
     "ai.siwc.plan_usage.limit_body": "ChatGPT 설정에서 플랜 또는 이 앱의 한도를 확인하세요.",
     "ai.siwc.plan_usage.limit_title": "사용 한도에 도달했습니다",
     "ai.siwc.plan_usage.manage": "사용량 관리",
+    "ai.siwc.plan_usage.resume": "요청 재개",
     "ai.siwc.status.connected": "연결됨",
     "ai.siwc.status.disconnected": "연결되지 않음",
     "ai.siwc.status.reauth_required": "로그인 필요",

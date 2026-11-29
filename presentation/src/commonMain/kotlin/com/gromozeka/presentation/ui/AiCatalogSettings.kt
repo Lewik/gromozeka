@@ -87,6 +87,7 @@ import com.gromozeka.domain.service.WorkerCatalogEntry
 import com.gromozeka.domain.service.WorkerCatalogService
 import com.gromozeka.presentation.services.OpenAiSiwcSignInService
 import com.gromozeka.presentation.services.translation.data.Translation
+import com.gromozeka.presentation.ui.session.ChatGptUsageLimitMessage
 import com.gromozeka.remote.protocol.OpenAiSiwcConnectionStatus
 import com.gromozeka.remote.protocol.OpenAiSiwcSessionResponse
 import kotlinx.coroutines.flow.catch
@@ -1001,12 +1002,20 @@ private fun OpenAiSiwcAccountCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                if (current.usageLimitPaused) {
+                    ChatGptUsageLimitMessage(
+                        onResume = {
+                            acceptSession(service.resumePlanUsage())
+                        },
+                    )
+                }
             }
             error?.let { message ->
                 Text(message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
             if (service.interactiveSignInAvailable) {
-                Button(
+                ChatGptSignInButton(
+                    label = translation.text("ai.siwc.continue"),
                     enabled = !loading,
                     onClick = {
                         coroutineScope.launch {
@@ -1018,9 +1027,7 @@ private fun OpenAiSiwcAccountCard(
                             loading = false
                         }
                     },
-                ) {
-                    Text(translation.text("ai.siwc.continue"))
-                }
+                )
             } else {
                 Text(
                     translation.text("ai.siwc.desktop_required"),

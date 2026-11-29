@@ -328,6 +328,7 @@
     "ai.siwc.plan_usage.limit_body": "راجع خطتك أو حد هذا التطبيق في إعدادات ChatGPT.",
     "ai.siwc.plan_usage.limit_title": "تم بلوغ حد الاستخدام",
     "ai.siwc.plan_usage.manage": "إدارة الاستخدام",
+    "ai.siwc.plan_usage.resume": "استئناف الطلبات",
     "ai.siwc.status.connected": "متصل",
     "ai.siwc.status.disconnected": "غير متصل",
     "ai.siwc.status.reauth_required": "تسجيل الدخول مطلوب",

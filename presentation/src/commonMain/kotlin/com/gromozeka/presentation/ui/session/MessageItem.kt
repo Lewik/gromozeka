@@ -188,6 +188,13 @@ internal fun rememberConversationTimeline(
             } else {
                 for (contentIndex in message.content.indices) {
                     val content = message.content[contentIndex]
+                    if (message.isChatGptUsageLimitError() &&
+                        content is Conversation.Message.ContentItem.System &&
+                        content.level == Conversation.Message.ContentItem.System.SystemLevel.ERROR &&
+                        content.content == message.error?.message
+                    ) {
+                        continue
+                    }
                     when (content) {
                         is Conversation.Message.ContentItem.UserMessage -> {
                             if (content.text.isNotBlank()) {
@@ -441,6 +448,7 @@ internal fun MessageItem(
     expandedActivityKeys: Set<String> = emptySet(),
     onToggleActivityExpansion: (String) -> Unit = {},
     isCompactLayout: Boolean = false,
+    onResumeChatGptPlanUsage: (suspend () -> Unit)? = null,
     loadArtifactContent: suspend (com.gromozeka.domain.model.Artifact.Id) -> ByteArray,
 ) {
     val message = entry.message
@@ -542,6 +550,7 @@ internal fun MessageItem(
                         expandedActivityKeys = expandedActivityKeys,
                         onToggleActivityExpansion = onToggleActivityExpansion,
                         isCompactLayout = isCompactLayout,
+                        onResumeChatGptPlanUsage = onResumeChatGptPlanUsage,
                         loadArtifactContent = loadArtifactContent,
                     )
                 }
@@ -593,6 +602,7 @@ private fun MessageSegmentContent(
     expandedActivityKeys: Set<String>,
     onToggleActivityExpansion: (String) -> Unit,
     isCompactLayout: Boolean,
+    onResumeChatGptPlanUsage: (suspend () -> Unit)?,
     loadArtifactContent: suspend (com.gromozeka.domain.model.Artifact.Id) -> ByteArray,
 ) {
     when (val segment = entry.segment) {
@@ -694,7 +704,7 @@ private fun MessageSegmentContent(
             modifier = Modifier.padding(vertical = 4.dp),
         )
 
-        MessageSegment.Error -> MessageError(entry.message)
+        MessageSegment.Error -> MessageError(entry.message, onResumeChatGptPlanUsage)
     }
 }
 
@@ -954,11 +964,14 @@ private fun Long?.formatArtifactSize(): String = when {
 }
 
 @Composable
-private fun MessageError(message: Conversation.Message) {
+private fun MessageError(
+    message: Conversation.Message,
+    onResumeChatGptPlanUsage: (suspend () -> Unit)?,
+) {
     val localization = LocalTranslation.current
     val error = message.error ?: return
     if (message.isChatGptUsageLimitError()) {
-        ChatGptUsageLimitMessage(Modifier.padding(8.dp))
+        ChatGptUsageLimitMessage(Modifier.padding(8.dp), onResumeChatGptPlanUsage)
         return
     }
     Row(

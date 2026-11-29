@@ -25,6 +25,7 @@ object Icons {
         val BugReport = Res.drawable.msr_bug_report
         val Build = Res.drawable.msr_build
         val CameraAlt = Res.drawable.msr_photo_camera
+        val ChatGpt = Res.drawable.chatgpt_logo
         val ChatBubbleOutline = Res.drawable.msr_chat_bubble
         val Check = Res.drawable.msr_check
         val CheckCircle = Res.drawable.msr_check_circle

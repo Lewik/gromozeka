@@ -85,6 +85,14 @@ class GromozekaOpenAiSiwcHttpTest {
             assertEquals(200, acknowledged.status, acknowledged.contentAsString)
             assertEquals("true", acknowledged.json().getValue("planUsageNoticeAcknowledged").jsonPrimitive.content)
             assertEquals(1, manager.acknowledgementCalls)
+
+            val resumed = http.perform(
+                post("/api/openai-siwc/session/plan-usage/resume")
+                    .secureTestRequest("owner-session"),
+            )
+            assertEquals(200, resumed.status, resumed.contentAsString)
+            assertEquals("false", resumed.json().getValue("usageLimitPaused").jsonPrimitive.content)
+            assertEquals(1, manager.resumeCalls)
         }
     }
 
@@ -135,6 +143,7 @@ class GromozekaOpenAiSiwcHttpTest {
         var clientId: String? = null
         var tokenResponse: String? = null
         var acknowledgementCalls = 0
+        var resumeCalls = 0
 
         override fun session() = OpenAiSiwcConnectionSession(OpenAiSiwcConnectionStatus.DISCONNECTED)
 
@@ -176,6 +185,14 @@ class GromozekaOpenAiSiwcHttpTest {
                 displayName = "Lev",
                 email = "lev@example.test",
                 planUsageNoticeAcknowledged = true,
+            )
+        }
+
+        override fun resumePlanUsage(): OpenAiSiwcConnectionSession {
+            resumeCalls++
+            return OpenAiSiwcConnectionSession(
+                status = OpenAiSiwcConnectionStatus.CONNECTED,
+                usageLimitPaused = false,
             )
         }
     }

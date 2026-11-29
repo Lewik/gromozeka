@@ -19,6 +19,7 @@ data class OpenAiSiwcConnectionSession(
     val email: String? = null,
     val savedAt: String? = null,
     val planUsageNoticeAcknowledged: Boolean = false,
+    val usageLimitPaused: Boolean = false,
 )
 
 data class OpenAiSiwcPreparedAuthorization(
@@ -48,6 +49,8 @@ interface OpenAiSiwcConnectionManager {
     fun importAuthorization(attemptId: String, tokenResponse: String): OpenAiSiwcConnectionSession
 
     fun acknowledgePlanUsageNotice(): OpenAiSiwcConnectionSession
+
+    fun resumePlanUsage(): OpenAiSiwcConnectionSession
 }
 
 @Service
@@ -68,11 +71,11 @@ internal class OpenAiSiwcConnectionService(
     override suspend fun validAccessToken(deadlineNanos: Long): String =
         authService.validAccessToken(deadlineNanos)
 
-    override fun resourceRejectedAccessToken(
+    override fun resourceFailure(
         credentialFingerprint: String,
         error: OpenAiSiwcResourceError,
         deadlineNanos: Long,
-    ) = authService.resourceRejectedAccessToken(credentialFingerprint, error, deadlineNanos)
+    ) = authService.resourceFailure(credentialFingerprint, error, deadlineNanos)
 
     override fun session(): OpenAiSiwcConnectionSession = authService.session().toConnectionSession()
 
@@ -152,6 +155,10 @@ internal class OpenAiSiwcConnectionService(
         authService.acknowledgePlanUsageNotice().toConnectionSession()
     }
 
+    override fun resumePlanUsage(): OpenAiSiwcConnectionSession = connectionOperation {
+        authService.resumePlanUsage().toConnectionSession()
+    }
+
     private fun activePending(attemptId: String): Pending {
         val current = pending
             ?.takeIf { it.id == attemptId }
@@ -182,6 +189,7 @@ internal class OpenAiSiwcConnectionService(
             email = this?.identity?.email,
             savedAt = this?.savedAt,
             planUsageNoticeAcknowledged = this?.planUsageNoticeAcknowledged == true,
+            usageLimitPaused = this?.usageLimitPause != null,
         )
 
     private fun Pending.prepared() = OpenAiSiwcPreparedAuthorization(

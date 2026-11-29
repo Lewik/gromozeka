@@ -319,6 +319,7 @@
     "ai.siwc.plan_usage.limit_body": "Consultez votre forfait ou la limite de cette application dans les paramètres ChatGPT.",
     "ai.siwc.plan_usage.limit_title": "Limite d’utilisation atteinte",
     "ai.siwc.plan_usage.manage": "Gérer l’utilisation",
+    "ai.siwc.plan_usage.resume": "Reprendre les requêtes",
     "ai.siwc.status.connected": "Connecté",
     "ai.siwc.status.disconnected": "Non connecté",
     "ai.siwc.status.reauth_required": "Connexion requise",

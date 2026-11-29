@@ -225,7 +225,7 @@ class OpenAiSiwcModelsClientTest {
 
         override suspend fun validAccessToken(deadlineNanos: Long): String = "oauth-access"
 
-        override fun resourceRejectedAccessToken(
+        override fun resourceFailure(
             credentialFingerprint: String,
             error: OpenAiSiwcResourceError,
             deadlineNanos: Long,

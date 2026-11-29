@@ -319,6 +319,7 @@
     "ai.siwc.plan_usage.limit_body": "ניתן לבדוק את התוכנית שלך או את המגבלה של האפליקציה הזו בהגדרות ChatGPT.",
     "ai.siwc.plan_usage.limit_title": "הגעת למגבלת השימוש",
     "ai.siwc.plan_usage.manage": "ניהול השימוש",
+    "ai.siwc.plan_usage.resume": "חידוש הבקשות",
     "ai.siwc.status.connected": "מחובר",
     "ai.siwc.status.disconnected": "לא מחובר",
     "ai.siwc.status.reauth_required": "נדרשת התחברות",

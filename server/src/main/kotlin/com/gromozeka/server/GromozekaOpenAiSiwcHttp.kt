@@ -57,6 +57,23 @@ internal class GromozekaOpenAiSiwcHttp(
         response.writeJson(session.toProtocol())
     }
 
+    @PostMapping("/session/plan-usage/resume")
+    suspend fun resumePlanUsage(request: HttpServletRequest, response: HttpServletResponse) {
+        request.requireOwner()
+        val session = try {
+            withContext(Dispatchers.IO) {
+                connections.resumePlanUsage()
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: OpenAiSiwcConnectionException) {
+            response.writeConnectionError(error)
+            return
+        }
+        response.noStore()
+        response.writeJson(session.toProtocol())
+    }
+
     @PostMapping("/authorizations")
     suspend fun prepare(request: HttpServletRequest, response: HttpServletResponse) {
         request.requireOwner()
@@ -171,6 +188,7 @@ internal class GromozekaOpenAiSiwcHttp(
         email = email,
         savedAt = savedAt,
         planUsageNoticeAcknowledged = planUsageNoticeAcknowledged,
+        usageLimitPaused = usageLimitPaused,
     )
 
     private fun OpenAiSiwcPreparedAuthorization.toProtocol() = OpenAiSiwcAuthorizationResponse(

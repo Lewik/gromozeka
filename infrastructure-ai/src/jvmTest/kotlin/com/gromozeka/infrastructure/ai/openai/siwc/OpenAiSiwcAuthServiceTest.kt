@@ -28,6 +28,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import kotlin.test.AfterTest
@@ -249,18 +250,19 @@ class OpenAiSiwcAuthServiceTest {
             requestId = "req_resource-1",
         )
 
-        service.resourceRejectedAccessToken(credentialFingerprint("access-from-an-old-call"), rejection, Long.MAX_VALUE)
+        service.resourceFailure(credentialFingerprint("access-from-an-old-call"), rejection, Long.MAX_VALUE)
         assertEquals(originalExpiry, store.read()?.credentials?.expiresAtMillis)
 
-        service.resourceRejectedAccessToken(
-            credentialFingerprint("access-1"),
+        service.resourceFailure(
+            credentialFingerprint("access-from-an-old-call"),
             rejection.copy(status = 200, code = "subscription_sharing_usage_limit_exceeded"),
             Long.MAX_VALUE,
         )
         assertEquals(originalExpiry, store.read()?.credentials?.expiresAtMillis)
+        assertEquals(null, store.read()?.usageLimitPause)
 
         val connection = OpenAiSiwcConnectionService(service)
-        connection.resourceRejectedAccessToken(
+        connection.resourceFailure(
             credentialFingerprint("access-1"),
             rejection.copy(status = 200),
             Long.MAX_VALUE,
@@ -270,6 +272,46 @@ class OpenAiSiwcAuthServiceTest {
         assertEquals(OpenAiSiwcStoredState.Status.CONNECTED, store.read()?.status)
         assertEquals("refresh-2", store.read()?.credentials?.refreshToken)
         assertEquals(null, store.read()?.accessTokenRejection)
+    }
+
+    @Test
+    fun `usage limit durably pauses sequential and concurrent calls until explicit resume`() = runBlocking {
+        val store = OpenAiSiwcCredentialStore(TestSettings(home))
+        val initial = service(store)
+        val authorization = authorization(initial)
+        nonce = parseQuery(URI.create(authorization.url).rawQuery).getValue("nonce")
+        completeAuthorization(initial, authorization, "issued_client")
+        val usageLimit = OpenAiSiwcResourceError(
+            status = 200,
+            code = "subscription_sharing_usage_limit_exceeded",
+            parameter = null,
+            requestId = "req_usage-limit-1",
+        )
+
+        initial.resourceFailure(credentialFingerprint("access-1"), usageLimit, Long.MAX_VALUE)
+        assertEquals(usageLimit, store.read()?.usageLimitPause)
+        assertTrue(OpenAiSiwcConnectionService(initial).session().usageLimitPaused)
+
+        repeat(2) {
+            val blocked = assertFailsWith<OpenAiSiwcException> { initial.validAccessToken(Long.MAX_VALUE) }
+            assertUsageLimitPause(blocked)
+        }
+        val concurrent = List(2) {
+            async(Dispatchers.Default) {
+                assertFailsWith<OpenAiSiwcException> { initial.validAccessToken(Long.MAX_VALUE) }
+            }
+        }.awaitAll()
+        concurrent.forEach(::assertUsageLimitPause)
+        assertEquals(1, tokenCalls.get(), "Blocked calls must not contact the provider")
+
+        val restarted = service(OpenAiSiwcCredentialStore(TestSettings(home)))
+        assertUsageLimitPause(assertFailsWith { restarted.validAccessToken(Long.MAX_VALUE) })
+        assertEquals(1, tokenCalls.get(), "Restart must preserve the pause")
+
+        val connection = OpenAiSiwcConnectionService(restarted)
+        assertFalse(connection.resumePlanUsage().usageLimitPaused)
+        assertEquals("access-1", connection.validAccessToken(Long.MAX_VALUE))
+        assertEquals(1, tokenCalls.get())
     }
 
     @Test
@@ -287,7 +329,7 @@ class OpenAiSiwcAuthServiceTest {
             requestId = "req_rejected-1",
         )
 
-        initial.resourceRejectedAccessToken(credentialFingerprint("access-1"), rejection, Long.MAX_VALUE)
+        initial.resourceFailure(credentialFingerprint("access-1"), rejection, Long.MAX_VALUE)
         assertEquals(rejection, store.read()?.accessTokenRejection)
 
         val restartedStore = OpenAiSiwcCredentialStore(TestSettings(home))
@@ -336,6 +378,16 @@ class OpenAiSiwcAuthServiceTest {
         assertTrue(elapsedMillis < 2_000, "Refresh exceeded its call budget: ${elapsedMillis}ms")
         assertEquals(OpenAiSiwcStoredState.Status.CONNECTED, store.read()?.status)
         assertEquals("refresh-1", store.read()?.credentials?.refreshToken)
+    }
+
+    private fun assertUsageLimitPause(error: OpenAiSiwcException) {
+        assertEquals("usage_limit_paused", error.code)
+        assertEquals("subscription_sharing_usage_limit_exceeded", error.providerCode)
+        assertEquals("req_usage-limit-1", error.requestId)
+        val failure = error.toAiCallException().failure
+        assertEquals(AiCallFailure.Kind.RATE_LIMITED, failure.kind)
+        assertEquals(AiCallFailure.Outcome.NOT_STARTED, failure.outcome)
+        assertEquals(0, failure.attempts)
     }
 
     @Test

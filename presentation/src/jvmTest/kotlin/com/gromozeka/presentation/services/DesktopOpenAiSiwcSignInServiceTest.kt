@@ -214,6 +214,11 @@ class DesktopOpenAiSiwcSignInServiceTest {
             planUsageNoticeAcknowledged = true,
         )
 
+        override suspend fun resumePlanUsage() = OpenAiSiwcSessionResponse(
+            status = OpenAiSiwcConnectionStatus.CONNECTED,
+            usageLimitPaused = false,
+        )
+
         override suspend fun prepareAuthorization(
             redirectUri: String,
             codeChallenge: String,

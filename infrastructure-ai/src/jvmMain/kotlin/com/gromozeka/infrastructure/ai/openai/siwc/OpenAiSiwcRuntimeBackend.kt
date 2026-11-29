@@ -103,9 +103,10 @@ internal fun mapOpenAiSiwcResourceFailure(
     ) ?: return failure
     val mapped = failure.withOpenAiSiwcResourceError(error)
     if (mapped.outcome == AiCallFailure.Outcome.REJECTED &&
-        (error.status == 401 || error.code == "subscription_sharing_invalid_user")) {
+        (error.status == 401 || error.code == "subscription_sharing_invalid_user" ||
+            error.code == "subscription_sharing_usage_limit_exceeded")) {
         session.identity?.credentialFingerprint?.let {
-            accessTokens.resourceRejectedAccessToken(it, error, deadlineNanos)
+            accessTokens.resourceFailure(it, error, deadlineNanos)
         }
     }
     return mapped

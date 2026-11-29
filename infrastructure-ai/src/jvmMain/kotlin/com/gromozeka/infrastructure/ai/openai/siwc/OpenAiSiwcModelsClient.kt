@@ -56,7 +56,7 @@ internal class OpenAiSiwcModelsClient @Autowired constructor(
                 body = bytes,
                 requestId = response.headers().firstValue("x-request-id").orElse(null),
             )
-            accessTokens.resourceRejectedAccessToken(credentialFingerprint(token), error, deadlineNanos)
+            accessTokens.resourceFailure(credentialFingerprint(token), error, deadlineNanos)
             throw error.toException(
                 fallbackCode = "model_catalog_failed",
                 message = "ChatGPT model listing failed.",

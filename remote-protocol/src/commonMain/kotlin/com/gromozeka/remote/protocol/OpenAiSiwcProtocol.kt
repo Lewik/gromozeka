@@ -16,6 +16,7 @@ data class OpenAiSiwcSessionResponse(
     val email: String? = null,
     val savedAt: String? = null,
     val planUsageNoticeAcknowledged: Boolean = false,
+    val usageLimitPaused: Boolean = false,
 )
 
 @Serializable

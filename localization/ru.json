@@ -322,6 +322,7 @@
     "ai.siwc.plan_usage.limit_body": "Проверьте лимит подписки или этого приложения в настройках ChatGPT.",
     "ai.siwc.plan_usage.limit_title": "Лимит использования достигнут",
     "ai.siwc.plan_usage.manage": "Управлять использованием",
+    "ai.siwc.plan_usage.resume": "Возобновить запросы",
     "ai.siwc.status.connected": "Подключено",
     "ai.siwc.status.disconnected": "Не подключено",
     "ai.siwc.status.reauth_required": "Требуется вход",

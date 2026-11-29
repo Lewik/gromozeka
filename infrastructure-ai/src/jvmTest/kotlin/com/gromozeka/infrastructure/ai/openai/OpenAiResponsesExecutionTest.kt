@@ -272,7 +272,9 @@ data: {"type":"error","sequence_number":1,"code":"subscription_sharing_unsupport
                 assertEquals(code, error.providerErrorCode)
                 assertEquals("req_failed-1", error.providerRequestId)
                 assertFalse(thrown.toString().contains("private-stream-marker"))
-                if (code == "subscription_sharing_invalid_user") {
+                if (code == "subscription_sharing_invalid_user" ||
+                    code == "subscription_sharing_usage_limit_exceeded"
+                ) {
                     assertEquals(listOf(credentialFingerprint(TOKEN)), tokens.rejectedFingerprints)
                     assertEquals(listOf(200), tokens.rejections.map { it.status })
                 } else {
@@ -637,7 +639,7 @@ data: {"type":"error","sequence_number":1,"code":"subscription_sharing_unsupport
 
         override suspend fun validAccessToken(deadlineNanos: Long): String = error("The test supplies the SDK token directly")
 
-        override fun resourceRejectedAccessToken(
+        override fun resourceFailure(
             credentialFingerprint: String,
             error: OpenAiSiwcResourceError,
             deadlineNanos: Long,

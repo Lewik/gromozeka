@@ -28,6 +28,9 @@ class RemoteOpenAiSiwcClient internal constructor(client: GromozekaWsClient) {
     suspend fun acknowledgePlanUsageNotice(): OpenAiSiwcSessionResponse =
         post("/api/openai-siwc/session/plan-usage-notice/acknowledgement")
 
+    suspend fun resumePlanUsage(): OpenAiSiwcSessionResponse =
+        post("/api/openai-siwc/session/plan-usage/resume")
+
     suspend fun prepareAuthorization(
         redirectUri: String,
         codeChallenge: String,

@@ -11,6 +11,8 @@ interface OpenAiSiwcSignInService {
     suspend fun signIn(): OpenAiSiwcSessionResponse
 
     suspend fun acknowledgePlanUsageNotice(): OpenAiSiwcSessionResponse
+
+    suspend fun resumePlanUsage(): OpenAiSiwcSessionResponse
 }
 
 internal class RemoteOpenAiSiwcSignInService(
@@ -25,4 +27,7 @@ internal class RemoteOpenAiSiwcSignInService(
 
     override suspend fun acknowledgePlanUsageNotice(): OpenAiSiwcSessionResponse =
         remote.acknowledgePlanUsageNotice()
+
+    override suspend fun resumePlanUsage(): OpenAiSiwcSessionResponse =
+        remote.resumePlanUsage()
 }

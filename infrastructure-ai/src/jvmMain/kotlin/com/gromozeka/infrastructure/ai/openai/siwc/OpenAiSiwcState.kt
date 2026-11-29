@@ -15,6 +15,7 @@ internal data class OpenAiSiwcStoredState(
     val credentials: Credentials? = null,
     val pendingRefresh: PendingRefresh? = null,
     val accessTokenRejection: OpenAiSiwcResourceError? = null,
+    val usageLimitPause: OpenAiSiwcResourceError? = null,
     val savedAt: String? = null,
     val planUsageNoticeAcknowledged: Boolean = false,
 ) {
@@ -94,7 +95,7 @@ internal data class OpenAiSiwcResourceError(
 internal fun interface OpenAiSiwcAccessTokenProvider {
     suspend fun validAccessToken(deadlineNanos: Long): String
 
-    fun resourceRejectedAccessToken(
+    fun resourceFailure(
         credentialFingerprint: String,
         error: OpenAiSiwcResourceError,
         deadlineNanos: Long,

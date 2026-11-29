@@ -313,6 +313,7 @@
     "ai.siwc.plan_usage.limit_body": "請在 ChatGPT 設定中查看你的方案或此應用程式的限額。",
     "ai.siwc.plan_usage.limit_title": "已達用量上限",
     "ai.siwc.plan_usage.manage": "管理用量",
+    "ai.siwc.plan_usage.resume": "恢復請求",
     "ai.siwc.status.connected": "已連接",
     "ai.siwc.status.disconnected": "未連接",
     "ai.siwc.status.reauth_required": "需要登入",
