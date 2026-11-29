@@ -124,6 +124,7 @@ class GromozekaRemoteServices(
     val clientPresentationService: RemoteClientPresentationService = RemoteClientPresentationService(client)
     val distributionService: RemoteDistributionService = RemoteDistributionService(client)
     val deviceConnectionService: RemoteDeviceConnectionClient = RemoteDeviceConnectionClient(client)
+    val openAiSiwcClient: RemoteOpenAiSiwcClient = RemoteOpenAiSiwcClient(client)
     val mcpServerService: RemoteMcpServerService = RemoteMcpServerService(client)
     val personalAccessTokenService: RemotePersonalAccessTokenService =
         RemotePersonalAccessTokenService(client)

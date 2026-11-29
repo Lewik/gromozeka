@@ -271,8 +271,11 @@ class TabViewModel(
         conversations.firstOrNull { it.id == conversationId }?.externalChannel
     }.stateIn(scope, SharingStarted.WhileSubscribed(5000), null)
 
+    val agents: StateFlow<List<AgentDefinition>> = projectAgents
+        .stateIn(scope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     val agentMentionCandidates: StateFlow<List<AgentMentionCandidate>> = combine(
-        projectAgents,
+        agents,
         projectConversations,
     ) { agents, conversations ->
         val conversation = conversations.firstOrNull { it.id == conversationId }

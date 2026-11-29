@@ -20,9 +20,11 @@ import com.gromozeka.domain.model.KeyboardShortcutAction
 import com.gromozeka.domain.model.KeyboardShortcutScope
 import com.gromozeka.domain.model.Settings
 import com.gromozeka.domain.model.UserProfile
+import com.gromozeka.domain.service.AiConfigurationProvider
 import com.gromozeka.presentation.services.LiveVoiceInputService
 import com.gromozeka.presentation.services.LiveVoiceInputState
 import com.gromozeka.presentation.services.NoOpLiveVoiceInputService
+import com.gromozeka.presentation.services.OpenAiSiwcSignInService
 import com.gromozeka.presentation.services.PttEventHandler
 import com.gromozeka.presentation.services.PttState
 import com.gromozeka.presentation.services.VoiceInputTarget
@@ -36,6 +38,8 @@ import com.gromozeka.presentation.ui.UiTestTag
 import com.gromozeka.presentation.ui.icons.Icon
 import com.gromozeka.presentation.ui.icons.Icons
 import com.gromozeka.presentation.ui.viewmodel.TabViewModel
+import com.gromozeka.remote.protocol.OpenAiSiwcSessionResponse
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
@@ -51,6 +55,8 @@ internal fun SessionScreen(
 
     // Services
     coroutineScope: CoroutineScope,
+    openAiSiwcSignInService: OpenAiSiwcSignInService,
+    aiConfigurationProvider: AiConfigurationProvider,
     pttEventHandler: PttEventHandler,
     pttState: PttState = PttState.IDLE,
     pttStatusMessage: String? = null,
@@ -99,7 +105,9 @@ internal fun SessionScreen(
     val pendingMessagesCount by viewModel.pendingMessagesCount.collectAsState()
     val pendingMessages by viewModel.pendingMessages.collectAsState()
     val lastUserMessageAt by viewModel.lastUserMessageAt.collectAsState()
+    val agents by viewModel.agents.collectAsState()
     val agentMentionCandidates by viewModel.agentMentionCandidates.collectAsState()
+    val aiCatalogSnapshot by aiConfigurationProvider.snapshotFlow.collectAsState()
     val messageSubmissionError by viewModel.messageSubmissionError.collectAsState()
     val isSubmittingMessage by viewModel.isSubmittingMessage.collectAsState()
     val suggestedRepliesOverride by viewModel.suggestedRepliesOverride.collectAsState()
@@ -112,6 +120,35 @@ internal fun SessionScreen(
     val tokenStats by viewModel.tokenStats.collectAsState()
     val messageFocusRequest by viewModel.messageFocusRequest.collectAsState()
     val userInput = uiState.userInput
+    val aiCatalog = aiCatalogSnapshot?.catalog ?: aiConfigurationProvider.catalog
+    var openAiSiwcSession by remember(openAiSiwcSignInService) {
+        mutableStateOf<OpenAiSiwcSessionResponse?>(null)
+    }
+    LaunchedEffect(
+        openAiSiwcSignInService,
+        viewModel.conversationId,
+        historyActivityRevision,
+        remoteConnectionState.status,
+    ) {
+        if (remoteConnectionState.status != RemoteConnectionState.Status.CONNECTED) {
+            openAiSiwcSession = null
+            return@LaunchedEffect
+        }
+        openAiSiwcSession = try {
+            openAiSiwcSignInService.session()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+    }
+    val chatGptPlanConfiguredForComposer = isChatGptPlanConfiguredForComposer(
+        input = userInput,
+        candidates = agentMentionCandidates,
+        agents = agents,
+        aiCatalog = aiCatalog,
+    )
+    val showChatGptPlanUsage = openAiSiwcSession.canUseChatGptPlan() && chatGptPlanConfiguredForComposer
     val suggestedReplies = when {
         isWaitingForResponse -> null
         settings.userProfile.suggestedRepliesSettings.mode ==
@@ -246,6 +283,13 @@ internal fun SessionScreen(
                                         onModelRequestClick = inspectRuntimeOverview,
                                         expandedActivityKeys = uiState.expandedActivityKeys,
                                         onToggleActivityExpansion = viewModel::toggleActivityExpansion,
+                                        onResumeChatGptPlanUsage = if (openAiSiwcSession?.usageLimitPaused == true) {
+                                            {
+                                                openAiSiwcSession = openAiSiwcSignInService.resumePlanUsage()
+                                            }
+                                        } else {
+                                            null
+                                        },
                                         loadArtifactContent = viewModel::loadArtifactContent,
                                     )
                                 }
@@ -280,6 +324,11 @@ internal fun SessionScreen(
                             }
                         }
                         if (externalChannel == null) {
+                            if (showChatGptPlanUsage) {
+                                ChatGptPlanUsageIndicator(
+                                    Modifier.padding(horizontal = spacing.panelPadding),
+                                )
+                            }
                             // The ViewModel claims the composer draft atomically before asynchronous submission.
                             MessageInput(
                                 leadingContent = lampContent,

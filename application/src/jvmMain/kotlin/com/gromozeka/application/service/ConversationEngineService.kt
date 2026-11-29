@@ -574,7 +574,7 @@ class ConversationEngineService(
                 }
                 ensureRuntimeTaskOwner(conversationId, task.id, executor)
                 val errorMessage = AiConversationMessageMapper
-                    .createErrorMessage(conversationId, e.message ?: "Unknown error")
+                    .createErrorMessage(conversationId, e)
                     .copy(id = runtimeMessageId(task.id, "llm-error"))
                 val added = addRuntimeMessageIfMissing(conversationId, errorMessage)
                 if (added) {

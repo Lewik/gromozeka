@@ -85,7 +85,11 @@ import com.gromozeka.domain.service.CurrentUserAiCredentialService
 import com.gromozeka.domain.service.RuntimeCatalogTemplateService
 import com.gromozeka.domain.service.WorkerCatalogEntry
 import com.gromozeka.domain.service.WorkerCatalogService
+import com.gromozeka.presentation.services.OpenAiSiwcSignInService
 import com.gromozeka.presentation.services.translation.data.Translation
+import com.gromozeka.presentation.ui.session.ChatGptUsageLimitMessage
+import com.gromozeka.remote.protocol.OpenAiSiwcConnectionStatus
+import com.gromozeka.remote.protocol.OpenAiSiwcSessionResponse
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -155,6 +159,7 @@ fun AiCatalogSettings(
     runtimeCatalogTemplateService: RuntimeCatalogTemplateService,
     workerCatalogService: WorkerCatalogService,
     aiUserCredentialService: CurrentUserAiCredentialService,
+    openAiSiwcSignInService: OpenAiSiwcSignInService,
     canManageCatalog: Boolean,
     coroutineScope: CoroutineScope,
     modifier: Modifier = Modifier,
@@ -314,6 +319,8 @@ fun AiCatalogSettings(
                     templateCatalog = templates.aiCatalog,
                     workers = workers,
                     secretStates = currentSnapshot.secretStates,
+                    openAiSiwcSignInService = openAiSiwcSignInService,
+                    coroutineScope = coroutineScope,
                     onChange = { draft = it },
                     onError = { error = it },
                 )
@@ -679,6 +686,8 @@ private fun ConnectionsEditor(
     templateCatalog: AiCatalog,
     workers: List<WorkerCatalogEntry>,
     secretStates: List<AiCatalogSecretState>,
+    openAiSiwcSignInService: OpenAiSiwcSignInService,
+    coroutineScope: CoroutineScope,
     onChange: (AiCatalogDraft) -> Unit,
     onError: (String?) -> Unit,
 ) {
@@ -698,6 +707,10 @@ private fun ConnectionsEditor(
                 onChange(draft.copy(connections = draft.connections + missingTemplates))
             },
         )
+
+        if (draft.connections.any { it.kind == AiConnection.Kind.OPENAI_SIWC }) {
+            OpenAiSiwcAccountCard(openAiSiwcSignInService, coroutineScope)
+        }
 
         draft.connections.forEach { connection ->
             val modelCount = draft.modelConfigurations.count { it.connectionId == connection.id }
@@ -912,6 +925,155 @@ internal fun CatalogEntityCard(
 }
 
 @Composable
+private fun OpenAiSiwcAccountCard(
+    service: OpenAiSiwcSignInService,
+    coroutineScope: CoroutineScope,
+) {
+    val translation = LocalTranslation.current
+    var session by remember(service) { mutableStateOf<OpenAiSiwcSessionResponse?>(null) }
+    var loading by remember(service) { mutableStateOf(true) }
+    var error by remember(service) { mutableStateOf<String?>(null) }
+    var showPlanUsageNotice by remember(service) { mutableStateOf(false) }
+    var acknowledgingPlanUsageNotice by remember(service) { mutableStateOf(false) }
+
+    fun acceptSession(value: OpenAiSiwcSessionResponse) {
+        session = value
+        showPlanUsageNotice = value.status == OpenAiSiwcConnectionStatus.CONNECTED &&
+            !value.planUsageNoticeAcknowledged
+    }
+
+    fun refresh() {
+        coroutineScope.launch {
+            loading = true
+            error = null
+            runCatching { service.session() }
+                .onSuccess(::acceptSession)
+                .onFailure { failure -> error = failure.message ?: failure::class.simpleName }
+            loading = false
+        }
+    }
+
+    fun acknowledgePlanUsageNotice() {
+        if (acknowledgingPlanUsageNotice) return
+        coroutineScope.launch {
+            acknowledgingPlanUsageNotice = true
+            error = null
+            runCatching { service.acknowledgePlanUsageNotice() }
+                .onSuccess(::acceptSession)
+                .onFailure { failure -> error = failure.message ?: failure::class.simpleName }
+            acknowledgingPlanUsageNotice = false
+        }
+    }
+
+    LaunchedEffect(service) {
+        runCatching { service.session() }
+            .onSuccess(::acceptSession)
+            .onFailure { failure -> error = failure.message ?: failure::class.simpleName }
+        loading = false
+    }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(translation.text("ai.siwc.account_title"), fontWeight = FontWeight.SemiBold)
+            Text(
+                translation.text("ai.siwc.account_description"),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            session?.let { current ->
+                Text(
+                    translation.text(when (current.status) {
+                        OpenAiSiwcConnectionStatus.CONNECTED -> "ai.siwc.status.connected"
+                        OpenAiSiwcConnectionStatus.DISCONNECTED -> "ai.siwc.status.disconnected"
+                        OpenAiSiwcConnectionStatus.REAUTH_REQUIRED -> "ai.siwc.status.reauth_required"
+                    }),
+                    color = if (current.status == OpenAiSiwcConnectionStatus.CONNECTED) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
+                listOfNotNull(current.displayName, current.email).distinct().takeIf { it.isNotEmpty() }?.let { identity ->
+                    Text(
+                        identity.joinToString(" · "),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (current.usageLimitPaused) {
+                    ChatGptUsageLimitMessage(
+                        onResume = {
+                            acceptSession(service.resumePlanUsage())
+                        },
+                    )
+                }
+            }
+            error?.let { message ->
+                Text(message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            }
+            if (service.interactiveSignInAvailable) {
+                ChatGptSignInButton(
+                    label = translation.text("ai.siwc.continue"),
+                    enabled = !loading,
+                    onClick = {
+                        coroutineScope.launch {
+                            loading = true
+                            error = null
+                            runCatching { service.signIn() }
+                                .onSuccess(::acceptSession)
+                                .onFailure { failure -> error = failure.message ?: failure::class.simpleName }
+                            loading = false
+                        }
+                    },
+                )
+            } else {
+                Text(
+                    translation.text("ai.siwc.desktop_required"),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedButton(enabled = !loading, onClick = ::refresh) {
+                    Text(translation.text("ai.catalog.reload"))
+                }
+            }
+        }
+    }
+
+    if (showPlanUsageNotice) {
+        AlertDialog(
+            onDismissRequest = ::acknowledgePlanUsageNotice,
+            title = { Text(translation.text("ai.siwc.plan_notice.title")) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(translation.text("ai.siwc.plan_notice.body"))
+                    error?.let { message ->
+                        Text(
+                            message,
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !acknowledgingPlanUsageNotice,
+                    onClick = ::acknowledgePlanUsageNotice,
+                ) {
+                    Text(translation.text("ai.siwc.plan_notice.confirm"))
+                }
+            },
+        )
+    }
+}
+
+@Composable
 private fun <T> CatalogDropdown(
     label: String,
     options: List<Pair<T, String>>,
@@ -1052,6 +1214,9 @@ private fun ConnectionDialog(
     var error by remember(translation) { mutableStateOf<String?>(null) }
 
     LaunchedEffect(kind, workers, executionTarget, copilotAuthMode) {
+        if (kind == AiConnection.Kind.OPENAI_SIWC && executionTarget != AiExecutionTarget.Server) {
+            executionTarget = AiExecutionTarget.Server
+        }
         if (kind == AiConnection.Kind.CLAUDE_CODE && executionTarget !is AiExecutionTarget.Worker) {
             workers.firstOrNull()?.let { worker ->
                 executionTarget = AiExecutionTarget.Worker(worker.workerId.value)
@@ -1111,7 +1276,7 @@ private fun ConnectionDialog(
                     Spacer(Modifier.width(8.dp))
                     Text(translation.text("ai.field.enabled"))
                 }
-                if (kind == AiConnection.Kind.OPENAI_API || kind == AiConnection.Kind.OPENAI_SUBSCRIPTION) {
+                if (kind in setOf(AiConnection.Kind.OPENAI_API, AiConnection.Kind.OPENAI_SUBSCRIPTION, AiConnection.Kind.OPENAI_SIWC)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Switch(checked = webSearchEnabled, onCheckedChange = { webSearchEnabled = it })
                         Spacer(Modifier.width(8.dp))
@@ -1149,8 +1314,11 @@ private fun ConnectionDialog(
                     if (kind != AiConnection.Kind.CLAUDE_CODE) {
                         add(AiExecutionTarget.Server)
                     }
-                    workers.forEach { add(AiExecutionTarget.Worker(it.workerId.value)) }
-                    if (executionTarget is AiExecutionTarget.Worker && executionTarget !in this) {
+                    if (kind != AiConnection.Kind.OPENAI_SIWC) {
+                        workers.forEach { add(AiExecutionTarget.Worker(it.workerId.value)) }
+                    }
+                    if (kind != AiConnection.Kind.OPENAI_SIWC &&
+                        executionTarget is AiExecutionTarget.Worker && executionTarget !in this) {
                         add(executionTarget)
                     }
                 }
@@ -1166,6 +1334,8 @@ private fun ConnectionDialog(
                         translation.text("ai.connection.claude_target_description")
                     } else if (kind == AiConnection.Kind.GITHUB_COPILOT) {
                         translation.text("ai.connection.copilot_target_description")
+                    } else if (kind == AiConnection.Kind.OPENAI_SIWC) {
+                        translation.text("ai.connection.siwc_target_description")
                     } else {
                         translation.text("ai.connection.request_target_description")
                     },
@@ -1567,6 +1737,13 @@ private fun createConnection(
             enabled = enabled,
             webSearchEnabled = webSearchEnabled,
             quotaPacing = quotaPacing,
+            executionTarget = executionTarget,
+        )
+        AiConnection.Kind.OPENAI_SIWC -> AiConnection.OpenAiSiwc(
+            id = connectionId,
+            displayName = displayName,
+            enabled = enabled,
+            webSearchEnabled = webSearchEnabled,
             executionTarget = executionTarget,
         )
         AiConnection.Kind.GITHUB_COPILOT -> AiConnection.GitHubCopilot(
@@ -2323,6 +2500,7 @@ private fun AiConnection?.openAiWebSearchEnabledOrDefault(): Boolean =
     when (this) {
         is AiConnection.OpenAiApi -> webSearchEnabled
         is AiConnection.OpenAiSubscription -> webSearchEnabled
+        is AiConnection.OpenAiSiwc -> webSearchEnabled
         else -> true
     }
 
@@ -2330,6 +2508,7 @@ private fun AiConnection.openAiWebSearchBadge(translation: Translation): List<St
     when (this) {
         is AiConnection.OpenAiApi -> listOf(if (webSearchEnabled) translation.text("ai.badge.web_search_on") else translation.text("ai.badge.web_search_off"))
         is AiConnection.OpenAiSubscription -> listOf(if (webSearchEnabled) translation.text("ai.badge.web_search_on") else translation.text("ai.badge.web_search_off"))
+        is AiConnection.OpenAiSiwc -> listOf(if (webSearchEnabled) translation.text("ai.badge.web_search_on") else translation.text("ai.badge.web_search_off"))
         else -> emptyList()
     }
 

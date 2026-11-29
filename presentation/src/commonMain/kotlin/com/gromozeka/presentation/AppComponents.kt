@@ -33,6 +33,7 @@ import com.gromozeka.presentation.services.ClientLiveAudioStreamer
 import com.gromozeka.presentation.services.ClientSideSpeechToTextService
 import com.gromozeka.presentation.services.LiveVoiceInputService
 import com.gromozeka.presentation.services.OllamaModelService
+import com.gromozeka.presentation.services.OpenAiSiwcSignInService
 import com.gromozeka.presentation.services.PttEventHandler
 import com.gromozeka.presentation.services.PttRecordingService
 import com.gromozeka.presentation.services.QuickTextActionRunner
@@ -65,6 +66,7 @@ data class AppComponents(
     val clientPresentationService: RemoteClientPresentationService,
     val distributionService: RemoteDistributionService,
     val deviceConnectionService: RemoteDeviceConnectionClient,
+    val openAiSiwcSignInService: OpenAiSiwcSignInService,
     val memoryActionItemService: RemoteMemoryActionItemService,
     val mcpServerService: RemoteMcpServerService,
     val personalAccessTokenService: RemotePersonalAccessTokenService,
