@@ -126,6 +126,7 @@ class GromozekaRemoteServer(
     private val ttsService: TtsService,
     private val memoryStore: MemoryStore,
     private val liveInterpreterApplicationService: LiveInterpreterApplicationService,
+    private val liveTranslationApplicationService: LiveTranslationApplicationService,
     private val liveVoiceProviderVadApplicationService: LiveVoiceProviderVadApplicationService,
     private val speechCaptureApplicationService: SpeechCaptureApplicationService,
     private val clientPresentationRegistry: ClientPresentationRegistry,
@@ -260,9 +261,7 @@ class GromozekaRemoteServer(
                                 handleSynthesizeSpeechStream(sender, envelope.id, payload, encoding)
                             }
                             is LiveInterpreterAudioChunkCommand ->
-                                liveInterpreterApplicationService.append(liveInterpreterOwner, payload)
-                            is LiveInterpreterTranscriptChunkCommand ->
-                                liveInterpreterApplicationService.append(liveInterpreterOwner, payload)
+                                liveInterpreterApplicationService.append(liveInterpreterOwner, currentUser, payload)
                             is StopLiveInterpreterCommand ->
                                 liveInterpreterApplicationService.stop(liveInterpreterOwner, payload)
                             is LiveVoiceProviderVadAudioChunkCommand ->
@@ -328,6 +327,7 @@ class GromozekaRemoteServer(
             this is StopSpeechCaptureRequest ||
             this is CancelSpeechCaptureRequest ||
             this is StartLiveVoiceProviderVadRequest ||
+            this is TranslateLiveTextRequest ||
             this is EditMessageRequest ||
             this is DeleteMessagesRequest ||
             this is CompactMessagesRequest
@@ -921,9 +921,10 @@ class GromozekaRemoteServer(
                 )
                 is SynthesizeSpeechRequest -> synthesizeSpeech(request)
                 is StartLiveInterpreterRequest ->
-                    liveInterpreterApplicationService.start(liveInterpreterOwner, request) { payload ->
+                    liveInterpreterApplicationService.start(liveInterpreterOwner, user, request) { payload ->
                         sender.send(uuid7(), payload, encoding)
                     }
+                is TranslateLiveTextRequest -> liveTranslationApplicationService.translate(user, request)
                 GetLiveVoiceProviderVadAvailabilityRequest ->
                     liveVoiceProviderVadApplicationService.availability()
                 is StartLiveVoiceProviderVadRequest ->

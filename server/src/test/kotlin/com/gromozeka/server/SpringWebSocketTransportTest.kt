@@ -9,11 +9,22 @@ import com.gromozeka.domain.service.AuthenticationService
 import com.gromozeka.remote.protocol.ClientInstanceId
 import com.gromozeka.remote.protocol.ClientSessionId
 import com.gromozeka.remote.protocol.GromozekaClientEnvelope
+import com.gromozeka.remote.protocol.GromozekaServerEnvelope
 import com.gromozeka.remote.protocol.ListConversationPinsRequest
+import com.gromozeka.remote.protocol.LiveInterpreterAudioChunkCommand
+import com.gromozeka.remote.protocol.LiveTextTranslatedResponse
+import com.gromozeka.remote.protocol.LiveTranslationSourceBlock
 import com.gromozeka.remote.protocol.RegisterClientSessionCommand
 import com.gromozeka.remote.protocol.RemoteClientPlatform
+import com.gromozeka.remote.protocol.RemotePcmAudioChunk
 import com.gromozeka.remote.protocol.RemoteProtocolCodec
+import com.gromozeka.remote.protocol.StopLiveInterpreterCommand
+import com.gromozeka.remote.protocol.TranslateLiveTextRequest
+import com.gromozeka.remote.protocol.TranslatedLiveBlock
 import kotlin.coroutines.Continuation
+import kotlin.coroutines.intrinsics.COROUTINE_SUSPENDED
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlin.time.Instant
 import kotlinx.coroutines.Job
 
@@ -135,6 +146,120 @@ class SpringWebSocketTransportTest {
                     speechStopped.await()
                 }
             } finally { handler.destroy() }
+        }
+    }
+
+    @Test
+    fun `suspended Live translation does not block later audio and Stop frames`() = runBlocking<Unit> {
+        val user = User(
+            id = User.Id("live-concurrency-user"),
+            displayName = "Live concurrency user",
+            status = User.Status.ACTIVE,
+            role = User.Role.OWNER,
+            createdAt = Instant.fromEpochMilliseconds(1),
+            updatedAt = Instant.fromEpochMilliseconds(1),
+        )
+        val principal = AuthenticatedUser(user, UserSession.Id("live-concurrency-session"))
+        val authenticated = AuthenticatedRemoteSession("live-concurrency-token", principal)
+        val authentication = mock(AuthenticationService::class.java)
+        `when`(authentication.authenticate(authenticated.token)).thenReturn(principal)
+        val registry = ClientPresentationRegistry()
+        val translation = mock(LiveTranslationApplicationService::class.java)
+        val translateRequest = TranslateLiveTextRequest(
+            sessionId = "live-concurrency-translation",
+            revision = 1,
+            targetLanguage = "ru",
+            context = emptyList(),
+            blocks = listOf(LiveTranslationSourceBlock("one", "Original text.")),
+        )
+        val expectedTranslation = LiveTextTranslatedResponse(
+            revision = 1,
+            targetLanguage = "ru",
+            blocks = listOf(TranslatedLiveBlock("one", "Перевод.")),
+        )
+        val translationStarted = CompletableDeferred<Unit>()
+        val releaseTranslation = CompletableDeferred<Unit>()
+        `when`(translation.translate(any() ?: user, any() ?: translateRequest)).thenAnswer { invocation ->
+            @Suppress("UNCHECKED_CAST")
+            val continuation = invocation.rawArguments.last() as Continuation<LiveTextTranslatedResponse>
+            translationStarted.complete(Unit)
+            releaseTranslation.invokeOnCompletion { error ->
+                if (error == null) continuation.resume(expectedTranslation)
+                else continuation.resumeWithException(error)
+            }
+            COROUTINE_SUSPENDED
+        }
+
+        val interpreter = mock(LiveInterpreterApplicationService::class.java)
+        val fallbackOwner = LiveInterpreterSessionOwner(user.id, "fallback")
+        val audioCommand = LiveInterpreterAudioChunkCommand(
+            "live-concurrency-asr",
+            RemotePcmAudioChunk(0, byteArrayOf(0, 1)),
+        )
+        val stopCommand = StopLiveInterpreterCommand("live-concurrency-asr")
+        val audioProcessed = CompletableDeferred<Unit>()
+        val stopProcessed = CompletableDeferred<Unit>()
+        `when`(interpreter.append(any() ?: fallbackOwner, any() ?: user, any() ?: audioCommand)).thenAnswer {
+            audioProcessed.complete(Unit)
+            true
+        }
+        `when`(interpreter.stop(any() ?: fallbackOwner, any() ?: stopCommand)).thenAnswer {
+            stopProcessed.complete(Unit)
+            true
+        }
+        `when`(interpreter.stopOwnedBy(any() ?: fallbackOwner)).thenReturn(0)
+
+        val dependencies = mapOf<Class<*>, Any>(
+            ClientPresentationRegistry::class.java to registry,
+            AuthenticationService::class.java to authentication,
+            LiveTranslationApplicationService::class.java to translation,
+            LiveInterpreterApplicationService::class.java to interpreter,
+        )
+        val constructor = GromozekaRemoteServer::class.java.constructors.single()
+        val server = constructor.newInstance(
+            *constructor.parameterTypes.map { dependencies[it] ?: mock(it) }.toTypedArray(),
+        ) as GromozekaRemoteServer
+        val fixture = SocketFixture()
+        val translatedResponse = CompletableDeferred<GromozekaServerEnvelope>()
+        fixture.send = { message ->
+            if (message is TextMessage) {
+                translatedResponse.complete(RemoteProtocolCodec.decodeServerText(message.payload))
+            }
+        }
+        val handler = CoroutineWebSocketHandler { connection, _ -> server.handle(connection, authenticated) }
+        fun send(id: String, payload: com.gromozeka.remote.protocol.ClientPayload) {
+            handler.handleMessage(fixture.session, TextMessage(RemoteProtocolCodec.encodeClientText(
+                GromozekaClientEnvelope(id, payload),
+            )))
+        }
+        try {
+            handler.afterConnectionEstablished(fixture.session)
+            send("register", RegisterClientSessionCommand(
+                clientInstanceId = ClientInstanceId("live-concurrency-client"),
+                clientSessionId = ClientSessionId("live-concurrency-client-session"),
+                platform = RemoteClientPlatform.DESKTOP,
+            ))
+            send("translation", translateRequest)
+            withTimeout(5_000) { translationStarted.await() }
+            assertFalse(translatedResponse.isCompleted)
+
+            send("audio", audioCommand)
+            send("stop", stopCommand)
+            withTimeout(5_000) {
+                audioProcessed.await()
+                stopProcessed.await()
+            }
+            assertFalse(translatedResponse.isCompleted)
+
+            releaseTranslation.complete(Unit)
+            val response = withTimeout(5_000) { translatedResponse.await() }
+            assertEquals("translation", response.id)
+            assertEquals(expectedTranslation, response.payload)
+        } finally {
+            releaseTranslation.cancel()
+            fixture.open.set(false)
+            handler.afterConnectionClosed(fixture.session, CloseStatus.NORMAL)
+            handler.destroy()
         }
     }
 
