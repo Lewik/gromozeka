@@ -2,6 +2,7 @@ package com.gromozeka.presentation.ui.viewmodel
 
 import com.gromozeka.domain.model.*
 import com.gromozeka.domain.service.ConversationDomainService
+import com.gromozeka.domain.service.ConversationTabLayoutService
 import com.gromozeka.domain.service.SettingsService
 import com.gromozeka.presentation.services.NoOpAttachmentAcquisitionController
 import com.gromozeka.presentation.services.NoOpTurnCompletionNotificationSink
@@ -16,6 +17,7 @@ import kotlin.time.Instant
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -183,6 +185,65 @@ class AppViewModelConversationSyncTest {
         assertEquals(listOf(second.id, third.id, first.id), fixture.app.tabs.value.map { it.conversationId })
         assertEquals(0, fixture.app.currentTabIndex.value)
         assertEquals(second.id, fixture.app.currentTab.value?.conversationId)
+    }
+
+    @Test
+    fun lateMoveResponseCannotRollBackANewerLayoutOrPublishTheWrongCurrentTab() = runTest {
+        val fixture = Fixture(backgroundScope)
+        val first = fixture.add("one", "project-a")
+        val second = fixture.add("two", "project-a")
+        val third = fixture.add("three", "project-a")
+        fixture.open(first); fixture.open(second); fixture.open(third)
+        fixture.app.applyConversationTabLayout(
+            ConversationTabLayout(listOf(first.id, second.id, third.id), revision = 3),
+        )
+        fixture.app.selectTab(1)
+        runCurrent()
+
+        val currentTabEmissions = mutableListOf<Conversation.Id?>()
+        backgroundScope.launch {
+            fixture.app.currentTab.map { it?.conversationId }.collect(currentTabEmissions::add)
+        }
+        runCurrent()
+
+        fixture.moveResponseGate = CompletableDeferred()
+        val move = backgroundScope.launch { fixture.app.moveTab(first.id, 2) }
+        runCurrent()
+        assertEquals(listOf(first.id to 2), fixture.movedTabs)
+
+        fixture.app.applyConversationTabLayout(
+            ConversationTabLayout(listOf(second.id, third.id, first.id), revision = 5),
+        )
+        runCurrent()
+        fixture.moveResponseGate?.complete(
+            ConversationTabLayout(listOf(third.id, first.id, second.id), revision = 4),
+        )
+        move.join()
+        runCurrent()
+
+        assertEquals(listOf(second.id, third.id, first.id), fixture.app.tabs.value.map { it.conversationId })
+        assertEquals(0, fixture.app.currentTabIndex.value)
+        assertEquals(second.id, fixture.app.currentTab.value?.conversationId)
+        assertTrue(currentTabEmissions.isNotEmpty())
+        assertTrue(currentTabEmissions.all { it == second.id }, "Unexpected current-tab emissions: $currentTabEmissions")
+    }
+
+    @Test
+    fun olderLayoutIsIgnoredAndEqualRevisionWithDifferentContentFails() = runTest {
+        val fixture = Fixture(backgroundScope)
+        val first = fixture.add("one", "project-a")
+        val second = fixture.add("two", "project-a")
+        fixture.open(first); fixture.open(second)
+
+        fixture.app.applyConversationTabLayout(ConversationTabLayout(listOf(first.id, second.id), revision = 4))
+        fixture.app.applyConversationTabLayout(ConversationTabLayout(listOf(second.id, first.id), revision = 3))
+        assertEquals(listOf(first.id, second.id), fixture.app.tabs.value.map { it.conversationId })
+
+        assertFailsWith<IllegalStateException> {
+            fixture.app.applyConversationTabLayout(
+                ConversationTabLayout(listOf(second.id, first.id), revision = 4),
+            )
+        }
     }
 
     @Test
@@ -366,6 +427,7 @@ class AppViewModelConversationSyncTest {
         val closedTabs = mutableListOf<Conversation.Id>()
         val movedTabs = mutableListOf<Pair<Conversation.Id, Int>>()
         var nextMovedLayout: ConversationTabLayout? = null
+        var moveResponseGate: CompletableDeferred<ConversationTabLayout>? = null
         val fullMessages = mutableMapOf<String, Conversation.Message>()
         val historyMessages = mutableMapOf<Conversation.Id, List<Conversation.Message>>()
         val historySelectionIds = mutableMapOf<Pair<Conversation.Id, ConversationMessageSelection>, List<Conversation.Message.Id>>()
@@ -483,17 +545,24 @@ class AppViewModelConversationSyncTest {
             artifactTransferService = stub(),
             defaultAgentProvider = stub { name, _ -> if (name.startsWith("getDefault")) defaultAgent else error(name) },
             tokenStatsService = stub { name, _ -> if (name.startsWith("getTokenStats")) null else error(name) },
-            conversationTabLayoutService = stub { name, args ->
-                when {
-                    name.startsWith("close") -> ConversationTabLayout().also {
-                        closedTabs += Conversation.Id(args.first().toString())
-                    }
-                    name.startsWith("open") -> ConversationTabLayout()
-                    name.startsWith("move") -> requireNotNull(nextMovedLayout).also {
-                        movedTabs += Conversation.Id(args[0].toString()) to args[1] as Int
-                    }
-                    else -> error(name)
+            conversationTabLayoutService = object : ConversationTabLayoutService {
+                override suspend fun snapshot(): ConversationTabLayout = ConversationTabLayout()
+
+                override suspend fun open(conversationId: Conversation.Id): ConversationTabLayout =
+                    ConversationTabLayout()
+
+                override suspend fun close(conversationId: Conversation.Id): ConversationTabLayout =
+                    ConversationTabLayout().also { closedTabs += conversationId }
+
+                override suspend fun move(
+                    conversationId: Conversation.Id,
+                    targetIndex: Int,
+                ): ConversationTabLayout {
+                    movedTabs += conversationId to targetIndex
+                    return moveResponseGate?.await() ?: requireNotNull(nextMovedLayout)
                 }
+
+                override fun observe(): Flow<ConversationTabLayout> = emptyFlow()
             },
             conversationUnreadStateService = stub { name, _ ->
                 if (name.startsWith("observe")) emptyFlow<Nothing>() else error(name)

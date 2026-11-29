@@ -189,7 +189,7 @@ suspend fun createRemoteAppComponents(
         clientPresentationService = remoteServices.clientPresentationService,
         soundNotificationPlayer = soundNotificationPlayer,
         uiFeedbackController = uiFeedbackController,
-        activeConversationId = { appViewModel.currentTab.value?.conversationId },
+        activeConversationId = { appViewModel.tabState.value.currentTab?.conversationId },
         scope = scope,
     )
     clientFeedbackService.start()

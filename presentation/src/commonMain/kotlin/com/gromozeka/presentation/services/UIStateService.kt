@@ -34,17 +34,14 @@ class UIStateService(
 
         autoSaveJob?.cancel()
         autoSaveJob = scope.launch {
-            combine(
-                appViewModel.tabs.flatMapLatest { tabs ->
-                    if (tabs.isEmpty()) {
-                        flowOf(emptyList())
-                    } else {
-                        combine(tabs.map { it.uiState }) { tabStates -> tabStates.toList() }
+            appViewModel.tabState.flatMapLatest { state ->
+                if (state.tabs.isEmpty()) {
+                    flowOf(UIState(currentTabIndex = state.currentTabIndex))
+                } else {
+                    combine(state.tabs.map { it.uiState }) { tabStates ->
+                        UIState(tabs = tabStates.toList(), currentTabIndex = state.currentTabIndex)
                     }
-                },
-                appViewModel.currentTabIndex
-            ) { tabs, currentTabIndex ->
-                UIState(tabs = tabs, currentTabIndex = currentTabIndex)
+                }
             }.collect(store::save)
         }
     }
