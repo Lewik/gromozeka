@@ -65,8 +65,8 @@ class RemotePttRoutingTest {
         second.complete("Second phrase")
         runCurrent()
 
-        assertEquals("First phrase", fixture.app.tabs.value[0].userInput)
-        assertEquals("Second phrase", fixture.app.tabs.value[1].userInput)
+        assertEquals("First phrase", fixture.app.tabState.value.tabs[0].userInput)
+        assertEquals("Second phrase", fixture.app.tabState.value.tabs[1].userInput)
     }
 
     @Test
@@ -104,7 +104,7 @@ class RemotePttRoutingTest {
         runCurrent()
 
         assertEquals(PttState.IDLE, controller.state.value)
-        assertEquals("", fixture.app.tabs.value.single().userInput)
+        assertEquals("", fixture.app.tabState.value.tabs.single().userInput)
         assertEquals(emptyList(), fixture.submitted)
         assertNotNull(controller.statusMessage.value)
     }
@@ -135,7 +135,7 @@ class RemotePttRoutingTest {
         fixture.transcription.requests.receive().complete("New recording")
         release.join()
         runCurrent()
-        val tabs = fixture.app.tabs.value
+        val tabs = fixture.app.tabState.value.tabs
         assertEquals("", tabs[0].userInput)
         if (autoSend) assertEquals(tabs[1].conversationId, fixture.submitted.single().conversationId)
         else assertEquals("New recording", tabs[1].userInput)
@@ -152,8 +152,8 @@ class RemotePttRoutingTest {
         fixture.open("b")
         fixture.app.selectTab(0)
         runCurrent()
-        val original = fixture.app.tabs.value[0]
-        val other = fixture.app.tabs.value[1]
+        val original = fixture.app.tabState.value.tabs[0]
+        val other = fixture.app.tabState.value.tabs[1]
         original.updateUserInput("Original draft")
         other.updateUserInput("Other draft")
         val controller = fixture.controller(backgroundScope)

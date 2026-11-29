@@ -58,7 +58,7 @@ class LiveVoiceRoutingTest {
         providerSession.events.emit(LiveVoiceProviderVadTranscriptCompletedEvent(providerSession.sessionId, "second", "Second phrase"))
         providerSession.events.emit(LiveVoiceProviderVadTranscriptCompletedEvent(providerSession.sessionId, "first", "First phrase"))
         runCurrent()
-        val tabs = fixture.app.tabs.value
+        val tabs = fixture.app.tabState.value.tabs
         if (autoSend) {
             assertEquals(tabs.reversed().map { it.conversationId }, fixture.submitted.map { it.conversationId })
         } else {
@@ -104,7 +104,7 @@ class LiveVoiceRoutingTest {
         runCurrent()
         fixture.transcription.requests.receive().complete("Second phrase")
         runCurrent()
-        val tabs = fixture.app.tabs.value
+        val tabs = fixture.app.tabState.value.tabs
         if (autoSend) {
             assertEquals(tabs.map { it.conversationId }, fixture.submitted.map { it.conversationId })
         } else {
