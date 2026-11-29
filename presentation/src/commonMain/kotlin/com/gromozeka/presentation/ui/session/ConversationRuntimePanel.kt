@@ -328,6 +328,9 @@ private fun RuntimeConfigurationCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+            if (agent.usesChatGptPlan(aiCatalog)) {
+                ChatGptPlanUsageIndicator()
+            }
             if (parameters.isNotEmpty()) {
                 Text(
                     text = parameters.joinToString(" · "),

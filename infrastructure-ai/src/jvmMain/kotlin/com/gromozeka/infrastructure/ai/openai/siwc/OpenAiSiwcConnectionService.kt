@@ -18,6 +18,7 @@ data class OpenAiSiwcConnectionSession(
     val displayName: String? = null,
     val email: String? = null,
     val savedAt: String? = null,
+    val planUsageNoticeAcknowledged: Boolean = false,
 )
 
 data class OpenAiSiwcPreparedAuthorization(
@@ -45,6 +46,8 @@ interface OpenAiSiwcConnectionManager {
     fun checkpointRegistration(attemptId: String, returnedClientId: String?): String
 
     fun importAuthorization(attemptId: String, tokenResponse: String): OpenAiSiwcConnectionSession
+
+    fun acknowledgePlanUsageNotice(): OpenAiSiwcConnectionSession
 }
 
 @Service
@@ -145,6 +148,10 @@ internal class OpenAiSiwcConnectionService(
         }
     }
 
+    override fun acknowledgePlanUsageNotice(): OpenAiSiwcConnectionSession = connectionOperation {
+        authService.acknowledgePlanUsageNotice().toConnectionSession()
+    }
+
     private fun activePending(attemptId: String): Pending {
         val current = pending
             ?.takeIf { it.id == attemptId }
@@ -174,6 +181,7 @@ internal class OpenAiSiwcConnectionService(
             displayName = this?.identity?.name,
             email = this?.identity?.email,
             savedAt = this?.savedAt,
+            planUsageNoticeAcknowledged = this?.planUsageNoticeAcknowledged == true,
         )
 
     private fun Pending.prepared() = OpenAiSiwcPreparedAuthorization(

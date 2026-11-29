@@ -77,6 +77,14 @@ class GromozekaOpenAiSiwcHttpTest {
             assertFalse(imported.contentAsString.contains("access-secret"))
             assertEquals("issued-client", manager.clientId)
             assertEquals("{\"access_token\":\"access-secret\"}", manager.tokenResponse)
+
+            val acknowledged = http.perform(
+                post("/api/openai-siwc/session/plan-usage-notice/acknowledgement")
+                    .secureTestRequest("owner-session"),
+            )
+            assertEquals(200, acknowledged.status, acknowledged.contentAsString)
+            assertEquals("true", acknowledged.json().getValue("planUsageNoticeAcknowledged").jsonPrimitive.content)
+            assertEquals(1, manager.acknowledgementCalls)
         }
     }
 
@@ -126,6 +134,7 @@ class GromozekaOpenAiSiwcHttpTest {
         var prepareCalls = 0
         var clientId: String? = null
         var tokenResponse: String? = null
+        var acknowledgementCalls = 0
 
         override fun session() = OpenAiSiwcConnectionSession(OpenAiSiwcConnectionStatus.DISCONNECTED)
 
@@ -157,6 +166,16 @@ class GromozekaOpenAiSiwcHttpTest {
                 status = OpenAiSiwcConnectionStatus.CONNECTED,
                 displayName = "Lev",
                 email = "lev@example.test",
+            )
+        }
+
+        override fun acknowledgePlanUsageNotice(): OpenAiSiwcConnectionSession {
+            acknowledgementCalls++
+            return OpenAiSiwcConnectionSession(
+                status = OpenAiSiwcConnectionStatus.CONNECTED,
+                displayName = "Lev",
+                email = "lev@example.test",
+                planUsageNoticeAcknowledged = true,
             )
         }
     }

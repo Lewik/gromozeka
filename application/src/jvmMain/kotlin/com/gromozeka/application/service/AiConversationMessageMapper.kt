@@ -1,6 +1,7 @@
 package com.gromozeka.application.service
 
 import com.gromozeka.domain.model.Conversation
+import com.gromozeka.domain.model.ai.AiCallException
 import com.gromozeka.domain.model.ai.AiRuntimeResponse
 import com.gromozeka.domain.model.ai.AI_PROVIDER_MANAGED_TOOL_METADATA_KEY
 import com.gromozeka.domain.model.ai.AiStepOutcome
@@ -96,6 +97,15 @@ object AiConversationMessageMapper {
             error = Conversation.Message.GenerationError(message = message, type = type)
         )
     }
+
+    fun createErrorMessage(
+        conversationId: Conversation.Id,
+        error: Throwable,
+    ): Conversation.Message = createErrorMessage(
+        conversationId = conversationId,
+        message = error.message ?: "Unknown error",
+        type = (error as? AiCallException)?.failure?.providerErrorCode ?: "error",
+    )
 
     fun extractAssistantText(response: AiRuntimeResponse): String {
         return extractAssistantTexts(response)

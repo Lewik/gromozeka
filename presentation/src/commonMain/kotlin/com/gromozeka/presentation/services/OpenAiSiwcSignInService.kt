@@ -9,6 +9,8 @@ interface OpenAiSiwcSignInService {
     suspend fun session(): OpenAiSiwcSessionResponse
 
     suspend fun signIn(): OpenAiSiwcSessionResponse
+
+    suspend fun acknowledgePlanUsageNotice(): OpenAiSiwcSessionResponse
 }
 
 internal class RemoteOpenAiSiwcSignInService(
@@ -20,4 +22,7 @@ internal class RemoteOpenAiSiwcSignInService(
 
     override suspend fun signIn(): OpenAiSiwcSessionResponse =
         error("ChatGPT sign-in must be completed from the desktop app")
+
+    override suspend fun acknowledgePlanUsageNotice(): OpenAiSiwcSessionResponse =
+        remote.acknowledgePlanUsageNotice()
 }

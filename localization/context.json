@@ -1312,11 +1312,11 @@
     "description": "Heading for the single Server-owned ChatGPT plan identity used by SIWC connections.",
     "args": []
   },
-  "ai.siwc.connect": {
+  "ai.siwc.continue": {
     "source": [
       "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/AiCatalogSettings.kt"
     ],
-    "description": "Button that starts interactive Sign in with ChatGPT in the native desktop browser.",
+    "description": "Required Sign in with ChatGPT action copy for starting or repeating the interactive browser authorization flow.",
     "args": []
   },
   "ai.siwc.desktop_required": {
@@ -1326,11 +1326,53 @@
     "description": "Guidance shown on clients that can inspect SIWC status but cannot host the required native loopback callback and browser sign-in.",
     "args": []
   },
-  "ai.siwc.reconnect": {
+  "ai.siwc.plan_notice.body": {
     "source": [
       "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/AiCatalogSettings.kt"
     ],
-    "description": "Button that repeats interactive ChatGPT authorization for an existing Server registration.",
+    "description": "One-time post-sign-in explanation that eligible requests use the user's ChatGPT plan and usage is managed in ChatGPT settings.",
+    "args": []
+  },
+  "ai.siwc.plan_notice.confirm": {
+    "source": [
+      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/AiCatalogSettings.kt"
+    ],
+    "description": "Confirmation action that durably dismisses the first-sign-in ChatGPT plan usage notice.",
+    "args": []
+  },
+  "ai.siwc.plan_notice.title": {
+    "source": [
+      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/AiCatalogSettings.kt"
+    ],
+    "description": "Title of the one-time confirmation shown after the first successful ChatGPT plan sign-in.",
+    "args": []
+  },
+  "ai.siwc.plan_usage.active": {
+    "source": [
+      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/session/OpenAiSiwcUsageUi.kt"
+    ],
+    "description": "Indicator beside a selected SIWC model showing that requests use the user's ChatGPT plan.",
+    "args": []
+  },
+  "ai.siwc.plan_usage.limit_body": {
+    "source": [
+      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/session/OpenAiSiwcUsageUi.kt"
+    ],
+    "description": "Explanation shown for the SIWC usage-limit provider error, directing the user to inspect the applicable plan or app limit.",
+    "args": []
+  },
+  "ai.siwc.plan_usage.limit_title": {
+    "source": [
+      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/session/OpenAiSiwcUsageUi.kt"
+    ],
+    "description": "Compact error heading shown when ChatGPT plan usage has reached an applicable limit.",
+    "args": []
+  },
+  "ai.siwc.plan_usage.manage": {
+    "source": [
+      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/session/OpenAiSiwcUsageUi.kt"
+    ],
+    "description": "Action opening ChatGPT usage settings from the active-plan indicator or SIWC usage-limit message.",
     "args": []
   },
   "ai.siwc.status.connected": {

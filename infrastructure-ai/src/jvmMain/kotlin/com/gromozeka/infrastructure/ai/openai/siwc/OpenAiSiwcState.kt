@@ -16,6 +16,7 @@ internal data class OpenAiSiwcStoredState(
     val pendingRefresh: PendingRefresh? = null,
     val accessTokenRejection: OpenAiSiwcResourceError? = null,
     val savedAt: String? = null,
+    val planUsageNoticeAcknowledged: Boolean = false,
 ) {
     @Serializable
     enum class Status { DISCONNECTED, CONNECTED, REAUTH_REQUIRED }

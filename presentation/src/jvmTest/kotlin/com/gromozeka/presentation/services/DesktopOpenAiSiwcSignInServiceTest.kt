@@ -209,6 +209,11 @@ class DesktopOpenAiSiwcSignInServiceTest {
 
         override suspend fun session() = OpenAiSiwcSessionResponse(OpenAiSiwcConnectionStatus.DISCONNECTED)
 
+        override suspend fun acknowledgePlanUsageNotice() = OpenAiSiwcSessionResponse(
+            status = OpenAiSiwcConnectionStatus.CONNECTED,
+            planUsageNoticeAcknowledged = true,
+        )
+
         override suspend fun prepareAuthorization(
             redirectUri: String,
             codeChallenge: String,

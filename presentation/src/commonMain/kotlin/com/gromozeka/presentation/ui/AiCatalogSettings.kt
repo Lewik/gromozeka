@@ -928,21 +928,41 @@ private fun OpenAiSiwcAccountCard(
     var session by remember(service) { mutableStateOf<OpenAiSiwcSessionResponse?>(null) }
     var loading by remember(service) { mutableStateOf(true) }
     var error by remember(service) { mutableStateOf<String?>(null) }
+    var showPlanUsageNotice by remember(service) { mutableStateOf(false) }
+    var acknowledgingPlanUsageNotice by remember(service) { mutableStateOf(false) }
+
+    fun acceptSession(value: OpenAiSiwcSessionResponse) {
+        session = value
+        showPlanUsageNotice = value.status == OpenAiSiwcConnectionStatus.CONNECTED &&
+            !value.planUsageNoticeAcknowledged
+    }
 
     fun refresh() {
         coroutineScope.launch {
             loading = true
             error = null
             runCatching { service.session() }
-                .onSuccess { session = it }
+                .onSuccess(::acceptSession)
                 .onFailure { failure -> error = failure.message ?: failure::class.simpleName }
             loading = false
         }
     }
 
+    fun acknowledgePlanUsageNotice() {
+        if (acknowledgingPlanUsageNotice) return
+        coroutineScope.launch {
+            acknowledgingPlanUsageNotice = true
+            error = null
+            runCatching { service.acknowledgePlanUsageNotice() }
+                .onSuccess(::acceptSession)
+                .onFailure { failure -> error = failure.message ?: failure::class.simpleName }
+            acknowledgingPlanUsageNotice = false
+        }
+    }
+
     LaunchedEffect(service) {
         runCatching { service.session() }
-            .onSuccess { session = it }
+            .onSuccess(::acceptSession)
             .onFailure { failure -> error = failure.message ?: failure::class.simpleName }
         loading = false
     }
@@ -993,19 +1013,13 @@ private fun OpenAiSiwcAccountCard(
                             loading = true
                             error = null
                             runCatching { service.signIn() }
-                                .onSuccess { session = it }
+                                .onSuccess(::acceptSession)
                                 .onFailure { failure -> error = failure.message ?: failure::class.simpleName }
                             loading = false
                         }
                     },
                 ) {
-                    Text(translation.text(
-                        if (session?.status == OpenAiSiwcConnectionStatus.CONNECTED) {
-                            "ai.siwc.reconnect"
-                        } else {
-                            "ai.siwc.connect"
-                        }
-                    ))
+                    Text(translation.text("ai.siwc.continue"))
                 }
             } else {
                 Text(
@@ -1018,6 +1032,33 @@ private fun OpenAiSiwcAccountCard(
                 }
             }
         }
+    }
+
+    if (showPlanUsageNotice) {
+        AlertDialog(
+            onDismissRequest = ::acknowledgePlanUsageNotice,
+            title = { Text(translation.text("ai.siwc.plan_notice.title")) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(translation.text("ai.siwc.plan_notice.body"))
+                    error?.let { message ->
+                        Text(
+                            message,
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !acknowledgingPlanUsageNotice,
+                    onClick = ::acknowledgePlanUsageNotice,
+                ) {
+                    Text(translation.text("ai.siwc.plan_notice.confirm"))
+                }
+            },
+        )
     }
 }
 

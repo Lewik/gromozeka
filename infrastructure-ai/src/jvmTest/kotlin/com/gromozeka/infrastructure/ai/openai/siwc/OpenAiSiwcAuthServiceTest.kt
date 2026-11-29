@@ -367,6 +367,26 @@ class OpenAiSiwcAuthServiceTest {
     }
 
     @Test
+    fun `plan usage notice acknowledgement survives a restart`() {
+        val store = OpenAiSiwcCredentialStore(TestSettings(home))
+        val manager = OpenAiSiwcConnectionService(service(store))
+        val prepared = manager.prepareAuthorization(CALLBACK_URI, TEST_CODE_CHALLENGE)
+        nonce = parseQuery(URI.create(prepared.authorizationUrl).rawQuery).getValue("nonce")
+        manager.checkpointRegistration(prepared.attemptId, "issued_client")
+        val connected = manager.importAuthorization(
+            prepared.attemptId,
+            exchangeAuthorizationCode(prepared.tokenEndpoint, "issued_client"),
+        )
+        assertFalse(connected.planUsageNoticeAcknowledged)
+
+        val acknowledged = manager.acknowledgePlanUsageNotice()
+
+        assertTrue(acknowledged.planUsageNoticeAcknowledged)
+        val restarted = OpenAiSiwcConnectionService(service(OpenAiSiwcCredentialStore(TestSettings(home))))
+        assertTrue(restarted.session().planUsageNoticeAcknowledged)
+    }
+
+    @Test
     fun `issued registration survives a failed local code exchange`() {
         val store = OpenAiSiwcCredentialStore(TestSettings(home))
         val manager = OpenAiSiwcConnectionService(service(store))

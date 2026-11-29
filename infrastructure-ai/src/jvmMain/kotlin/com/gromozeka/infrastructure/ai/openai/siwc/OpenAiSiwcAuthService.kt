@@ -291,6 +291,13 @@ internal class OpenAiSiwcAuthService @Autowired constructor(
 
     fun session(): OpenAiSiwcStoredState? = store.read()
 
+    fun acknowledgePlanUsageNotice(): OpenAiSiwcStoredState = store.update { current ->
+        val connected = current?.takeIf { it.status == OpenAiSiwcStoredState.Status.CONNECTED }
+            ?: throw OpenAiSiwcException("sign_in_required", "Sign in with ChatGPT to continue.")
+        val acknowledged = connected.copy(planUsageNoticeAcknowledged = true)
+        acknowledged to acknowledged
+    }
+
     private fun OpenAiSiwcCredentialStore.LockedState.refresh(
         current: OpenAiSiwcStoredState,
         deadlineNanos: Long,

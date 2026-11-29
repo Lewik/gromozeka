@@ -25,6 +25,9 @@ class RemoteOpenAiSiwcClient internal constructor(client: GromozekaWsClient) {
 
     suspend fun session(): OpenAiSiwcSessionResponse = get("/api/openai-siwc/session")
 
+    suspend fun acknowledgePlanUsageNotice(): OpenAiSiwcSessionResponse =
+        post("/api/openai-siwc/session/plan-usage-notice/acknowledgement")
+
     suspend fun prepareAuthorization(
         redirectUri: String,
         codeChallenge: String,
@@ -51,6 +54,11 @@ class RemoteOpenAiSiwcClient internal constructor(client: GromozekaWsClient) {
 
     private suspend inline fun <reified TResponse> get(path: String): TResponse {
         val response = httpClient.get("$baseUrl$path")
+        return decode(response.status.value, response.bodyAsText())
+    }
+
+    private suspend inline fun <reified TResponse> post(path: String): TResponse {
+        val response = httpClient.post("$baseUrl$path")
         return decode(response.status.value, response.bodyAsText())
     }
 

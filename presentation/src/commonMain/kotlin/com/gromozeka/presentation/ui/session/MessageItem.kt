@@ -957,6 +957,10 @@ private fun Long?.formatArtifactSize(): String = when {
 private fun MessageError(message: Conversation.Message) {
     val localization = LocalTranslation.current
     val error = message.error ?: return
+    if (message.isChatGptUsageLimitError()) {
+        ChatGptUsageLimitMessage(Modifier.padding(8.dp))
+        return
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
