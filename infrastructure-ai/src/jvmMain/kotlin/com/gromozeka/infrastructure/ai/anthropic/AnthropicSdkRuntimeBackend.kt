@@ -394,6 +394,11 @@ internal class AnthropicSdkMessageMapper(
 
     private fun toUserMessageParam(message: Conversation.Message): MessageParam? {
         val blocks = mutableListOf<ContentBlockParam>()
+        message.content
+            .filterIsInstance<Conversation.Message.ContentItem.ToolResult>()
+            .map(::toolResultBlock)
+            .forEach(blocks::add)
+
         val text = userText(message)
         if (text.isNotBlank()) {
             blocks.add(textBlock(text))
@@ -408,12 +413,6 @@ internal class AnthropicSdkMessageMapper(
             .filterIsInstance<Conversation.Message.ContentItem.DocumentItem>()
             .map { it.toAnthropicDocumentBlock() }
             .forEach(blocks::add)
-
-        message.content
-            .filterIsInstance<Conversation.Message.ContentItem.ToolResult>()
-            .forEach { toolResult ->
-                blocks.add(toolResultBlock(toolResult))
-            }
 
         return blocks.takeIf { it.isNotEmpty() }?.let {
             MessageParam.builder()
