@@ -6,6 +6,7 @@ import com.gromozeka.remote.protocol.OpenAiSiwcSessionResponse
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import java.net.InetSocketAddress
 import java.net.URI
 import java.net.URLDecoder
@@ -15,7 +16,10 @@ import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
+import java.time.Duration
 import java.util.Base64
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -28,6 +32,8 @@ class DesktopOpenAiSiwcSignInServiceTest {
     private val providerBase = "http://127.0.0.1:${provider.address.port}"
     private val tokenRequests = AtomicInteger()
     private var tokenStatus = 200
+    private var tokenBodyRelease: CountDownLatch? = null
+    private var tokenHeadersSent: CountDownLatch? = null
 
     init {
         provider.createContext("/oauth/token", ::token)
@@ -100,6 +106,36 @@ class DesktopOpenAiSiwcSignInServiceTest {
         assertEquals(null, gateway.importedTokenResponse)
     }
 
+    @Test
+    fun `token response body cannot outlive the desktop exchange deadline`() = runBlocking {
+        val release = CountDownLatch(1)
+        val headersSent = CountDownLatch(1)
+        tokenBodyRelease = release
+        tokenHeadersSent = headersSent
+        val gateway = RecordingGateway("$providerBase/oauth/token")
+        val service = DesktopOpenAiSiwcSignInService(
+            remote = gateway,
+            openBrowser = { callback(gateway, "issued-client") },
+            providerHttpClient = HttpClient.newHttpClient(),
+            tokenExchangeTimeout = Duration.ofMillis(300),
+        )
+        val started = System.nanoTime()
+
+        try {
+            assertFailsWith<kotlinx.coroutines.TimeoutCancellationException> {
+                withTimeout(3_000) { service.signIn() }
+            }
+        } finally {
+            release.countDown()
+        }
+        val elapsedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
+
+        assertEquals(0L, headersSent.count, "The provider must have sent headers before the timeout")
+        assertTrue(elapsedMillis < 2_000, "Token response exceeded its deadline: ${elapsedMillis}ms")
+        assertEquals(1, tokenRequests.get())
+        assertEquals(null, gateway.importedTokenResponse)
+    }
+
     private fun token(exchange: HttpExchange) {
         tokenRequests.incrementAndGet()
         val form = parseQuery(exchange.requestBody.readAllBytes().toString(StandardCharsets.UTF_8))
@@ -117,10 +153,13 @@ class DesktopOpenAiSiwcSignInServiceTest {
             exchange.json(tokenStatus, """{"error":"invalid_grant"}""")
             return
         }
-        exchange.json(200, """{
+        val response = """{
             "token_type":"Bearer","access_token":"access-secret","refresh_token":"refresh-secret",
             "expires_in":3600,"scope":"openid chatgpt.tokens.use.direct","id_token":"identity"
-        }""")
+        }"""
+        val release = tokenBodyRelease
+        if (release != null) exchange.stalledJson(response, release)
+        else exchange.json(200, response)
     }
 
     private fun parseQuery(value: String): Map<String, String> = value.split('&').associate {
@@ -133,6 +172,19 @@ class DesktopOpenAiSiwcSignInServiceTest {
         responseHeaders.set("Content-Type", "application/json")
         sendResponseHeaders(status, body.size.toLong())
         responseBody.use { it.write(body) }
+        close()
+    }
+
+    private fun HttpExchange.stalledJson(value: String, release: CountDownLatch) {
+        val body = value.toByteArray(StandardCharsets.UTF_8)
+        responseHeaders.set("Content-Type", "application/json")
+        sendResponseHeaders(200, body.size.toLong())
+        responseBody.write(body, 0, 1)
+        responseBody.flush()
+        tokenHeadersSent?.countDown()
+        release.await(5, TimeUnit.SECONDS)
+        runCatching { responseBody.write(body, 1, body.size - 1) }
+        runCatching { responseBody.close() }
         close()
     }
 

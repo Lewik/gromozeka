@@ -5,8 +5,6 @@ import com.gromozeka.remote.protocol.OpenAiSiwcAuthorizationResponse
 import com.gromozeka.remote.protocol.OpenAiSiwcSessionResponse
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
@@ -22,13 +20,16 @@ import java.net.URLEncoder
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
+import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.time.Duration
 import java.util.Base64
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionStage
 import java.util.concurrent.Executors
+import java.util.concurrent.Flow
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -36,6 +37,7 @@ internal class DesktopOpenAiSiwcSignInService internal constructor(
     private val remote: OpenAiSiwcRemoteGateway,
     private val openBrowser: (URI) -> Unit,
     private val providerHttpClient: HttpClient,
+    private val tokenExchangeTimeout: Duration = Duration.ofSeconds(60),
 ) : OpenAiSiwcSignInService {
     constructor(remote: RemoteOpenAiSiwcClient) : this(
         remote = RemoteOpenAiSiwcGateway(remote),
@@ -50,6 +52,12 @@ internal class DesktopOpenAiSiwcSignInService internal constructor(
             .connectTimeout(Duration.ofSeconds(15))
             .build(),
     )
+
+    init {
+        require(!tokenExchangeTimeout.isNegative && !tokenExchangeTimeout.isZero) {
+            "ChatGPT token exchange timeout must be positive"
+        }
+    }
 
     override val interactiveSignInAvailable: Boolean = true
 
@@ -104,7 +112,7 @@ internal class DesktopOpenAiSiwcSignInService internal constructor(
         code: String,
         verifier: String,
         redirectUri: String,
-    ): String = runInterruptible(Dispatchers.IO) {
+    ): String {
         val parameters = linkedMapOf(
             "grant_type" to "authorization_code",
             "client_id" to clientId,
@@ -114,21 +122,23 @@ internal class DesktopOpenAiSiwcSignInService internal constructor(
             "resource" to prepared.resource,
         )
         val request = HttpRequest.newBuilder(URI.create(prepared.tokenEndpoint))
-            .timeout(Duration.ofSeconds(60))
+            .timeout(tokenExchangeTimeout)
             .header("Accept", "application/json")
             .header("Content-Type", "application/x-www-form-urlencoded")
             .POST(HttpRequest.BodyPublishers.ofString(parameters.entries.joinToString("&") { (name, value) ->
                 "${encoded(name)}=${encoded(value)}"
             }))
             .build()
-        val response = providerHttpClient.send(request, HttpResponse.BodyHandlers.ofInputStream())
-        val bytes = response.body().use { it.readNBytes(MAX_TOKEN_RESPONSE_BYTES + 1) }
-        if (bytes.size > MAX_TOKEN_RESPONSE_BYTES) error("ChatGPT returned an oversized token response")
-        val body = bytes.toString(StandardCharsets.UTF_8)
+        val pending = providerHttpClient.sendAsync(
+            request,
+            HttpResponse.BodyHandler { BoundedTokenBodySubscriber(MAX_TOKEN_RESPONSE_BYTES) },
+        )
+        val response = withTimeout(tokenExchangeTimeout.toMillis().coerceAtLeast(1L)) { pending.await() }
+        val body = response.body().toString(StandardCharsets.UTF_8)
         if (response.statusCode() !in 200..299) {
             throw IllegalStateException(providerError(body, response.statusCode()))
         }
-        body
+        return body
     }
 
     private fun handleCallback(
@@ -262,6 +272,48 @@ internal class DesktopOpenAiSiwcSignInService internal constructor(
         const val MAX_TOKEN_RESPONSE_BYTES = 1024 * 1024
         val random = SecureRandom()
         val json = Json { ignoreUnknownKeys = true }
+    }
+}
+
+private class TokenResponseTooLarge : IllegalStateException("ChatGPT returned an oversized token response")
+
+private class BoundedTokenBodySubscriber(private val maxBytes: Int) : HttpResponse.BodySubscriber<ByteArray> {
+    private val delegate = HttpResponse.BodySubscribers.ofByteArray()
+    private lateinit var subscription: Flow.Subscription
+    private var received = 0L
+    private var terminated = false
+
+    override fun getBody(): CompletionStage<ByteArray> = delegate.body
+
+    override fun onSubscribe(value: Flow.Subscription) {
+        subscription = value
+        delegate.onSubscribe(value)
+    }
+
+    override fun onNext(items: List<ByteBuffer>) {
+        if (terminated) return
+        received += items.sumOf { it.remaining().toLong() }
+        if (received > maxBytes) {
+            terminated = true
+            subscription.cancel()
+            delegate.onError(TokenResponseTooLarge())
+        } else {
+            delegate.onNext(items)
+        }
+    }
+
+    override fun onError(error: Throwable) {
+        if (!terminated) {
+            terminated = true
+            delegate.onError(error)
+        }
+    }
+
+    override fun onComplete() {
+        if (!terminated) {
+            terminated = true
+            delegate.onComplete()
+        }
     }
 }
 
