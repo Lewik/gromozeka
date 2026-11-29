@@ -166,7 +166,7 @@ data class AiRuntimeAssignment(
         SPEECH_TO_TEXT(
             requiredCapabilities = setOf(AiModelCapability.SPEECH_TO_TEXT),
             displayName = "Speech-to-text",
-            description = "Remote speech recognition model used when STT engine is OpenAI API.",
+            description = "Speech recognition model used by the configured-model STT backend.",
         ),
         TEXT_TO_SPEECH(
             requiredCapabilities = setOf(AiModelCapability.TEXT_TO_SPEECH),

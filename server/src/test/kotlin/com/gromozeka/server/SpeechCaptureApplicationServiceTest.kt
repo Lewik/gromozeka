@@ -191,7 +191,7 @@ class SpeechCaptureApplicationServiceTest {
             speechSettings = UserProfile.SpeechSettings(
                 speechToText = UserProfile.SpeechSettings.SpeechToText(
                     enabled = true,
-                    engine = UserProfile.SpeechSettings.SpeechToText.Engine.LOCAL_WHISPER,
+                    backend = UserProfile.SpeechSettings.SpeechToText.Backend.LOCAL_WHISPER,
                     audioSource = SpeechAudioSource.WorkerInput(
                         sourceWorkerId,
                         WorkerAudioInput.SystemDefault.id,

@@ -372,21 +372,23 @@ fun SettingsPanel(
                         if (speechToText.enabled) {
                             DropdownSettingItem(
                                 label = translation.text("settingsUi.speechToTextBackend"),
-                                description = translation.text("settingsUi.chooseTheTranscriptionEngineIndependentlyFromTheDevice"),
-                                value = speechToText.engine,
-                                options = UserProfile.SpeechSettings.SpeechToText.Engine.entries.toList(),
+                                description = translation.text("settingsUi.chooseTheTranscriptionBackendIndependentlyFromTheDevice"),
+                                value = speechToText.backend,
+                                options = UserProfile.SpeechSettings.SpeechToText.Backend.entries.toList(),
                                 optionLabel = {
                                     when (it) {
-                                        UserProfile.SpeechSettings.SpeechToText.Engine.OPENAI_API -> translation.text("settingsUi.openaiAPI")
-                                        UserProfile.SpeechSettings.SpeechToText.Engine.LOCAL_WHISPER -> translation.text("settingsUi.localWhisper")
+                                        UserProfile.SpeechSettings.SpeechToText.Backend.CONFIGURED_MODEL ->
+                                            translation.text("settingsUi.configuredModel")
+                                        UserProfile.SpeechSettings.SpeechToText.Backend.LOCAL_WHISPER ->
+                                            translation.text("settingsUi.localWhisper")
                                     }
                                 },
-                                onValueChange = { engine ->
+                                onValueChange = { backend ->
                                     onSettingsChange(
                                         settings.updateUserProfile {
                                             copy(
                                                 speechSettings = speechSettings.copy(
-                                                    speechToText = speechSettings.speechToText.copy(engine = engine)
+                                                    speechToText = speechSettings.speechToText.copy(backend = backend)
                                                 )
                                             )
                                         }
@@ -484,7 +486,7 @@ fun SettingsPanel(
                                 )
                             }
 
-                            if (speechToText.engine == UserProfile.SpeechSettings.SpeechToText.Engine.LOCAL_WHISPER) {
+                            if (speechToText.backend == UserProfile.SpeechSettings.SpeechToText.Backend.LOCAL_WHISPER) {
                                 val localWhisper = speechToText.localWhisper
                                 val executionTargets = buildList {
                                     add(AiExecutionTarget.Server)

@@ -36,6 +36,28 @@ class SettingsServiceTest {
     }
 
     @Test
+    fun migratesLegacySpeechEnginesToCurrentBackends() {
+        val service = SettingsService()
+        val configured = service.decodeSettings(
+            """{"userProfile":{"speechSettings":{"speechToText":{"engine":"OPENAI_API"}}}}""",
+            "/tmp/openai-settings.json",
+        )
+        val local = service.decodeSettings(
+            """{"userProfile":{"speechSettings":{"speechToText":{"engine":"LOCAL_WHISPER"}}}}""",
+            "/tmp/whisper-settings.json",
+        )
+
+        assertEquals(
+            UserProfile.SpeechSettings.SpeechToText.Backend.CONFIGURED_MODEL,
+            configured.userProfile.speechSettings.speechToText.backend,
+        )
+        assertEquals(
+            UserProfile.SpeechSettings.SpeechToText.Backend.LOCAL_WHISPER,
+            local.userProfile.speechSettings.speechToText.backend,
+        )
+    }
+
+    @Test
     fun parsesRuntimeEnabledAiConnectionIds() {
         assertEquals(
             linkedSetOf(

@@ -17,6 +17,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.stereotype.Service
 import java.io.File
@@ -140,17 +144,54 @@ class SettingsService(
         } catch (error: Exception) {
             throw IllegalStateException("Failed to read settings from $source: ${error.message}", error)
         }
-        decodeSettings(content, source)
+        val decoded = decodeSettingsWithMigration(content, source)
+        decoded.settings.also { settings ->
+            if (decoded.migrated) {
+                settingsFile.writeText(json.encodeToString(settings))
+                log.info("Migrated settings file: $source")
+            }
+        }
     } else {
         log.info("Settings file not found, creating defaults")
         createDefaultSettings()
     }
 
-    internal fun decodeSettings(content: String, source: String): Settings = try {
-        json.decodeFromString<Settings>(content).also(::validateSettings)
+    internal fun decodeSettings(content: String, source: String): Settings =
+        decodeSettingsWithMigration(content, source).settings
+
+    private fun decodeSettingsWithMigration(content: String, source: String): DecodedSettings = try {
+        val migration = migrateSettings(content)
+        DecodedSettings(
+            settings = json.decodeFromString<Settings>(migration.content).also(::validateSettings),
+            migrated = migration.changed,
+        )
     } catch (error: Exception) {
         throw IllegalStateException("Failed to load settings from $source: ${error.message}", error)
     }
+
+    private fun migrateSettings(content: String): SettingsMigration {
+        val root = json.parseToJsonElement(content).jsonObject
+        val profile = root["userProfile"]?.jsonObject ?: return SettingsMigration(content, false)
+        val speechSettings = profile["speechSettings"]?.jsonObject ?: return SettingsMigration(content, false)
+        val speechToText = speechSettings["speechToText"]?.jsonObject ?: return SettingsMigration(content, false)
+        val legacyEngine = speechToText["engine"]?.jsonPrimitive?.content
+            ?: return SettingsMigration(content, false)
+        val backend = when (legacyEngine) {
+            "OPENAI_API" -> UserProfile.SpeechSettings.SpeechToText.Backend.CONFIGURED_MODEL.name
+            "LOCAL_WHISPER" -> UserProfile.SpeechSettings.SpeechToText.Backend.LOCAL_WHISPER.name
+            else -> error("Unknown legacy speech-to-text engine: $legacyEngine")
+        }
+        val migratedSpeechToText = JsonObject(
+            speechToText.filterKeys { it != "engine" } + ("backend" to JsonPrimitive(backend))
+        )
+        val migratedSpeechSettings = JsonObject(speechSettings + ("speechToText" to migratedSpeechToText))
+        val migratedProfile = JsonObject(profile + ("speechSettings" to migratedSpeechSettings))
+        val migratedRoot = JsonObject(root + ("userProfile" to migratedProfile))
+        return SettingsMigration(migratedRoot.toString(), true)
+    }
+
+    private data class SettingsMigration(val content: String, val changed: Boolean)
+    private data class DecodedSettings(val settings: Settings, val migrated: Boolean)
 
     private fun createDefaultSettings(): Settings {
         val defaults = Settings(

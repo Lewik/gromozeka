@@ -56,7 +56,7 @@ import com.gromozeka.domain.service.WorkerCatalogService
 import com.gromozeka.domain.service.WorkerAccessService
 import com.gromozeka.domain.service.AuthenticationService
 import com.gromozeka.domain.service.PersonalAccessTokenService
-import com.gromozeka.infrastructure.ai.openai.SttService
+import com.gromozeka.infrastructure.ai.speech.SpeechTranscriptionService
 import com.gromozeka.infrastructure.ai.openai.TtsService
 import com.gromozeka.remote.protocol.*
 import klog.KLoggers
@@ -122,7 +122,7 @@ class GromozekaRemoteServer(
     private val aiUsageReportService: com.gromozeka.domain.service.AiUsageReportService,
     private val quickTextActionService: QuickTextActionService,
     private val conversationSearchService: ConversationSearchApplicationService,
-    private val sttService: SttService,
+    private val sttService: SpeechTranscriptionService,
     private val ttsService: TtsService,
     private val memoryStore: MemoryStore,
     private val liveInterpreterApplicationService: LiveInterpreterApplicationService,

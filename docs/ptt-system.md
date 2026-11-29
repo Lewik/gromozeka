@@ -5,11 +5,11 @@
 Speech input has two independent choices:
 
 - the audio source is either the current client or one exact Worker audio input;
-- the transcription engine is OpenAI API or local Whisper.
+- the transcription backend is either the model assigned to `SPEECH_TO_TEXT` in the AI catalog or local Whisper.
 
 An offline Worker remains selected and is shown as unavailable. Gromozeka does
 not choose another Worker, retry on another machine, or silently change the
-transcription engine.
+transcription backend.
 
 The microphone control describes capture, not background recognition. Its visible
 state is one of `IDLE`, `PREPARING`, `RECORDING`, or `FINALIZING`. Once captured
@@ -60,7 +60,7 @@ Client PTT
   `-- Worker source -> Server -> exact Worker audio session -> captured WAV
 
 captured recording -> client transcription queue -> Server speech route
-                                             |-- OpenAI API
+                                             |-- configured AI model adapter
                                              `-- local Whisper on Server or exact Worker
 ```
 
@@ -82,7 +82,7 @@ empty input list instead of preventing the Worker from starting.
 - `SpeechCaptureApplicationService` validates routes and owns client-bound
   Server capture sessions.
 - `WorkerAudioCaptureService` owns Worker microphone sessions.
-- `SttService` routes finite transcription to the configured execution target.
+- `SpeechTranscriptionService` routes finite transcription to the configured execution target.
 - Local Whisper services enforce the configured execution concurrency.
 
 Worker audio never bypasses the Server. Capture control, audio, transcription,

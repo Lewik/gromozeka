@@ -55,8 +55,8 @@ class DesktopLocalWhisperSpeechToTextService(
     override fun isEnabled(): Boolean = false
 
     override fun isAvailable(): Boolean =
-        settingsService.userProfile.speechSettings.speechToText.engine ==
-            UserProfile.SpeechSettings.SpeechToText.Engine.LOCAL_WHISPER
+        settingsService.userProfile.speechSettings.speechToText.backend ==
+            UserProfile.SpeechSettings.SpeechToText.Backend.LOCAL_WHISPER
 
     override suspend fun transcribe(recording: RemoteAudioRecording): String {
         val audioBytes = ByteArrayOutputStream().use { output ->

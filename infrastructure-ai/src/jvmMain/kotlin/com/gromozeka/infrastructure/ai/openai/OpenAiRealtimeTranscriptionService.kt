@@ -89,7 +89,7 @@ class OpenAiRealtimeTranscriptionService(
     ): Pair<AiModelConfiguration, OpenAiRealtimeTranscriptionConfiguration> {
         val speechToText = settingsProvider.userProfile.speechSettings.speechToText
         if (!speechToText.enabled) failSpeechAvailability(Code.SPEECH_TO_TEXT_DISABLED)
-        if (speechToText.engine != UserProfile.SpeechSettings.SpeechToText.Engine.OPENAI_API) {
+        if (speechToText.backend != UserProfile.SpeechSettings.SpeechToText.Backend.CONFIGURED_MODEL) {
             failSpeechAvailability(Code.PROVIDER_VAD_REQUIRES_OPENAI)
         }
         if (speechToText.audioSource != SpeechAudioSource.CurrentClient) {

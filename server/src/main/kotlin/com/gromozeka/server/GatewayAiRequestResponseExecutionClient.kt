@@ -23,7 +23,6 @@ import com.gromozeka.domain.model.ai.AiRuntimeRequest
 import com.gromozeka.domain.model.ai.AiRuntimeResponse
 import com.gromozeka.domain.model.ai.AiSubscriptionQuotaRequest
 import com.gromozeka.domain.model.ai.AiSubscriptionQuotaSnapshot
-import com.gromozeka.domain.model.UserProfile
 import com.gromozeka.domain.service.AiEmbeddingRequest
 import com.gromozeka.domain.service.AiEmbeddingResponse
 import com.gromozeka.domain.service.AiRequestResponseExecutionClient
@@ -32,6 +31,7 @@ import com.gromozeka.domain.service.AiSpeechSynthesisResponse
 import com.gromozeka.domain.service.AiSpeechTranscriptionRequest
 import com.gromozeka.domain.service.ConversationRuntimeWorkerIdentity
 import com.gromozeka.domain.service.ResolvedAiRuntime
+import com.gromozeka.domain.service.SpeechTranscriptionTarget
 import com.gromozeka.remote.protocol.AiRequestResponseGatewayCodec
 import com.gromozeka.remote.protocol.WorkerGatewayOperation
 import com.gromozeka.shared.uuid.uuid7
@@ -153,15 +153,13 @@ class GatewayAiRequestResponseExecutionClient(
 
     override suspend fun transcribe(
         target: ConversationRuntimeWorkerIdentity,
-        runtime: ResolvedAiRuntime?,
-        localWhisperSettings: UserProfile.SpeechSettings.SpeechToText.LocalWhisper?,
+        transcriptionTarget: SpeechTranscriptionTarget,
         request: AiSpeechTranscriptionRequest,
     ): String =
         execute(
             target,
             AiRequestResponseGatewayCodec.encodeTranscriptionRequest(
-                runtime,
-                localWhisperSettings,
+                transcriptionTarget,
                 request,
             ),
         )
