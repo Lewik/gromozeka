@@ -66,25 +66,42 @@ class LiveInterpreterApplicationService(
 
     internal fun start(
         owner: LiveInterpreterSessionOwner,
+        user: User,
         request: StartLiveInterpreterRequest,
         eventSink: suspend (ServerPayload) -> Unit,
-    ): LiveInterpreterStartedResponse = synchronized(owner.lock) {
-        check(!owner.closed) { "Live connection owner is closed" }
-        check(request.sessionId !in owner.canceledStarts) { "Live start was canceled" }
-        val session = Session(owner, request, eventSink)
-        check(sessions.putIfAbsent(request.sessionId, session) == null) { "Live session id is already in use" }
-        try {
-            check(session.start()) { "Live processing scope is no longer active" }
-        } catch (error: Throwable) {
-            sessions.remove(request.sessionId, session)
-            throw error
+    ): LiveInterpreterStartedResponse {
+        require(owner.userId == user.id) { "Live session owner does not match authenticated user" }
+        check(user.canUseAi) { "AI access is not allowed for this user" }
+        return synchronized(owner.lock) {
+            check(!owner.closed) { "Live connection owner is closed" }
+            check(request.sessionId !in owner.canceledStarts) { "Live start was canceled" }
+            val session = Session(owner, request, eventSink)
+            check(sessions.putIfAbsent(request.sessionId, session) == null) { "Live session id is already in use" }
+            try {
+                check(session.start()) { "Live processing scope is no longer active" }
+            } catch (error: Throwable) {
+                sessions.remove(request.sessionId, session)
+                throw error
+            }
+            LiveInterpreterStartedResponse(request.sessionId)
         }
-        LiveInterpreterStartedResponse(request.sessionId)
     }
 
-    internal fun append(owner: LiveInterpreterSessionOwner, command: LiveInterpreterAudioChunkCommand): Boolean = synchronized(owner.lock) {
-        if (owner.closed) return@synchronized false
-        sessions[command.sessionId]?.takeIf { it.owner === owner }?.append(command.chunk) ?: false
+    internal fun append(
+        owner: LiveInterpreterSessionOwner,
+        user: User,
+        command: LiveInterpreterAudioChunkCommand,
+    ): Boolean {
+        require(owner.userId == user.id) { "Live session owner does not match authenticated user" }
+        return synchronized(owner.lock) {
+            if (owner.closed) return@synchronized false
+            val session = sessions[command.sessionId]?.takeIf { it.owner === owner } ?: return@synchronized false
+            if (!user.canUseAi) {
+                session.abort(LiveTranscriptionException("AI access is not allowed for this user", retryable = false))
+                return@synchronized false
+            }
+            session.append(command.chunk)
+        }
     }
 
     internal fun stop(owner: LiveInterpreterSessionOwner, command: StopLiveInterpreterCommand): Boolean = synchronized(owner.lock) {
