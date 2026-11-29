@@ -19,7 +19,7 @@ class ConversationRenameE2eTest {
     fun renameFromAnotherClientUpdatesTheTabWithRuntimeAndProjectPanelsClosed() =
         runGromozekaUiTest("conversation-rename-sync") { client ->
             val conversation = client.openConversation()
-            val tabIndex = client.components.appViewModel.tabs.value.indexOfFirst { it.conversationId == conversation.id }
+            val tabIndex = client.components.appViewModel.tabState.value.tabs.indexOfFirst { it.conversationId == conversation.id }
             waitForTag(UiTestTag.SessionTab(tabIndex))
             onNodeWithTag(UiTestTag.SessionTab(tabIndex).value).assertTextContains(conversation.displayName)
 
@@ -39,7 +39,7 @@ class ConversationRenameE2eTest {
     @Test
     fun renamePopupPersistsTheTitleAndUpdatesTheTab() = runGromozekaUiTest("conversation-rename-popup") { client ->
         val conversation = client.openConversation()
-        val tabIndex = client.components.appViewModel.tabs.value.indexOfFirst { it.conversationId == conversation.id }
+        val tabIndex = client.components.appViewModel.tabState.value.tabs.indexOfFirst { it.conversationId == conversation.id }
         waitForTag(UiTestTag.SessionTab(tabIndex))
         onNodeWithTag(UiTestTag.SessionTab(tabIndex).value).performMouseInput { enter(center) }
         waitForTag(UiTestTag.SessionTabRename(tabIndex))

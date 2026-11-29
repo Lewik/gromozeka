@@ -27,7 +27,7 @@ import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-internal data class AppTabsState(
+data class AppTabsState(
     val tabs: List<TabViewModel>,
     val currentTabIndex: Int?,
 ) {
@@ -64,7 +64,7 @@ open class AppViewModel(
     private val mutex = Mutex()
 
     private val mutableTabState = MutableStateFlow(AppTabsState(emptyList(), null))
-    internal val tabState: StateFlow<AppTabsState> = mutableTabState.asStateFlow()
+    val tabState: StateFlow<AppTabsState> = mutableTabState.asStateFlow()
     private var latestAppliedTabLayoutRevision: Long? = null
 
     private val _conversations = MutableStateFlow<Map<Conversation.Id, Conversation>>(emptyMap())

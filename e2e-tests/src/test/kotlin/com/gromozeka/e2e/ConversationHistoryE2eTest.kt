@@ -5,6 +5,7 @@ import io.ktor.client.HttpClient
 import io.ktor.client.request.get
 import io.ktor.http.HttpStatusCode
 import com.gromozeka.domain.model.*
+import com.gromozeka.domain.model.ai.AI_PROVIDER_MANAGED_TOOL_METADATA_KEY
 import com.gromozeka.domain.service.ConversationRuntimeControlAction
 import com.gromozeka.presentation.ui.UiTestTag
 import kotlinx.coroutines.CompletableDeferred
@@ -22,7 +23,7 @@ class ConversationHistoryE2eTest {
     fun largeHistoryLoadsPagesAndPreservesNavigationAndEditing() = runGromozekaUiTest("history-pagination", isolatedServer = true) { client ->
         val conversation = client.createHistory(1_200)
         client.openHistory(conversation)
-        val tab = client.components.appViewModel.tabs.value.single { it.conversationId == conversation.id }
+        val tab = client.components.appViewModel.tabState.value.tabs.single { it.conversationId == conversation.id }
         waitUntil(timeoutMillis = 30_000) { tab.allMessages.value.isNotEmpty() && !tab.historyLoading.value }
         assertEquals(50, tab.allMessages.value.size)
         assertTrue(tab.allMessages.value.all { it.providerMetadata.isEmpty() })
@@ -92,14 +93,14 @@ class ConversationHistoryE2eTest {
     fun waitingForHistoryDoesNotBlockTypingSwitchingTabsSendingOrStopping() = runGromozekaUiTest("history-command-responsiveness", isolatedServer = true) { client ->
         val conversation = client.createHistory(1_000)
         client.openHistory(conversation)
-        val tab = client.components.appViewModel.tabs.value.single { it.conversationId == conversation.id }
+        val tab = client.components.appViewModel.tabState.value.tabs.single { it.conversationId == conversation.id }
         waitUntil(timeoutMillis = 30_000) { tab.allMessages.value.isNotEmpty() && !tab.historyLoading.value }
         val other = client.createHistory(1)
         client.openHistory(other)
-        val otherTab = client.components.appViewModel.tabs.value.single { it.conversationId == other.id }
+        val otherTab = client.components.appViewModel.tabState.value.tabs.single { it.conversationId == other.id }
         waitUntil(timeoutMillis = 30_000) { otherTab.allMessages.value.isNotEmpty() }
-        val firstIndex = client.components.appViewModel.tabs.value.indexOf(tab)
-        val otherIndex = client.components.appViewModel.tabs.value.indexOf(otherTab)
+        val firstIndex = client.components.appViewModel.tabState.value.tabs.indexOf(tab)
+        val otherIndex = client.components.appViewModel.tabState.value.tabs.indexOf(otherTab)
         onNodeWithTag(UiTestTag.SessionTab(firstIndex).value).performClick()
         waitUntil(timeoutMillis = 10_000) { tab.historyContent.value.firstLoadedMessageId != null }
         val gate = CompletableDeferred<Unit>()
@@ -128,19 +129,23 @@ class ConversationHistoryE2eTest {
     }
 
     @Test
-    fun toolResultsAcrossPageBoundariesLoadTheirFullContentOnDemand() = runGromozekaUiTest("history-tool-result", isolatedServer = true) { client ->
+    fun providerManagedToolResultsAcrossPageBoundariesLoadTheirFullContentOnDemand() = runGromozekaUiTest("history-tool-result", isolatedServer = true) { client ->
         val callId = Conversation.Message.ContentItem.ToolCall.Id("cross-page-call")
         val conversation = client.createHistory(80) { messages -> messages.mapIndexed { index, message -> when (index) {
-            5 -> message.copy(role = Conversation.Message.Role.ASSISTANT, content = listOf(Conversation.Message.ContentItem.ToolCall(
-                callId, Conversation.Message.ContentItem.ToolCall.Data("example_tool", buildJsonObject { put("input", JsonPrimitive("test")) }),
-            )))
+            5 -> message.copy(
+                role = Conversation.Message.Role.ASSISTANT,
+                content = listOf(Conversation.Message.ContentItem.ToolCall(
+                    callId, Conversation.Message.ContentItem.ToolCall.Data("example_tool", buildJsonObject { put("input", JsonPrimitive("test")) }),
+                )),
+                providerMetadata = buildJsonObject { put(AI_PROVIDER_MANAGED_TOOL_METADATA_KEY, JsonPrimitive(true)) },
+            )
             79 -> message.copy(content = listOf(Conversation.Message.ContentItem.ToolResult(
                 callId, "example_tool", listOf(Conversation.Message.ContentItem.ToolResult.Data.Text("Tool output. ".repeat(10_000))), isError = true,
             )))
             else -> message
         } } }
         client.openHistory(conversation)
-        val tab = client.components.appViewModel.tabs.value.single { it.conversationId == conversation.id }
+        val tab = client.components.appViewModel.tabState.value.tabs.single { it.conversationId == conversation.id }
         waitUntil(timeoutMillis = 30_000) { tab.allMessages.value.isNotEmpty() && !tab.historyLoading.value }
         val callMessageId = Conversation.Message.Id("${conversation.id.value}-5")
         tab.requestMessageFocus(callMessageId)

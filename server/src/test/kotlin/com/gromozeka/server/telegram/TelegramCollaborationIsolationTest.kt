@@ -126,9 +126,18 @@ class TelegramCollaborationIsolationTest {
                 val normal = model.requests.last()
                 assertTrue(normal.systemPrompts.any { it.contains("Cross-conversation collaboration (experimental") })
                 val normalCatalog = context.getBean(DistributedAiToolCatalog::class.java).snapshot(project, agent.toolAccess, ordinary)
-                val collaborationModelNames = normalCatalog.entries.values.filter { it.logicalName in AGENT_COLLABORATION_TOOL_NAMES }.map { it.modelName }
-                assertEquals(AGENT_COLLABORATION_TOOL_NAMES.size, collaborationModelNames.size)
-                assertTrue(normal.tools.map { it.definition.name }.containsAll(collaborationModelNames), normal.tools.map { it.definition.name }.toString())
+                val collaborationEntries = normalCatalog.entries.values.filter {
+                    it.logicalName in AGENT_COLLABORATION_TOOL_NAMES
+                }
+                assertEquals(AGENT_COLLABORATION_TOOL_NAMES.size, collaborationEntries.size)
+                val normalToolNames = normal.tools.map { it.definition.name }
+                val preloadedCollaborationModelNames = collaborationEntries.filter {
+                    it.descriptor.metadata.loadingPolicy == AiToolLoadingPolicy.PRELOAD_WHEN_AVAILABLE
+                }.map { it.modelName }
+                assertTrue(normalToolNames.containsAll(preloadedCollaborationModelNames), normalToolNames.toString())
+                assertTrue(collaborationEntries.filter {
+                    it.descriptor.metadata.loadingPolicy == AiToolLoadingPolicy.ON_DEMAND
+                }.none { it.modelName in normalToolNames }, normalToolNames.toString())
             }
         } finally {
             DriverManager.getConnection(url, username, password).use { c -> c.createStatement().use { it.execute("DROP SCHEMA IF EXISTS $schema CASCADE") } }

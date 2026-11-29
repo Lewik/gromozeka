@@ -136,7 +136,7 @@ class ConversationCreationE2eTest {
                     assertTrue(checkNotNull(expanded).autoRespondAgentIds.isEmpty())
                     components.conversationService.updateAutoRespondAgentIds(conversation.id, agents.map { it.id }.toSet())
                 }
-                val tab = components.appViewModel.tabs.value.single { it.conversationId == conversation.id }
+                val tab = components.appViewModel.tabState.value.tabs.single { it.conversationId == conversation.id }
                 fun awaitMessages(users: Int, assistants: Int) {
                     waitUntilRemote {
                         val messages = components.loadRecentHistoryMessages(conversation.id)

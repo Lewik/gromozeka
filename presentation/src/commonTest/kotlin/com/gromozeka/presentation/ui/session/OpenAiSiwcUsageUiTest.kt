@@ -4,7 +4,6 @@ import com.gromozeka.domain.model.AgentDefinition
 import com.gromozeka.domain.model.Conversation
 import com.gromozeka.domain.model.ai.AiCatalog
 import com.gromozeka.domain.model.ai.AiConnection
-import com.gromozeka.domain.model.ai.AiModelCapability
 import com.gromozeka.domain.model.ai.AiModelConfiguration
 import com.gromozeka.domain.model.ai.AiModelSpec
 import com.gromozeka.domain.model.ai.AiRuntimeAssignment
@@ -111,12 +110,10 @@ class OpenAiSiwcUsageUiTest {
     private fun modelSpec(id: String) = AiModelSpec(
         id = id,
         provider = com.gromozeka.domain.model.AiProvider.OPENAI,
-        capabilities = setOf(
-            AiModelCapability.TEXT_GENERATION,
-            AiModelCapability.EMBEDDINGS,
-            AiModelCapability.SPEECH_TO_TEXT,
-            AiModelCapability.TEXT_TO_SPEECH,
-        ),
+        capabilities = AiRuntimeAssignment.Purpose.entries
+            .filter { it.requiresExplicitAssignment }
+            .flatMap { it.requiredCapabilities }
+            .toSet(),
         limits = AiModelSpec.Limits(
             textGeneration = AiModelSpec.Limits.TextGeneration(contextWindowTokens = 100_000),
             embeddings = AiModelSpec.Limits.Embeddings(dimensions = 16),
