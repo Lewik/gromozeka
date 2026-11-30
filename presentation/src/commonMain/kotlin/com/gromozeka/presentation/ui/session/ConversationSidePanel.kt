@@ -107,7 +107,6 @@ internal fun ConversationSidePanel(
     highlightedVisualIds: Set<String>,
     onCloseVisual: (Visual) -> Unit,
     onClearVisualHighlights: (String) -> Unit,
-    onCloseConversation: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
@@ -147,13 +146,6 @@ internal fun ConversationSidePanel(
                             }
                         }
                     } }
-                    }
-                    if (conversationAvailable && onCloseConversation != null) {
-                        OptionalTooltip(translation.closeTabTooltip) {
-                            IconButton(onClick = onCloseConversation, modifier = Modifier.size(48.dp).testTag("close-conversation-tab")) {
-                                Icon(Icons.Default.Close, translation.closeTabTooltip, Modifier.size(24.dp))
-                            }
-                        }
                     }
                 }
             }

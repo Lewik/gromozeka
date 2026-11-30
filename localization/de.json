@@ -842,7 +842,7 @@
       "one": "Local Whisper war nicht innerhalb von {count} Sekunde bereit",
       "other": "Local Whisper war nicht innerhalb von {count} Sekunden bereit"
     },
-    "closeTabTooltip": "Gesprächstab schließen",
+    "closeThread": "Thread schließen",
     "common.close": "Schließen",
     "common.daysAgo": {
       "one": "vor {count} Tag",

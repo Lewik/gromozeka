@@ -862,7 +862,7 @@
       "many": "Local Whisper no estuvo listo en {count} segundos",
       "other": "Local Whisper no estuvo listo en {count} segundos"
     },
-    "closeTabTooltip": "Cerrar pestaña de conversación",
+    "closeThread": "Cerrar hilo",
     "common.close": "Cerrar",
     "common.daysAgo": {
       "one": "hace {count} día",
