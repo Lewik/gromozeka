@@ -2,7 +2,9 @@ package com.gromozeka.presentation.ui.session
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.key.Key
@@ -23,6 +25,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.*
+import androidx.compose.ui.unit.dp
 import com.gromozeka.domain.model.*
 import com.gromozeka.domain.model.ai.*
 import com.gromozeka.domain.service.*
@@ -436,8 +439,15 @@ class ConversationRuntimePanelUiTest {
                 )
             }
             onNodeWithText("local draft").assertExists()
+            onNodeWithTag("side-panel-toggle-floating").assertExists()
+            onNodeWithTag("side-panel-toggle-space").assertWidthIsEqualTo(48.dp).assertHeightIsEqualTo(48.dp)
+            onNodeWithTag("side-panel-arrow-right", useUnmergedTree = true).assertExists()
+            onNodeWithTag("side-panel-arrow-left", useUnmergedTree = true).assertDoesNotExist()
             onNodeWithContentDescription(translation.text("session.sidebar.hide")).performClick()
             onNodeWithTag("conversation-side-panel-tabs").assertDoesNotExist()
+            onNodeWithTag("side-panel-toggle-space").assertDoesNotExist()
+            onNodeWithTag("side-panel-arrow-right", useUnmergedTree = true).assertDoesNotExist()
+            onNodeWithTag("side-panel-arrow-left", useUnmergedTree = true).assertExists()
             runOnIdle {
                 assertFalse(firstNavigation.visible)
                 // Closing the shared Visual (and its handler) must never be requested.
@@ -464,6 +474,9 @@ class ConversationRuntimePanelUiTest {
             }
             onNodeWithText("local draft").assertExists()
             onNodeWithTag("conversation-side-panel-tabs").assertExists()
+            onNodeWithTag("side-panel-toggle-space").assertWidthIsEqualTo(48.dp).assertHeightIsEqualTo(48.dp)
+            onNodeWithTag("side-panel-arrow-right", useUnmergedTree = true).assertExists()
+            onNodeWithTag("side-panel-arrow-left", useUnmergedTree = true).assertDoesNotExist()
             runOnIdle {
                 assertEquals(0, visualCloseRequests)
                 assertSame(draft, firstClient.draft(firstClient.visuals(visual.conversationId).single()))
@@ -624,30 +637,36 @@ class ConversationRuntimePanelUiTest {
             visualContent: @Composable (Visual) -> Unit = {},
         ) {
             MaterialTheme {
-                androidx.compose.foundation.layout.Column(Modifier.fillMaxSize()) {
-                    SidePanelToggle(isVisible, onClose)
-                    if (!isVisible) return@Column
-                    Box(Modifier.weight(1f)) {
-                val selected = androidx.compose.runtime.remember(conversationId, selectedVisualId) {
-                    mutableStateOf<ConversationSidePanelTab>(selectedVisualId?.let { ConversationSidePanelTab.VisualPanel(it) }
-                        ?: ConversationSidePanelTab.Section.RUNTIME)
-                }
-                ConversationSidePanel(selected.value, { selected.value = it }, true, visuals, emptySet(), emptySet(), onCloseVisual, {}) {
-                    when (val tab = selected.value) {
-                        is ConversationSidePanelTab.VisualPanel -> ConversationVisualPanel(visuals.single { it.id == tab.id }, null, visualContent)
-                        ConversationSidePanelTab.Section.RUNTIME, ConversationSidePanelTab.Section.TASKS -> ConversationRuntimePanel(
-                            view = if (tab == ConversationSidePanelTab.Section.TASKS) RuntimePanelView.TASKS else RuntimePanelView.RUNTIME,
-                            conversationId = conversationId, participants = participants, tabSelection = tabSelection,
-                            replyRoutingContent = replyRoutingContent, agentService = agentService,
-                            aiConfigurationProvider = provider, aiSubscriptionQuotaService = quotaService, tokenStats = tokenStats,
-                            isWaitingForResponse = runtime?.activeTask != null || runtime?.continuationTask != null,
-                            pendingMessages = pendingMessages, runtimeSnapshot = runtime,
-                            onCancelCommandTask = {}, onCancelCommandMonitor = {}, onSendInCurrentTurn = onSendInCurrentTurn,
-                            onEditPendingMessage = {}, onCancelPendingMessage = {},
-                        )
-                        else -> error("This fixture only provides Runtime, tasks and Visual content")
+                Box(Modifier.fillMaxSize()) {
+                    if (isVisible) {
+                        val selected = androidx.compose.runtime.remember(conversationId, selectedVisualId) {
+                            mutableStateOf<ConversationSidePanelTab>(selectedVisualId?.let { ConversationSidePanelTab.VisualPanel(it) }
+                                ?: ConversationSidePanelTab.Section.RUNTIME)
+                        }
+                        ConversationSidePanel(selected.value, { selected.value = it }, true, visuals, emptySet(), emptySet(), onCloseVisual, {}) {
+                            when (val tab = selected.value) {
+                                is ConversationSidePanelTab.VisualPanel -> ConversationVisualPanel(
+                                    visuals.single { it.id == tab.id }, null, visualContent,
+                                )
+                                ConversationSidePanelTab.Section.RUNTIME, ConversationSidePanelTab.Section.TASKS -> ConversationRuntimePanel(
+                                    view = if (tab == ConversationSidePanelTab.Section.TASKS) RuntimePanelView.TASKS else RuntimePanelView.RUNTIME,
+                                    conversationId = conversationId, participants = participants, tabSelection = tabSelection,
+                                    replyRoutingContent = replyRoutingContent, agentService = agentService,
+                                    aiConfigurationProvider = provider, aiSubscriptionQuotaService = quotaService, tokenStats = tokenStats,
+                                    isWaitingForResponse = runtime?.activeTask != null || runtime?.continuationTask != null,
+                                    pendingMessages = pendingMessages, runtimeSnapshot = runtime,
+                                    onCancelCommandTask = {}, onCancelCommandMonitor = {}, onSendInCurrentTurn = onSendInCurrentTurn,
+                                    onEditPendingMessage = {}, onCancelPendingMessage = {},
+                                )
+                                else -> error("This fixture only provides Runtime, tasks and Visual content")
+                            }
+                        }
                     }
-                }
+                    Box(
+                        Modifier.align(Alignment.TopEnd).size(48.dp).testTag("side-panel-toggle-floating"),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        SidePanelToggle(isVisible, onClose)
                     }
                 }
             }

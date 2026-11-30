@@ -1,12 +1,8 @@
 package com.gromozeka.presentation.ui.session
 
-import com.gromozeka.presentation.ui.CompactButton
-
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.semantics
-
 import androidx.compose.ui.semantics.selected
-
-import androidx.compose.ui.graphics.Color
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -56,21 +52,19 @@ internal sealed interface ConversationSidePanelTab {
 internal fun SidePanelToggle(panelVisible: Boolean, onTogglePanel: () -> Unit) {
     val translation = LocalTranslation.current
     val controls = GromozekaTheme.controls
-    val spacing = GromozekaTheme.spacing
     val panelLabel = translation.text(if (panelVisible) "session.sidebar.hide" else "session.sidebar.show")
-    CompactButton(
-        onClick = onTogglePanel,
-        modifier = Modifier.size(controls.minHeight).testTag("side-panel-toggle").semantics { selected = panelVisible },
-        tooltip = panelLabel,
-        contentPadding = PaddingValues(spacing.controlGap), elevation = null,
-        colors = ButtonDefaults.buttonColors(
-            containerColor = if (panelVisible) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
-            contentColor = if (panelVisible) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-        ),
-    ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Icon(Icons.Default.RuntimePanel, panelLabel, Modifier.size(controls.iconSize))
-        }
+    val modifier = Modifier.size(controls.minHeight).testTag("side-panel-toggle").semantics { selected = panelVisible }
+    val icon = @Composable {
+        Icon(
+            Icons.Default.KeyboardArrowRight,
+            panelLabel,
+            Modifier.size(controls.iconSize)
+                .testTag(if (panelVisible) "side-panel-arrow-right" else "side-panel-arrow-left")
+                .graphicsLayer { rotationZ = if (panelVisible) 0f else 180f },
+        )
+    }
+    OptionalTooltip(panelLabel) {
+        FilledTonalIconButton(onClick = onTogglePanel, modifier = modifier, content = icon)
     }
 }
 
@@ -147,6 +141,7 @@ internal fun ConversationSidePanel(
                         }
                     } }
                     }
+                    Box(Modifier.size(48.dp).testTag("side-panel-toggle-space"))
                 }
             }
             Box(Modifier.weight(1f).fillMaxWidth()) { content() }
