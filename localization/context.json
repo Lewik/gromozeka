@@ -4236,6 +4236,20 @@
     "description": "Fallback tab title when the conversation is not loaded.",
     "args": []
   },
+  "chat.navigation.hideUtilities": {
+    "source": [
+      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/CustomTabRow.kt"
+    ],
+    "description": "Tooltip and accessibility label for hiding the four global navigation buttons: Projects, Agents, Settings, and Live. The selected screen does not change.",
+    "args": []
+  },
+  "chat.navigation.showUtilities": {
+    "source": [
+      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/CustomTabRow.kt"
+    ],
+    "description": "Tooltip and accessibility label for restoring the four hidden global navigation buttons: Projects, Agents, Settings, and Live. The selected screen does not change.",
+    "args": []
+  },
   "chat.navigation.live": {
     "source": [
       "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/CustomTabRow.kt:115",

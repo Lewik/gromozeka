@@ -685,6 +685,8 @@
     "chat.mention.participating": "Dalam percakapan ini",
     "chat.navigation.agents": "Agen",
     "chat.navigation.conversationFallback": "Percakapan",
+    "chat.navigation.hideUtilities": "Sembunyikan tombol navigasi",
+    "chat.navigation.showUtilities": "Tampilkan tombol navigasi",
     "chat.navigation.live": "Langsung",
     "chat.navigation.liveInterpreter": "Penerjemah langsung",
     "chat.navigation.renameTab": "Edit nama tab",

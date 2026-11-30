@@ -42,6 +42,64 @@ class ConversationNavigationTabsTest {
     }
 
     @Test
+    fun utilityTabsStayCollapsedWhileSelectionChangesAndReleaseDesktopSpace() = runComposeUiTest {
+        val utilityTabsVisible = mutableStateOf(true)
+        val selected = mutableStateOf(4)
+        setContent {
+            Navigation(
+                listOf(alpha, beta), selected = selected.value,
+                utilityTabsVisible = utilityTabsVisible.value,
+                onToggleUtilityTabs = { utilityTabsVisible.value = !utilityTabsVisible.value },
+                onSelect = { index -> if (index != null && index >= 0) selected.value = index + 4 },
+            )
+        }
+        val firstTab = onNodeWithTag(UiTestTag.SessionTab(0).value)
+        val expanded = firstTab.fetchSemanticsNode().boundsInRoot
+        val toggle = onNodeWithTag(UiTestTag.UtilityTabsToggle.value)
+            .assertWidthIsEqualTo(48.dp).assertHeightIsEqualTo(48.dp)
+        onNodeWithTag("utility-tabs-arrow-left", useUnmergedTree = true).assertExists()
+        onNodeWithTag("utility-tabs-arrow-right", useUnmergedTree = true).assertDoesNotExist()
+
+        toggle.performClick()
+        for (tag in listOf(UiTestTag.ProjectsTab, UiTestTag.AgentsTab, UiTestTag.SettingsTab, UiTestTag.LiveTab)) {
+            onNodeWithTag(tag.value).assertDoesNotExist()
+        }
+        onNodeWithTag("utility-tabs-arrow-left", useUnmergedTree = true).assertDoesNotExist()
+        onNodeWithTag("utility-tabs-arrow-right", useUnmergedTree = true).assertExists()
+        val collapsed = firstTab.fetchSemanticsNode().boundsInRoot
+        assertTrue(collapsed.left < expanded.left)
+        assertTrue(collapsed.width > expanded.width)
+
+        onNodeWithTag(UiTestTag.SessionTab(1).value).performClick().assertIsSelected()
+        runOnIdle { assertEquals(5, selected.value) }
+        onNodeWithTag(UiTestTag.ProjectsTab.value).assertDoesNotExist()
+        onNodeWithTag("utility-tabs-arrow-right", useUnmergedTree = true).assertExists()
+
+        toggle.performClick()
+        onNodeWithTag(UiTestTag.ProjectsTab.value).assertExists()
+        onNodeWithTag(UiTestTag.SessionTab(1).value).assertIsSelected()
+        onNodeWithTag("utility-tabs-arrow-left", useUnmergedTree = true).assertExists()
+    }
+
+    @Test
+    fun hiddenUtilityTabsReleaseTheirFullWidthToTheCompactPicker() = runComposeUiTest {
+        val utilityTabsVisible = mutableStateOf(true)
+        setContent {
+            Navigation(
+                listOf(alpha, beta), width = 393,
+                utilityTabsVisible = utilityTabsVisible.value,
+                onToggleUtilityTabs = { utilityTabsVisible.value = !utilityTabsVisible.value },
+            )
+        }
+        val picker = onNodeWithTag("conversation-tab-picker")
+        val expanded = picker.fetchSemanticsNode().boundsInRoot
+        onNodeWithTag(UiTestTag.UtilityTabsToggle.value).performClick()
+        val collapsed = picker.fetchSemanticsNode().boundsInRoot
+        assertEquals(192f, expanded.left - collapsed.left)
+        assertEquals(192f, collapsed.width - expanded.width)
+    }
+
+    @Test
     fun selectableConversationTabKeepsItsFullAccessibleTitleAfterRename() = runComposeUiTest {
         val headers = mutableStateOf(listOf(alpha, beta))
         setContent { Navigation(headers.value, hovered = 0) }
@@ -462,6 +520,8 @@ class ConversationNavigationTabsTest {
         selected: Int = 4,
         hovered: Int = -1,
         width: Int = 900,
+        utilityTabsVisible: Boolean = true,
+        onToggleUtilityTabs: () -> Unit = {},
         onSelect: (Int?) -> Unit = {},
         onMove: suspend (Conversation.Id, Int) -> Unit = { _, _ -> },
         onRename: (ConversationTabHeader) -> Unit = {},
@@ -471,7 +531,8 @@ class ConversationNavigationTabsTest {
                 selectedTabIndex = selected, showTabsAtBottom = false, isCompactLayout = false,
                 headers = headers, hoveredTabIndex = hovered, onTabSelect = onSelect, onTabMove = onMove,
                 onTabHover = {}, onTabHoverExit = {}, onRename = onRename,
-                modifier = Modifier.width(width.dp),
+                modifier = Modifier.width(width.dp), utilityTabsVisible = utilityTabsVisible,
+                onToggleUtilityTabs = onToggleUtilityTabs,
             )
         }
     }

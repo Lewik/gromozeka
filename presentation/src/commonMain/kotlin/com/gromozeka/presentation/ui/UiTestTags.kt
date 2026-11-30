@@ -14,6 +14,7 @@ package com.gromozeka.presentation.ui
 sealed interface UiTestTag {
     data object AppRoot : UiTestTag
     data object TabRow : UiTestTag
+    data object UtilityTabsToggle : UiTestTag
     data object NameEditDialog : UiTestTag
     data object NameEditInput : UiTestTag
     data object NameEditSave : UiTestTag

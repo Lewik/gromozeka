@@ -49,6 +49,8 @@ internal fun CustomTabRow(
     selectedTabIndex: Int,
     showTabsAtBottom: Boolean,
     isCompactLayout: Boolean = false,
+    utilityTabsVisible: Boolean,
+    onToggleUtilityTabs: () -> Unit,
     tabs: List<TabViewModel>,
     conversations: Map<Conversation.Id, Conversation>,
     activities: Map<Conversation.Id, ConversationActivityPresentation>,
@@ -77,6 +79,8 @@ internal fun CustomTabRow(
         selectedTabIndex = selectedTabIndex,
         showTabsAtBottom = showTabsAtBottom,
         isCompactLayout = isCompactLayout,
+        utilityTabsVisible = utilityTabsVisible,
+        onToggleUtilityTabs = onToggleUtilityTabs,
         headers = headers,
         hoveredTabIndex = hoveredTabIndex,
         onTabSelect = onTabSelect,
@@ -115,6 +119,8 @@ internal fun ConversationNavigationTabs(
     onTabHoverExit: () -> Unit,
     onRename: (ConversationTabHeader) -> Unit,
     modifier: Modifier = Modifier,
+    utilityTabsVisible: Boolean = true,
+    onToggleUtilityTabs: () -> Unit = {},
     liveListening: Boolean = false,
     trailingContent: @Composable RowScope.() -> Unit = {},
 ) {
@@ -138,28 +144,48 @@ internal fun ConversationNavigationTabs(
     BoxWithConstraints(modifier.fillMaxWidth().testTag(UiTestTag.TabRow.value)) {
         val compact = isCompactLayout || maxWidth < 600.dp
         Row(Modifier.fillMaxWidth().height(48.dp).background(MaterialTheme.colorScheme.surface).selectableGroup()) {
-            val utilityTabs = listOf(
-                Triple(Icons.Default.Folder, translation.text("projectsTabTooltip"), UiTestTag.ProjectsTab.value),
-                Triple(Icons.Default.Face, translation.text("chat.navigation.agents"), UiTestTag.AgentsTab.value),
-                Triple(Icons.Default.Settings, translation.text("settingsTooltip"), UiTestTag.SettingsTab.value),
-                Triple(Icons.Default.VoiceWave, translation.text("chat.navigation.live"), UiTestTag.LiveTab.value),
+            val utilityToggleLabel = translation.text(
+                if (utilityTabsVisible) "chat.navigation.hideUtilities" else "chat.navigation.showUtilities"
             )
-            utilityTabs.forEachIndexed { index, (icon, title, tag) ->
-                OptionalTooltip(title) {
-                    NavigationTab(
-                        selected = selectedTabIndex == index,
-                        showTabsAtBottom = showTabsAtBottom,
-                        onClick = { onTabSelect(if (index == 0) null else -index) },
-                        modifier = Modifier.size(48.dp).testTag(tag),
-                    ) {
-                        if (index == 3 && liveListening) {
-                            BadgedBox(badge = {
-                                Badge(Modifier.testTag("live-microphone-active"), containerColor = MaterialTheme.colorScheme.error)
-                            }) {
-                                Icon(icon, contentDescription = title + ": " + translation.text("interpreter.status.listening"), modifier = Modifier.size(24.dp))
+            OptionalTooltip(utilityToggleLabel) {
+                IconButton(
+                    onClick = onToggleUtilityTabs,
+                    enabled = dragState == null,
+                    modifier = Modifier.size(48.dp).testTag(UiTestTag.UtilityTabsToggle.value),
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = utilityToggleLabel,
+                        modifier = Modifier.size(24.dp)
+                            .testTag(if (utilityTabsVisible) "utility-tabs-arrow-left" else "utility-tabs-arrow-right")
+                            .graphicsLayer { rotationZ = if (utilityTabsVisible) 180f else 0f },
+                    )
+                }
+            }
+            if (utilityTabsVisible) {
+                val utilityTabs = listOf(
+                    Triple(Icons.Default.Folder, translation.text("projectsTabTooltip"), UiTestTag.ProjectsTab.value),
+                    Triple(Icons.Default.Face, translation.text("chat.navigation.agents"), UiTestTag.AgentsTab.value),
+                    Triple(Icons.Default.Settings, translation.text("settingsTooltip"), UiTestTag.SettingsTab.value),
+                    Triple(Icons.Default.VoiceWave, translation.text("chat.navigation.live"), UiTestTag.LiveTab.value),
+                )
+                utilityTabs.forEachIndexed { index, (icon, title, tag) ->
+                    OptionalTooltip(title) {
+                        NavigationTab(
+                            selected = selectedTabIndex == index,
+                            showTabsAtBottom = showTabsAtBottom,
+                            onClick = { onTabSelect(if (index == 0) null else -index) },
+                            modifier = Modifier.size(48.dp).testTag(tag),
+                        ) {
+                            if (index == 3 && liveListening) {
+                                BadgedBox(badge = {
+                                    Badge(Modifier.testTag("live-microphone-active"), containerColor = MaterialTheme.colorScheme.error)
+                                }) {
+                                    Icon(icon, contentDescription = title + ": " + translation.text("interpreter.status.listening"), modifier = Modifier.size(24.dp))
+                                }
+                            } else {
+                                Icon(icon, contentDescription = title, modifier = Modifier.size(24.dp))
                             }
-                        } else {
-                            Icon(icon, contentDescription = title, modifier = Modifier.size(24.dp))
                         }
                     }
                 }

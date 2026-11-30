@@ -755,6 +755,8 @@
     "chat.mention.participating": "مشارك في هذه المحادثة",
     "chat.navigation.agents": "الوكلاء",
     "chat.navigation.conversationFallback": "محادثة",
+    "chat.navigation.hideUtilities": "إخفاء أزرار التنقل",
+    "chat.navigation.showUtilities": "إظهار أزرار التنقل",
     "chat.navigation.live": "ترجمة حية",
     "chat.navigation.liveInterpreter": "مترجم فوري",
     "chat.navigation.renameTab": "تعديل اسم علامة التبويب",

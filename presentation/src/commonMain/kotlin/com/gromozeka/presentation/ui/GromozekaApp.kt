@@ -190,6 +190,7 @@ fun GromozekaAppContent(
     var runtimeInspectionRequest by remember { mutableStateOf<RuntimeInspectionRequest?>(null) }
     var refreshTrigger by remember { mutableStateOf(0) }
     var hoveredTabIndex by remember { mutableStateOf(-1) }
+    var utilityTabsVisible by remember { mutableStateOf(true) }
     var projectArea by remember { mutableStateOf(ProjectArea.CONVERSATIONS) }
     var workspaceManagerProjectId by remember { mutableStateOf<Project.Id?>(null) }
 
@@ -620,6 +621,8 @@ fun GromozekaAppContent(
                                         selectedTabIndex = selectedTabIndex,
                                         showTabsAtBottom = currentUiSettings.showTabsAtBottom,
                                         isCompactLayout = isCompactLayout,
+                                        utilityTabsVisible = utilityTabsVisible,
+                                        onToggleUtilityTabs = { utilityTabsVisible = !utilityTabsVisible },
                                         tabs = tabs,
                                         conversations = conversations,
                                         activities = conversationActivities,

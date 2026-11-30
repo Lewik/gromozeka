@@ -713,6 +713,8 @@
     "chat.mention.participating": "Dans cette conversation",
     "chat.navigation.agents": "Agents",
     "chat.navigation.conversationFallback": "Conversation",
+    "chat.navigation.hideUtilities": "Masquer les boutons de navigation",
+    "chat.navigation.showUtilities": "Afficher les boutons de navigation",
     "chat.navigation.live": "En direct",
     "chat.navigation.liveInterpreter": "Interprète en direct",
     "chat.navigation.renameTab": "Modifier le nom de l’onglet",
