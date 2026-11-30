@@ -30,18 +30,32 @@ internal object NoOpDesktopNotificationService : DesktopNotificationService {
     override fun show(replacementId: String, title: String, message: String) = Unit
 }
 
-internal class MacOsDesktopNotificationService : DesktopNotificationService {
+internal class MacOsDesktopNotificationService(
+    private val publisher: DesktopNotificationPublisher,
+) : DesktopNotificationService {
     private val log = KLoggers.logger(this)
 
     override fun show(replacementId: String, title: String, message: String) {
         runCatching {
+            publisher.publish(DesktopNotification(replacementId, title, message))
+        }.onFailure { error ->
+            log.warn(error) { "Failed to show desktop notification: ${error.message}" }
+        }
+    }
+}
+
+internal object MacOsAppleScriptNotificationPublisher : DesktopNotificationPublisher {
+    private val log = KLoggers.logger(this)
+
+    override fun publish(notification: DesktopNotification) {
+        runCatching {
             ProcessBuilder(
                 "osascript",
                 "-e",
-                """display notification "${message.appleScriptEscaped()}" with title "${title.appleScriptEscaped()}"""",
+                """display notification "${notification.message.appleScriptEscaped()}" with title "${notification.title.appleScriptEscaped()}"""",
             ).start()
         }.onFailure { error ->
-            log.warn(error) { "Failed to show desktop notification: ${error.message}" }
+            log.warn(error) { "Failed to show AppleScript notification: ${error.message}" }
         }
     }
 
@@ -67,7 +81,9 @@ internal fun defaultDesktopNotificationService(
     windowsFallbackPublisher: DesktopNotificationPublisher,
     osName: String = System.getProperty("os.name"),
 ): DesktopNotificationService = when {
-    osName.contains("mac", ignoreCase = true) -> MacOsDesktopNotificationService()
+    osName.contains("mac", ignoreCase = true) -> MacOsDesktopNotificationService(
+        MacOsNativeNotificationPublisher(MacOsAppleScriptNotificationPublisher),
+    )
     osName.contains("windows", ignoreCase = true) -> WindowsDesktopNotificationService(
         WindowsNativeNotificationPublisher(windowsFallbackPublisher),
     )

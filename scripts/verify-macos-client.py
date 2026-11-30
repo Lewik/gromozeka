@@ -8,6 +8,12 @@ def verify(app: Path):
     info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
     if info.get("CFBundleIdentifier") != "com.gromozeka.app":
         raise ValueError(f"Unexpected client bundle: {app}")
+    icon_name = info.get("CFBundleIconFile", "").strip()
+    if not icon_name:
+        raise ValueError("Client is missing CFBundleIconFile")
+    icon = app / "Contents/Resources" / icon_name
+    if not icon.is_file():
+        raise ValueError(f"Client icon does not exist: {icon}")
     if not info.get("NSMicrophoneUsageDescription", "").strip():
         raise ValueError("Client is missing the microphone permission description")
 
