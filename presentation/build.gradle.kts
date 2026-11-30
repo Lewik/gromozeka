@@ -19,6 +19,19 @@ val hostOperatingSystem = DefaultNativePlatform.getCurrentOperatingSystem()
 val windowsNotificationNativeSources = layout.projectDirectory.dir("src/jvmMain/native/windows-notifications")
 val windowsNotificationNativeBuild = layout.buildDirectory.dir("native/windows-notifications")
 val windowsNotificationResources = layout.buildDirectory.dir("generated/windows-notification-resources")
+val macOsNotificationNativeSource = layout.projectDirectory.file(
+    "src/jvmMain/native/macos-notifications/gromozeka_notifications.m"
+)
+val macOsNotificationNativeLibrary = layout.buildDirectory.file(
+    "native/macos-notifications/libgromozeka-macos-notifications.dylib"
+)
+val macOsNotificationNativeOutputFile = macOsNotificationNativeLibrary.get().asFile
+val macOsNotificationResources = layout.buildDirectory.dir("generated/macos-notification-resources")
+val macOsJnaResourcePrefix = when (System.getProperty("os.arch")) {
+    "aarch64", "arm64" -> "darwin-aarch64"
+    "x86_64", "amd64" -> "darwin-x86-64"
+    else -> "darwin-${System.getProperty("os.arch")}"
+}
 
 abstract class SkikoImportBridgeRule @javax.inject.Inject constructor(name: String) : KotlinWebpackRule(name) {
     @get:InputFile
@@ -69,6 +82,46 @@ val stageWindowsNotificationResources by tasks.registering(Sync::class) {
     enabled = hostOperatingSystem.isWindows
     from(windowsNotificationNativeBuild.map { it.file("Release/gromozeka-notifications.dll") })
     into(windowsNotificationResources.map { it.dir("win32-x86-64") })
+}
+
+val prepareMacOsNotificationNativeBuild by tasks.registering(Exec::class) {
+    if (hostOperatingSystem.isMacOsX) {
+        commandLine("mkdir", "-p", macOsNotificationNativeOutputFile.parentFile.absolutePath)
+    } else {
+        enabled = false
+        commandLine("true")
+    }
+}
+
+val buildMacOsNotificationNative by tasks.registering(Exec::class) {
+    dependsOn(prepareMacOsNotificationNativeBuild)
+    inputs.file(macOsNotificationNativeSource)
+    outputs.file(macOsNotificationNativeOutputFile)
+    if (hostOperatingSystem.isMacOsX) {
+        commandLine(
+            "xcrun",
+            "clang",
+            "-fobjc-arc",
+            "-fblocks",
+            "-dynamiclib",
+            "-mmacosx-version-min=12.0",
+            macOsNotificationNativeSource.asFile.absolutePath,
+            "-framework", "AppKit",
+            "-framework", "Foundation",
+            "-Wl,-install_name,@rpath/libgromozeka-macos-notifications.dylib",
+            "-o", macOsNotificationNativeOutputFile.absolutePath,
+        )
+    } else {
+        enabled = false
+        commandLine("true")
+    }
+}
+
+val stageMacOsNotificationResources by tasks.registering(Sync::class) {
+    dependsOn(buildMacOsNotificationNative)
+    enabled = hostOperatingSystem.isMacOsX
+    from(macOsNotificationNativeLibrary)
+    into(macOsNotificationResources.map { it.dir(macOsJnaResourcePrefix) })
 }
 
 kotlin {
@@ -165,6 +218,7 @@ kotlin {
 
         val jvmMain by getting {
             resources.srcDir(windowsNotificationResources)
+            resources.srcDir(macOsNotificationResources)
             dependencies {
                 implementation(project(":application-updates"))
                 implementation(project(":shared"))
@@ -260,7 +314,7 @@ tasks.withType<Test> {
 }
 
 tasks.matching { it.name == "jvmProcessResources" }.configureEach {
-    dependsOn(stageWindowsNotificationResources)
+    dependsOn(stageWindowsNotificationResources, stageMacOsNotificationResources)
 }
 
 compose.desktop {
@@ -277,7 +331,6 @@ compose.desktop {
         when {
             currentOs.isMacOsX -> {
                 jvmArgs += listOf(
-                    "-Xdock:icon=\$APP_DIR/../Resources/logos/logo-256x256.png",
                     "-Xdock:name=Gromozeka",
                     "-Dapple.awt.application.appearance=system",
                     "-Djava.library.path=\$APP_DIR/native-libs"
@@ -315,6 +368,7 @@ compose.desktop {
             stripJreFonts = false
             
             macOS {
+                iconFile.set(project.file("packaging/macos/Gromozeka.icns"))
                 packageBuildVersion = nativePackageVersion
                 dmgPackageVersion = nativePackageVersion
                 bundleID = "com.gromozeka.app"
@@ -339,6 +393,7 @@ compose.desktop {
             }
             
             windows {
+                iconFile.set(project.file("packaging/windows/Gromozeka.ico"))
                 menuGroup = "Gromozeka"
                 perUserInstall = true
                 dirChooser = true

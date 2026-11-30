@@ -8,29 +8,21 @@ This directory contains generated PNG logos from the source SVG file.
 - `logo-{size}x{size}.png` - Additional sizes (32x32, 64x64, 128x128, 512x512)
 - `logo.svg` - Source SVG file (located in parent resources directory)
 
-## Regenerating Logo
+## Native application icons
 
-To regenerate the PNG logos from SVG source using Apache Batik:
+Desktop packages use generated native icon containers:
 
-**Generate all sizes (32x32, 64x64, 128x128, 256x256, 512x512):**
+- `presentation/packaging/macos/Gromozeka.icns`
+- `presentation/packaging/windows/Gromozeka.ico`
 
-```bash
-./gradlew :presentation:jvmTest --tests "LogoGenerationTest.generateLogos"
-```
+Both are generated from `src/jvmMain/resources/logo.svg`. The macOS icon contains the standard
+16–1024 px iconset produced with Inkscape and `iconutil`. The Windows icon contains
+16, 32, 48, 64, 128, and 256 px images produced with Inkscape/ImageMagick.
 
-This single command generates all logo sizes at once.
-
-**Quick reference (shows commands):**
-
-```bash
-./gradlew :presentation:convertLogo
-```
-
-The tests will:
-
-1. Read the source SVG from `src/jvmMain/resources/logo.svg`
-2. Convert it to PNG using Apache Batik transcoder
-3. Save the PNG files to `src/jvmMain/resources/logos/`
+The PNG files in this directory are the runtime window and tray assets. The native containers
+provide the installed application icon and the application identity used by system notifications.
+Regenerate all formats together when changing the source SVG so packaging and runtime UI continue
+to use the same logo.
 
 ## Logo Concept
 
