@@ -43,7 +43,10 @@ class SonioxLiveTranscriptionProviderTest {
         assertEquals("pt", normalizeSonioxLanguageCode("pt-BR"))
         assertEquals("zh", normalizeSonioxLanguageCode("zh-Hant"))
         assertEquals("en", normalizeSonioxLanguageCode("EN"))
-        assertFailsWith<IllegalArgumentException> { normalizeSonioxLanguageCode("eng-US") }
+        assertEquals("en", normalizeSonioxLanguageCode("eng-US"))
+        assertEquals("fr", normalizeSonioxLanguageCode("fra"))
+        assertEquals("de", normalizeSonioxLanguageCode("deu"))
+        assertFailsWith<IllegalArgumentException> { normalizeSonioxLanguageCode("zzz") }
         assertFailsWith<IllegalArgumentException> {
             SonioxRealtimeSttConfiguration(
                 baseUrl = "https://stt-rt.soniox.com",

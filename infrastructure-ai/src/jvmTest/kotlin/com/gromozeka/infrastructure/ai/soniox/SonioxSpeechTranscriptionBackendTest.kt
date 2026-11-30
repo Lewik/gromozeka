@@ -89,7 +89,7 @@ class SonioxSpeechTranscriptionBackendTest {
         }) { endpoint ->
             val text = SonioxSpeechTranscriptionBackend(TestSettings, admission).transcribe(
                 runtime(endpoint),
-                request(wav, language = "ru-RU", prompt = "Gromozeka is a product name."),
+                request(wav, language = "rus", prompt = "Gromozeka is a product name."),
             )
             assertEquals("Привет, мир!", text)
         }

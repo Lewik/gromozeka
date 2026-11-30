@@ -7,6 +7,7 @@ import java.net.http.HttpClient
 import java.net.http.WebSocket
 import java.net.http.WebSocketHandshakeException
 import java.nio.ByteBuffer
+import java.util.Locale
 import java.util.concurrent.CompletionStage
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -40,14 +41,22 @@ internal const val SONIOX_MAX_AUDIO_FRAME_BYTES = 32_000
 private const val SONIOX_IDLE_TIMEOUT_MILLIS = 20_000
 private val LIVE_LANGUAGE_TAG = Regex("[a-z]{2,3}(-[a-z0-9]{2,8})*")
 private val SONIOX_LANGUAGE_CODE = Regex("[a-z]{2}")
+private val ISO_639_3_TO_1: Map<String, String> by lazy {
+    Locale.getISOLanguages().mapNotNull { iso6391 ->
+        runCatching { Locale.forLanguageTag(iso6391).getISO3Language().lowercase() }
+            .getOrNull()
+            ?.takeIf(String::isNotBlank)
+            ?.let { iso6393 -> iso6393 to iso6391 }
+    }.toMap()
+}
 
 internal fun normalizeSonioxLanguageCode(language: String): String {
     val normalized = language.trim().lowercase()
     require(normalized.matches(LIVE_LANGUAGE_TAG)) { "Invalid language tag: $language" }
-    return normalized.substringBefore('-').also { code ->
-        require(code.matches(SONIOX_LANGUAGE_CODE)) {
-            "Soniox requires a two-letter ISO 639-1 language code: $language"
-        }
+    val primaryLanguage = normalized.substringBefore('-')
+    if (primaryLanguage.matches(SONIOX_LANGUAGE_CODE)) return primaryLanguage
+    return requireNotNull(ISO_639_3_TO_1[primaryLanguage]) {
+        "Soniox requires an ISO 639-1 language code and '$primaryLanguage' has no such equivalent"
     }
 }
 
