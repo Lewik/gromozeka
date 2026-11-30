@@ -24,6 +24,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlin.time.Instant
 import kotlinx.coroutines.runBlocking
@@ -253,6 +254,62 @@ class OpenAiSubscriptionCompactionTest {
             val replay = mapped.copy(input = mapped.input + fixture.mapper.toReplayItems(parsed.outputItems,
                 AiModelConfiguration.AssistantResponseFormat.TEXT, profile))
             assertEquals(1100, inspect(fixture, persisted(recorded), replay, "connection"))
+        }
+    }
+
+    @Test
+    fun `successful document response skips unavailable context calibration`() {
+        Fixture().use { fixture ->
+            val documentRequest = AiRuntimeRequest(
+                systemPrompts = emptyList(),
+                messages = listOf(user("document", "").copy(content = listOf(
+                    ContentItem.UserMessage("Inspect this report"),
+                    ContentItem.DocumentItem(Conversation.Message.DocumentSource.Base64DocumentSource(
+                        data = "AQID",
+                        mediaType = "application/pdf",
+                        fileName = "report.pdf",
+                    )),
+                ))),
+            )
+            val mapped = fixture.mapper.toRequest(
+                documentRequest,
+                profile,
+                "conversation",
+                connectionId = "connection",
+            )
+            assertTrue(mapped.input.single().getValue("content").jsonArray.any {
+                it.jsonObject["type"] == JsonPrimitive("input_file")
+            })
+            val parsed = OpenAiSubscriptionParsedResponse(
+                outputItems = listOf(Json.parseToJsonElement(
+                    """{"type":"message","role":"assistant","content":"Report inspected"}"""
+                ).jsonObject),
+                completed = OpenAiSubscriptionCompletedResponse(
+                    "response",
+                    "completed",
+                    OpenAiSubscriptionUsage(inputTokens = 1000, outputTokens = 100),
+                ),
+            )
+            val response = fixture.responseMapper.toRuntimeResponse(
+                parsed.outputItems,
+                parsed.completed,
+                "conversation",
+                "connection",
+                "configuration",
+                profile.slug,
+                AiModelConfiguration.AssistantResponseFormat.TEXT,
+            )
+
+            val recorded = fixture.compaction.recordContextUsage(
+                mapped,
+                parsed,
+                response,
+                AiModelConfiguration.AssistantResponseFormat.TEXT,
+                profile,
+            )
+
+            assertSame(response, recorded)
+            assertNull(recorded.providerMetadata[OpenAiSubscriptionCompaction.CONTEXT_TOKENS_KEY])
         }
     }
 

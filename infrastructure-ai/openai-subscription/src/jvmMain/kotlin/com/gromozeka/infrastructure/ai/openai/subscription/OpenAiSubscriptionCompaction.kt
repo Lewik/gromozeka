@@ -7,6 +7,7 @@ import com.gromozeka.domain.model.ai.AiContextInspection
 import com.gromozeka.domain.model.ai.AiConnection
 import com.gromozeka.domain.model.ai.AiModelConfiguration
 import com.gromozeka.domain.model.ai.AiRequestTokenEstimate
+import com.gromozeka.domain.model.ai.AiRequestTokenEstimationUnavailableException
 import com.gromozeka.domain.model.ai.AiRuntimeRequest
 import com.gromozeka.domain.model.ai.AiRuntimeResponse
 import com.gromozeka.domain.model.ai.AiStepOutcome
@@ -103,9 +104,15 @@ class OpenAiSubscriptionCompaction(
             return response
         }
         val output = requestMapper.toReplayItems(parsed.outputItems, assistantResponseFormat, modelProfile)
+        val estimate = try {
+            estimateRequestTokens(requestBody.copy(input = requestBody.input + output))
+        } catch (error: AiRequestTokenEstimationUnavailableException) {
+            log.debug { "Skipping OpenAI Subscription context calibration: ${error.message}" }
+            return response
+        }
         return response.copy(providerMetadata = response.providerMetadata + mapOf(
             CONTEXT_TOKENS_KEY to usage.totalTokens.toLong(),
-            CONTEXT_ESTIMATE_KEY to estimateRequestTokens(requestBody.copy(input = requestBody.input + output)),
+            CONTEXT_ESTIMATE_KEY to estimate,
             CONTEXT_ESTIMATOR_KEY to CONTEXT_ESTIMATOR_ID,
         ))
     }
