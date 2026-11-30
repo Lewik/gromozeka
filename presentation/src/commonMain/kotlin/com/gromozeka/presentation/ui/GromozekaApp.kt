@@ -636,11 +636,6 @@ fun GromozekaAppContent(
                                             appComponents.appViewModel.renameConversation(conversationId, newName)
                                         },
                                         trailingContent = {
-                                            if (currentTab != null || (sidePanelVisible && currentTabIndex != -2)) {
-                                                Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
-                                                    SidePanelToggle(sidePanelVisible, sidePanel::toggle)
-                                                }
-                                            }
                                             androidx.compose.material3.BadgedBox(badge = {
                                                 val unread = notificationState.summary?.unreadCount ?: 0
                                                 if (notificationState.summaryFailed || unread > 0) androidx.compose.material3.Badge {
@@ -820,6 +815,19 @@ fun GromozekaAppContent(
                                         onReset = sidePanelResize::reset,
                                     ) { delta -> sidePanelResize.dragBy(availableWidth, with(scaledDensity) { delta.toDp() }) }
                                 }
+                            }
+                        }
+
+                        if (currentTab != null || (sidePanelVisible && currentTabIndex != -2)) {
+                            Box(
+                                Modifier.align(Alignment.TopEnd)
+                                    .padding(top = if (currentUiSettings.showTabsAtBottom) 0.dp else 48.dp)
+                                    .size(48.dp)
+                                    .zIndex(4f)
+                                    .testTag("side-panel-toggle-floating"),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                SidePanelToggle(sidePanelVisible, sidePanel::toggle)
                             }
                         }
 

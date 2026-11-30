@@ -268,9 +268,15 @@ class ComposerPanelTest {
         }
         val toggle = onNodeWithTag("side-panel-toggle")
         toggle.assertIsSelected().assertWidthIsEqualTo(40.dp).assertHeightIsEqualTo(40.dp)
+        onNodeWithTag("side-panel-arrow-right", useUnmergedTree = true).assertExists()
+        onNodeWithTag("side-panel-arrow-left", useUnmergedTree = true).assertDoesNotExist()
         toggle.performClick().assertIsNotSelected()
+        onNodeWithTag("side-panel-arrow-right", useUnmergedTree = true).assertDoesNotExist()
+        onNodeWithTag("side-panel-arrow-left", useUnmergedTree = true).assertExists()
         onNodeWithTag("runtime-content").assertDoesNotExist()
         toggle.performClick().assertIsSelected()
+        onNodeWithTag("side-panel-arrow-right", useUnmergedTree = true).assertExists()
+        onNodeWithTag("side-panel-arrow-left", useUnmergedTree = true).assertDoesNotExist()
         onNodeWithTag("runtime-content").assertIsDisplayed()
         // Clicking a status opens details; unlike the dedicated toggle, it never closes them.
         repeat(2) { onNodeWithTag("lamp-open-details").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick) { it() } }
