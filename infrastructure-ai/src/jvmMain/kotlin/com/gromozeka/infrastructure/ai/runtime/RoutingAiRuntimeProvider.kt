@@ -1,5 +1,6 @@
 package com.gromozeka.infrastructure.ai.runtime
 
+import com.gromozeka.domain.model.Conversation
 import com.gromozeka.domain.model.ai.AiContextInspection
 import com.gromozeka.domain.model.ai.AiRequestTokenEstimator
 import com.gromozeka.domain.model.ai.AiAssistantMessage
@@ -110,6 +111,8 @@ class ModelDefaultAiRuntime(
         override val id: String get() = delegate.tokenEstimator.id
         override fun input(request: AiRuntimeRequest): Int = delegate.tokenEstimator.input(request.withModelDefaults(defaults))
         override fun output(messages: List<AiAssistantMessage>): Int = delegate.tokenEstimator.output(messages)
+        override fun providerStateTokens(checkpoint: Conversation.Message.ContentItem.ContextCompactionResult): Int =
+            delegate.tokenEstimator.providerStateTokens(checkpoint)
     }
 
     override suspend fun inspectContext(request: AiRuntimeRequest, allowProviderCount: Boolean): AiContextInspection =

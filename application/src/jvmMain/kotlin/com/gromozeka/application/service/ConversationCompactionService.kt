@@ -223,8 +223,12 @@ class ConversationCompactionService internal constructor(
         } else request.messages
         val pins = preparationScope.pinPrompts(conversation)
         val inspectionRequest = request.copy(systemPrompts = request.systemPrompts + pins, messages = textCompactions.materializeSnapshot(conversation.id, inspectionWindow))
+        val tokenEstimator = runtimes.getRuntime(agent.runtimeSelection, null).tokenEstimator
         val estimate = AiContextMeasurement.portableInspection(resolved, inspectionRequest)?.inputTokens
-            ?: AiRequestTokenEstimate.input(inspectionRequest.copy(messages = inspectionRequest.projectedMessages(resolved.connection.kind)))
+            ?: AiRequestTokenEstimate.input(
+                inspectionRequest.copy(messages = inspectionRequest.projectedMessages(resolved.connection.kind)),
+                tokenEstimator::providerStateTokens,
+            )
         if (estimate < threshold) return false
         val sources = history.compactionWindowHeaders(conversation.currentThread)
         if (sources.isEmpty() || sources.any { it.streaming }) return false
@@ -409,7 +413,10 @@ class ConversationCompactionService internal constructor(
         AiContextMeasurement.portableInspection(resolved, request)?.let { return it }
         val policy = resolved.modelConfiguration.compaction.tokenCounting
         val projected = request.copy(messages = request.projectedMessages(resolved.connection.kind))
-        fun local() = AiContextInspection(AiRequestTokenEstimate.input(projected), AiContextInspection.Precision.ESTIMATE)
+        fun local() = AiContextInspection(
+            AiRequestTokenEstimate.input(projected, runtime.tokenEstimator::providerStateTokens),
+            AiContextInspection.Precision.ESTIMATE,
+        )
         return when (policy.mode) {
             AiModelConfiguration.TokenCounting.Mode.LOCAL -> local()
             AiModelConfiguration.TokenCounting.Mode.CURRENT ->
@@ -424,7 +431,10 @@ class ConversationCompactionService internal constructor(
                         item is Conversation.Message.ContentItem.Thinking ||
                             (item is Checkpoint && item.payload is Checkpoint.Payload.OpaqueProviderState)
                     }
-                    if (opaque.isNotEmpty()) opaqueTokens += AiRequestTokenEstimate.message(message.copy(content = opaque, instructions = emptyList()))
+                    if (opaque.isNotEmpty()) opaqueTokens += AiRequestTokenEstimate.message(
+                        message.copy(content = opaque, instructions = emptyList()),
+                        runtime.tokenEstimator::providerStateTokens,
+                    )
                     if (portable.isEmpty() && message.instructions.isEmpty()) null
                         else message.copy(content = portable).withoutProviderReplay()
                 }

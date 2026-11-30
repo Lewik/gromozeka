@@ -6,9 +6,9 @@ import com.gromozeka.domain.model.Conversation.Message.ContentItem
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
 
 /** The next request, not cumulative billed usage. Estimates never claim tokenizer accuracy. */
@@ -29,39 +29,72 @@ interface AiRequestTokenEstimator {
     val id: String
     fun input(request: AiRuntimeRequest): Int
     fun output(messages: List<AiAssistantMessage>): Int
+
+    fun providerStateTokens(checkpoint: ContentItem.ContextCompactionResult): Int =
+        AiRequestTokenEstimate.providerStateTokens(checkpoint)
+}
+
+/** Portable request projection with an overridable provider-state estimate. */
+abstract class PortableAiRequestTokenEstimator : AiRequestTokenEstimator {
+    final override fun input(request: AiRuntimeRequest): Int =
+        AiRequestTokenEstimate.input(request, ::providerStateTokens)
+
+    final override fun output(messages: List<AiAssistantMessage>): Int =
+        AiRequestTokenEstimate.output(messages, ::providerStateTokens)
 }
 
 /** Portable estimate when a route has no preflight counting API. UTF-8/4 includes non-ASCII input. */
-object AiRequestTokenEstimate : AiRequestTokenEstimator {
+object AiRequestTokenEstimate : PortableAiRequestTokenEstimator() {
     override val id: String = "portable-visible-context-v3"
     /** Conservative modality cost when the portable request has no model-specific image detail. */
     const val IMAGE_INPUT_TOKENS: Int = 10_000
     private val json = Json { encodeDefaults = false }
 
-    override fun input(request: AiRuntimeRequest): Int = checked(
+    fun input(
+        request: AiRuntimeRequest,
+        providerStateTokens: (ContentItem.ContextCompactionResult) -> Int,
+    ): Int = checked(
         request.systemPrompts.sumOf { text(it).toLong() } +
             request.tools.sumOf { text(it.definition.name + it.definition.description + it.definition.inputSchema).toLong() + 8 } +
-            request.messages.sumOf { message(it).toLong() } +
+            request.messages.sumOf { message(it, providerStateTokens).toLong() } +
             when (val format = request.options.responseFormat) {
                 is AiResponseFormat.JsonSchema -> text(format.schema.toString()).toLong()
                 AiResponseFormat.Text -> 0L
             } + 8
     )
 
-    fun message(message: Conversation.Message): Int = checked(
-        message.content.sumOf { contentTokens(it).toLong() } + text(json.encodeToString(message.instructions)) + 4
+    fun message(message: Conversation.Message): Int = message(message, ::providerStateTokens)
+
+    fun message(
+        message: Conversation.Message,
+        providerStateTokens: (ContentItem.ContextCompactionResult) -> Int,
+    ): Int = checked(
+        message.content.sumOf { contentTokens(it, providerStateTokens).toLong() } +
+            text(json.encodeToString(message.instructions)) + 4
     )
 
-    override fun output(messages: List<AiAssistantMessage>): Int = checked(messages.sumOf {
-        it.content.sumOf { item -> contentTokens(item).toLong() } + text("[]") + 4
+    fun output(
+        messages: List<AiAssistantMessage>,
+        providerStateTokens: (ContentItem.ContextCompactionResult) -> Int,
+    ): Int = checked(messages.sumOf {
+        it.content.sumOf { item -> contentTokens(item, providerStateTokens).toLong() } + text("[]") + 4
     })
 
-    private fun contentTokens(item: ContentItem): Int = when (item) {
+    override fun providerStateTokens(checkpoint: ContentItem.ContextCompactionResult): Int {
+        val payload = checkpoint.payload as? ContentItem.ContextCompactionResult.Payload.OpaqueProviderState
+            ?: error("Provider-state token estimation requires opaque provider state")
+        return checked(opaqueTokens(payload.state))
+    }
+
+    private fun contentTokens(
+        item: ContentItem,
+        providerStateTokens: (ContentItem.ContextCompactionResult) -> Int,
+    ): Int = when (item) {
         is ContentItem.Thinking -> if (item.kind == ContentItem.Thinking.Kind.THINKING)
             text(item.thinking) else 0
         is ContentItem.ContextCompactionResult -> when (val payload = item.payload) {
             is ContentItem.ContextCompactionResult.Payload.ReadableSummary -> text(payload.text)
-            is ContentItem.ContextCompactionResult.Payload.OpaqueProviderState -> checked(opaqueTokens(payload.state))
+            is ContentItem.ContextCompactionResult.Payload.OpaqueProviderState -> providerStateTokens(item)
         }
         is ContentItem.ImageItem -> imageTokens(item)
         is ContentItem.ArtifactItem -> checked(
