@@ -480,13 +480,14 @@ verifies provisional text, ordered immutable originals and translations, timesta
 languages, speaker labels, and admission cleanup. It does not record a hardware
 microphone.
 
-The same `stt-rt-v6` model configuration can be assigned to `SPEECH_TO_TEXT` for
-bounded push-to-talk transcription. That adapter sends the complete captured WAV
-container with automatic format detection and waits for the provider's finished
-response. It deliberately disables diarization, endpoint detection, and native
-translation. `SonioxSpeechTranscriptionBackendTest` includes an opt-in real-service
-check: set `GROMOZEKA_SONIOX_SPEECH_SMOKE=true`, inject `SONIOX_API_KEY`, and point
-`GROMOZEKA_SONIOX_SPEECH_WAV` to a mono 16 kHz PCM WAV. Optional variables are
+The separate `stt-async-v6` model configuration can be assigned to `SPEECH_TO_TEXT`
+for bounded push-to-talk transcription. The adapter uploads the complete captured WAV,
+creates and polls an asynchronous transcription, retrieves its final text, and then
+deletes both the transcription and uploaded file. It deliberately disables diarization
+and native translation. The realtime `stt-rt-v6` model remains exclusive to Live.
+`SonioxSpeechTranscriptionBackendTest` includes an opt-in real-service check: set
+`GROMOZEKA_SONIOX_SPEECH_SMOKE=true`, inject a `SONIOX_API_KEY` with Async STT and
+Files permissions, and point `GROMOZEKA_SONIOX_SPEECH_WAV` to a mono 16 kHz PCM WAV. Optional variables are
 `GROMOZEKA_SONIOX_SPEECH_LANGUAGE` and comma-separated
 `GROMOZEKA_SONIOX_SPEECH_EXPECTED`.
 

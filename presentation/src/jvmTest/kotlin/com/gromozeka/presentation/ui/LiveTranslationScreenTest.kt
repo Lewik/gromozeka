@@ -215,8 +215,7 @@ class LiveTranslationScreenTest {
         val sonioxModel = AiModelConfiguration(AiModelConfiguration.Id("ui-soniox-model"), sonioxConnection.id,
             "stt-rt-v6", "Soniox model")
         val sonioxSpec = AiModelSpec("stt-rt-v6", AiProvider.SONIOX,
-            setOf(AiModelCapability.SPEECH_TO_TEXT, AiModelCapability.REALTIME_TRANSCRIPTION,
-                AiModelCapability.SPEAKER_DIARIZATION))
+            setOf(AiModelCapability.REALTIME_TRANSCRIPTION, AiModelCapability.SPEAKER_DIARIZATION))
         val anthropicConnection = AiConnection.AnthropicApi(
             AiConnection.Id("ui-anthropic"),
             "Anthropic",

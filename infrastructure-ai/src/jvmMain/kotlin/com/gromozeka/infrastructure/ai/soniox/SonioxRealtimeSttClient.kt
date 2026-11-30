@@ -2,22 +2,15 @@ package com.gromozeka.infrastructure.ai.soniox
 
 import com.gromozeka.domain.model.ai.AiHttpSettings
 import com.gromozeka.domain.service.LiveTranscriptionException
-import com.gromozeka.infrastructure.ai.runtime.SdkHttpSupport
-import java.io.IOException
-import java.net.Proxy
-import java.net.ProxySelector
-import java.net.SocketAddress
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.WebSocket
 import java.net.http.WebSocketHandshakeException
 import java.nio.ByteBuffer
-import java.security.SecureRandom
 import java.util.concurrent.CompletionStage
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
-import javax.net.ssl.SSLContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -58,22 +51,15 @@ internal fun normalizeSonioxLanguageCode(language: String): String {
     }
 }
 
-internal enum class SonioxRealtimeAudioFormat {
-    PCM_S16BE_16_KHZ_MONO,
-    AUTO,
-}
-
 internal class SonioxRealtimeSttConfiguration(
     val baseUrl: String,
     val apiKey: String,
     val model: String,
-    val audioFormat: SonioxRealtimeAudioFormat,
     val languages: List<String>,
     val enableLanguageIdentification: Boolean,
     val enableSpeakerDiarization: Boolean,
     val enableEndpointDetection: Boolean,
     val nativeTranslationLanguage: String? = null,
-    val contextText: String? = null,
     val httpSettings: AiHttpSettings = AiHttpSettings(),
 ) {
     init {
@@ -84,9 +70,6 @@ internal class SonioxRealtimeSttConfiguration(
         }
         require(nativeTranslationLanguage == null || nativeTranslationLanguage.matches(SONIOX_LANGUAGE_CODE)) {
             "Soniox native translation language must be a two-letter ISO 639-1 code"
-        }
-        require(contextText == null || contextText.isNotBlank() && contextText.length <= 10_000) {
-            "Soniox context must contain between 1 and 10,000 characters"
         }
     }
 
@@ -101,44 +84,19 @@ internal class SonioxRealtimeSttConfiguration(
         return URI("$scheme://${base.rawAuthority}${path.trimEnd('/')}")
     }
 
-    fun httpClient(): HttpClient {
-        val builder = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER)
-        SdkHttpSupport.proxy(httpSettings, baseUrl)?.let { selected ->
-            builder.proxy(object : ProxySelector() {
-                override fun select(uri: URI): List<Proxy> = listOf(selected)
-                override fun connectFailed(uri: URI, address: SocketAddress, error: IOException) = Unit
-            })
-        }
-        SdkHttpSupport.tls(SdkHttpSupport.readCaBundle(httpSettings))?.let { tls ->
-            builder.sslContext(SSLContext.getInstance("TLS").apply { init(null, arrayOf(tls.trustManager), SecureRandom()) })
-        }
-        return builder.build()
-    }
+    fun httpClient(): HttpClient = sonioxHttpClient(baseUrl, httpSettings)
 
-    fun requestHeaders(): Map<String, String> {
-        val headers = linkedMapOf("Authorization" to "Bearer $apiKey")
-        SdkHttpSupport.headers(httpSettings).forEach { (name, value) ->
-            headers.keys.firstOrNull { it.equals(name, ignoreCase = true) }?.let(headers::remove)
-            headers[name] = value
-        }
-        return headers
-    }
+    fun requestHeaders(): Map<String, String> = sonioxRequestHeaders(apiKey, httpSettings)
 
     fun startRequest(): String = buildJsonObject {
         put("model", model)
-        when (audioFormat) {
-            SonioxRealtimeAudioFormat.PCM_S16BE_16_KHZ_MONO -> {
-                put("audio_format", "pcm_s16be")
-                put("sample_rate", 16_000)
-                put("num_channels", 1)
-            }
-            SonioxRealtimeAudioFormat.AUTO -> put("audio_format", "auto")
-        }
+        put("audio_format", "pcm_s16be")
+        put("sample_rate", 16_000)
+        put("num_channels", 1)
         if (languages.isNotEmpty()) putJsonArray("language_hints") { languages.forEach(::add) }
         put("enable_language_identification", enableLanguageIdentification)
         put("enable_speaker_diarization", enableSpeakerDiarization)
         put("enable_endpoint_detection", enableEndpointDetection)
-        contextText?.let { text -> put("context", buildJsonObject { put("text", text) }) }
         nativeTranslationLanguage?.let { target ->
             put("translation", buildJsonObject {
                 put("type", "one_way")
@@ -250,10 +208,8 @@ internal class SonioxRealtimeSttSession(
     suspend fun appendAudio(audio: ByteArray) = writeMutex.withLock {
         failure.get()?.let { throw it }
         check(!finishingInput.get()) { "Soniox realtime input is already finishing" }
-        require(audio.isNotEmpty() && audio.size <= SONIOX_MAX_AUDIO_FRAME_BYTES &&
-            (configuration.audioFormat != SonioxRealtimeAudioFormat.PCM_S16BE_16_KHZ_MONO || audio.size % 2 == 0)) {
-            "Soniox realtime audio chunks must contain at most $SONIOX_MAX_AUDIO_FRAME_BYTES bytes " +
-                "and complete PCM16 samples when using raw PCM"
+        require(audio.isNotEmpty() && audio.size <= SONIOX_MAX_AUDIO_FRAME_BYTES && audio.size % 2 == 0) {
+            "Soniox realtime PCM chunks must contain at most $SONIOX_MAX_AUDIO_FRAME_BYTES bytes and complete samples"
         }
         val connected = checkNotNull(socket) { "Soniox realtime session is not connected" }
         try {

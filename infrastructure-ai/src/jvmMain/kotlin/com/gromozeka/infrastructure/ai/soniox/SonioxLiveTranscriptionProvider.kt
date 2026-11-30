@@ -42,8 +42,8 @@ class SonioxLiveTranscriptionProvider(
     ): LiveTranscriptionSession {
         val connection = runtime.connection as? AiConnection.SonioxApi
             ?: error("Soniox Live requires a Soniox API connection")
-        require(AiModelCapability.SPEECH_TO_TEXT in runtime.modelSpec.capabilities) {
-            "Soniox Live requires a speech-to-text model"
+        require(AiModelCapability.REALTIME_TRANSCRIPTION in runtime.modelSpec.capabilities) {
+            "Soniox Live requires a realtime transcription model"
         }
         require(AiModelCapability.SPEAKER_DIARIZATION in runtime.modelSpec.capabilities) {
             "Soniox Live 2 requires speaker diarization"
@@ -52,7 +52,6 @@ class SonioxLiveTranscriptionProvider(
             baseUrl = connection.baseUrl ?: DEFAULT_SONIOX_REALTIME_URL,
             apiKey = SdkHttpSupport.token(connection, settingsProvider, "SONIOX_API_KEY"),
             model = runtime.modelConfiguration.providerModelId,
-            audioFormat = SonioxRealtimeAudioFormat.PCM_S16BE_16_KHZ_MONO,
             languages = languages.map(::normalizeSonioxLanguageCode).distinct(),
             enableLanguageIdentification = true,
             enableSpeakerDiarization = true,

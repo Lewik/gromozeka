@@ -17,21 +17,15 @@ import com.gromozeka.domain.service.ResolvedAiRuntime
 import com.gromozeka.domain.service.SettingsProvider
 import com.gromozeka.infrastructure.ai.runtime.TestAiAdmission
 import com.gromozeka.shared.audio.SpeechPcmWav
-import io.ktor.server.application.install
-import io.ktor.server.cio.CIO
-import io.ktor.server.engine.embeddedServer
-import io.ktor.server.routing.routing
-import io.ktor.server.websocket.DefaultWebSocketServerSession
-import io.ktor.server.websocket.WebSockets
-import io.ktor.server.websocket.webSocket
-import io.ktor.websocket.Frame
-import io.ktor.websocket.readBytes
-import io.ktor.websocket.readText
-import io.ktor.websocket.send
-import java.io.ByteArrayOutputStream
+import com.sun.net.httpserver.HttpExchange
+import com.sun.net.httpserver.HttpServer
+import java.net.InetSocketAddress
+import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
-import kotlinx.coroutines.CompletableDeferred
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
@@ -39,35 +33,110 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.Test
-import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 class SonioxSpeechTranscriptionBackendTest {
     @Test
-    fun `bounded transcription streams the complete wav and drains final tokens`() = runBlocking {
-        val pcm = ByteArray(64_000) { index -> (index % 251).toByte() }
-        val wav = SpeechPcmWav.encode(pcm)
+    fun `bounded transcription uploads wav polls result and removes remote resources`() = runBlocking {
+        val wav = SpeechPcmWav.encode(ByteArray(64_000) { index -> (index % 251).toByte() })
         val admission = TestAiAdmission()
+        val deleted = mutableListOf<String>()
+        val failure = AtomicReference<Throwable?>(null)
+        val polls = AtomicInteger()
 
-        withSocket { endpoint, receivedAudio ->
-            val runtime = runtime(endpoint)
-            val backend = SonioxSpeechTranscriptionBackend(TestSettings, admission)
-            val text = backend.transcribe(
-                runtime,
-                AiSpeechTranscriptionRequest(
-                    audioData = wav,
-                    format = SpeechAudioFormat.WAV_PCM_S16LE_MONO_16_KHZ,
-                    language = "ru-RU",
-                    prompt = "Gromozeka is a product name.",
-                ),
+        withServer({ exchange ->
+            try {
+                assertEquals("Bearer synthetic-token", exchange.requestHeaders.getFirst("Authorization"))
+                when (exchange.requestMethod to exchange.requestURI.path) {
+                    "POST" to "/v1/files" -> {
+                        assertTrue(exchange.requestHeaders.getFirst("Content-Type").startsWith("multipart/form-data; boundary="))
+                        assertTrue(exchange.requestBody.readBytes().containsSubsequence(wav))
+                        exchange.json(201, """{"id":"$FILE_ID","filename":"speech.wav","size":${wav.size},"created_at":"2026-01-01T00:00:00Z"}""")
+                    }
+                    "POST" to "/v1/transcriptions" -> {
+                        val body = Json.parseToJsonElement(exchange.requestBody.readBytes().decodeToString()).jsonObject
+                        assertEquals("stt-async-v6", body.getValue("model").jsonPrimitive.content)
+                        assertEquals(FILE_ID, body.getValue("file_id").jsonPrimitive.content)
+                        assertEquals(listOf("ru"), body.getValue("language_hints").jsonArray.map { it.jsonPrimitive.content })
+                        assertEquals("Gromozeka is a product name.",
+                            body.getValue("context").jsonObject.getValue("text").jsonPrimitive.content)
+                        exchange.json(201, transcription("queued"))
+                    }
+                    "GET" to "/v1/transcriptions/$TRANSCRIPTION_ID" -> {
+                        exchange.json(200, transcription(if (polls.incrementAndGet() == 1) "processing" else "completed"))
+                    }
+                    "GET" to "/v1/transcriptions/$TRANSCRIPTION_ID/transcript" -> {
+                        exchange.json(200, """{"id":"$TRANSCRIPTION_ID","text":"Привет, мир!","tokens":[]}""")
+                    }
+                    "DELETE" to "/v1/transcriptions/$TRANSCRIPTION_ID" -> {
+                        deleted += "transcription"
+                        exchange.sendResponseHeaders(204, -1)
+                    }
+                    "DELETE" to "/v1/files/$FILE_ID" -> {
+                        deleted += "file"
+                        exchange.sendResponseHeaders(204, -1)
+                    }
+                    else -> error("Unexpected Soniox request: ${exchange.requestMethod} ${exchange.requestURI}")
+                }
+            } catch (error: Throwable) {
+                failure.compareAndSet(null, error)
+                runCatching { exchange.json(500, """{"error_type":"fixture_failed","message":"fixture failed"}""") }
+            } finally {
+                exchange.close()
+            }
+        }) { endpoint ->
+            val text = SonioxSpeechTranscriptionBackend(TestSettings, admission).transcribe(
+                runtime(endpoint),
+                request(wav, language = "ru-RU", prompt = "Gromozeka is a product name."),
             )
-
             assertEquals("Привет, мир!", text)
-            assertContentEquals(wav, receivedAudio.await())
         }
 
+        failure.get()?.let { throw AssertionError("Soniox fixture failed", it) }
+        assertEquals(listOf("transcription", "file"), deleted)
         assertEquals(AiAdmissionOutcome.SUCCEEDED, admission.completed.single().second)
+    }
+
+    @Test
+    fun `parent timeout remains cancellation`() = runBlocking {
+        val admission = TestAiAdmission()
+        withSlowUploadServer { endpoint ->
+            assertFailsWith<TimeoutCancellationException> {
+                withTimeout(100) {
+                    SonioxSpeechTranscriptionBackend(TestSettings, admission).transcribe(
+                        runtime(endpoint, timeoutSeconds = 10),
+                        request(SpeechPcmWav.encode(ByteArray(3_200))),
+                    )
+                }
+            }
+        }
+        assertEquals(AiAdmissionOutcome.CANCELLED, admission.completed.single().second)
+    }
+
+    @Test
+    fun `backend timeout is reported as failure`() = runBlocking {
+        val admission = TestAiAdmission()
+        withSlowUploadServer { endpoint ->
+            val error = assertFailsWith<IllegalStateException> {
+                SonioxSpeechTranscriptionBackend(TestSettings, admission).transcribe(
+                    runtime(endpoint, timeoutSeconds = 1),
+                    request(SpeechPcmWav.encode(ByteArray(3_200))),
+                )
+            }
+            assertTrue(error.message.orEmpty().contains("timed out"))
+        }
+        assertEquals(AiAdmissionOutcome.FAILED, admission.completed.single().second)
+    }
+
+    @Test
+    fun `realtime regional endpoint maps to matching REST region`() {
+        assertEquals(
+            "https://api.eu.soniox.com",
+            sonioxApiBaseUrl("https://stt-rt.eu.soniox.com/transcribe-websocket"),
+        )
+        assertEquals("http://127.0.0.1:8080", sonioxApiBaseUrl("http://127.0.0.1:8080/v1"))
     }
 
     @Test
@@ -79,15 +148,10 @@ class SonioxSpeechTranscriptionBackendTest {
         val wav = Files.readAllBytes(Path.of(wavPath))
         SpeechPcmWav.requireValid(wav)
         val admission = TestAiAdmission()
-        val backend = SonioxSpeechTranscriptionBackend(TestSettings, admission)
-        val text = backend.transcribe(
-            runtime(
-                endpoint = null,
-                apiKey = SecretRef.EnvironmentVariable("SONIOX_API_KEY"),
-            ),
-            AiSpeechTranscriptionRequest(
-                audioData = wav,
-                format = SpeechAudioFormat.WAV_PCM_S16LE_MONO_16_KHZ,
+        val text = SonioxSpeechTranscriptionBackend(TestSettings, admission).transcribe(
+            runtime(endpoint = null, apiKey = SecretRef.EnvironmentVariable("SONIOX_API_KEY")),
+            request(
+                wav = wav,
                 language = System.getenv("GROMOZEKA_SONIOX_SPEECH_LANGUAGE")?.trim()?.ifEmpty { null } ?: "auto",
                 prompt = "Gromozeka and Soniox are product names.",
             ),
@@ -105,71 +169,32 @@ class SonioxSpeechTranscriptionBackendTest {
         assertEquals(AiAdmissionOutcome.SUCCEEDED, admission.completed.single().second)
     }
 
-    private suspend fun withSocket(
-        body: suspend (endpoint: String, receivedAudio: CompletableDeferred<ByteArray>) -> Unit,
-    ) {
-        val receivedAudio = CompletableDeferred<ByteArray>()
-        val completed = CompletableDeferred<Unit>()
-        val server = embeddedServer(CIO, host = "127.0.0.1", port = 0) {
-            install(WebSockets)
-            routing {
-                webSocket("/transcribe-websocket") {
-                    try {
-                        assertEquals("Bearer synthetic-token", call.request.headers["Authorization"])
-                        val configuration = receiveJson()
-                        assertEquals("stt-rt-v6", configuration.getValue("model").jsonPrimitive.content)
-                        assertEquals("auto", configuration.getValue("audio_format").jsonPrimitive.content)
-                        assertEquals(
-                            listOf("ru"),
-                            configuration.getValue("language_hints").jsonArray.map { it.jsonPrimitive.content },
-                        )
-                        assertEquals(
-                            "Gromozeka is a product name.",
-                            configuration.getValue("context").jsonObject.getValue("text").jsonPrimitive.content,
-                        )
-                        val audio = ByteArrayOutputStream()
-                        while (true) {
-                            when (val frame = incoming.receive()) {
-                                is Frame.Binary -> audio.write(frame.readBytes())
-                                is Frame.Text -> {
-                                    assertEquals("", frame.readText())
-                                    break
-                                }
-                                else -> error("Unexpected Soniox client frame: ${frame.frameType}")
-                            }
-                        }
-                        receivedAudio.complete(audio.toByteArray())
-                        outgoing.send(Frame.Text("""
-                            {"tokens":[{"text":"Привет","is_final":true},{"text":", мир!","is_final":true}],
-                             "final_audio_proc_ms":2000,"total_audio_proc_ms":2000}
-                        """.trimIndent()))
-                        outgoing.send(Frame.Text("""
-                            {"tokens":[],"final_audio_proc_ms":2000,"total_audio_proc_ms":2000,"finished":true}
-                        """.trimIndent()))
-                        completed.complete(Unit)
-                    } catch (error: Throwable) {
-                        receivedAudio.completeExceptionally(error)
-                        completed.completeExceptionally(error)
-                        throw error
-                    }
-                }
-            }
-        }.start(wait = false)
-        try {
-            val port = server.engine.resolvedConnectors().single().port
-            body("http://127.0.0.1:$port/transcribe-websocket", receivedAudio)
-            withTimeout(2_000) { completed.await() }
-        } finally {
-            server.stop(0, 1_000)
-        }
+    private suspend fun withSlowUploadServer(body: suspend (String) -> Unit) {
+        withServer({ exchange ->
+            Thread.sleep(2_000)
+            runCatching { exchange.json(500, """{"error_type":"too_late","message":"too late"}""") }
+            exchange.close()
+        }, body)
     }
 
-    private suspend fun DefaultWebSocketServerSession.receiveJson() =
-        Json.parseToJsonElement((incoming.receive() as Frame.Text).readText()).jsonObject
+    private suspend fun withServer(
+        handler: (HttpExchange) -> Unit,
+        body: suspend (String) -> Unit,
+    ) {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/", handler)
+        server.start()
+        try {
+            body("http://127.0.0.1:${server.address.port}")
+        } finally {
+            server.stop(0)
+        }
+    }
 
     private fun runtime(
         endpoint: String?,
         apiKey: SecretRef = SecretRef.Inline("synthetic-token"),
+        timeoutSeconds: Int = 10,
     ): ResolvedAiRuntime {
         val connection = AiConnection.SonioxApi(
             id = AiConnection.Id("soniox-test"),
@@ -182,16 +207,46 @@ class SonioxSpeechTranscriptionBackendTest {
         val configuration = AiModelConfiguration(
             id = AiModelConfiguration.Id("soniox-test-stt"),
             connectionId = connection.id,
-            providerModelId = "stt-rt-v6",
+            providerModelId = "stt-async-v6",
             displayName = "Soniox STT",
-            defaultParameters = AiModelConfiguration.DefaultParameters(timeoutSeconds = 10),
+            defaultParameters = AiModelConfiguration.DefaultParameters(timeoutSeconds = timeoutSeconds),
         )
         val spec = AiModelSpec(
             id = configuration.providerModelId,
             provider = AiProvider.SONIOX,
-            capabilities = setOf(AiModelCapability.SPEECH_TO_TEXT, AiModelCapability.REALTIME_TRANSCRIPTION),
+            capabilities = setOf(AiModelCapability.SPEECH_TO_TEXT, AiModelCapability.SPEAKER_DIARIZATION),
         )
         return ResolvedAiRuntime(connection, configuration, spec)
+    }
+
+    private fun request(
+        wav: ByteArray,
+        language: String? = "auto",
+        prompt: String? = null,
+    ) = AiSpeechTranscriptionRequest(
+        audioData = wav,
+        format = SpeechAudioFormat.WAV_PCM_S16LE_MONO_16_KHZ,
+        language = language,
+        prompt = prompt,
+    )
+
+    private fun transcription(status: String): String =
+        """{"id":"$TRANSCRIPTION_ID","status":"$status","model":"stt-async-v6","filename":"speech.wav","enable_speaker_diarization":false,"enable_language_identification":true}"""
+
+    private fun HttpExchange.json(status: Int, content: String) {
+        val bytes = content.toByteArray(StandardCharsets.UTF_8)
+        responseHeaders.set("Content-Type", "application/json")
+        sendResponseHeaders(status, bytes.size.toLong())
+        responseBody.use { it.write(bytes) }
+    }
+
+    private fun ByteArray.containsSubsequence(candidate: ByteArray): Boolean {
+        if (candidate.isEmpty() || candidate.size > size) return false
+        outer@ for (offset in 0..size - candidate.size) {
+            for (index in candidate.indices) if (this[offset + index] != candidate[index]) continue@outer
+            return true
+        }
+        return false
     }
 
     private object TestSettings : SettingsProvider {
@@ -204,5 +259,10 @@ class SonioxSpeechTranscriptionBackendTest {
             is SecretRef.EnvironmentVariable -> System.getenv(secretRef.name)
             else -> null
         }
+    }
+
+    private companion object {
+        const val FILE_ID = "84c32fc6-4fb5-4e7a-b656-b5ec70493753"
+        const val TRANSCRIPTION_ID = "73d4357d-cad2-4338-a60d-ec6f2044f721"
     }
 }

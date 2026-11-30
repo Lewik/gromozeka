@@ -347,7 +347,12 @@
   {
     "id": "stt-rt-v6",
     "provider": "SONIOX",
-    "capabilities": ["SPEECH_TO_TEXT", "REALTIME_TRANSCRIPTION", "SPEAKER_DIARIZATION"]
+    "capabilities": ["REALTIME_TRANSCRIPTION", "SPEAKER_DIARIZATION"]
+  },
+  {
+    "id": "stt-async-v6",
+    "provider": "SONIOX",
+    "capabilities": ["SPEECH_TO_TEXT", "SPEAKER_DIARIZATION"]
   },
   {
     "id": "whisper-1",

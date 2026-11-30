@@ -37,19 +37,29 @@ class RuntimeCatalogTemplateApplicationServiceTest {
     }
 
     @Test
-    fun exposesOptionalSonioxLive2WhileKeepingWhisperOutOfLive() {
+    fun exposesSeparateSonioxModelsForLiveAndBoundedTranscription() {
         val catalog = RuntimeCatalogTemplateApplicationService().getTemplates().aiCatalog
-        val soniox = catalog.modelSpecs.single { it.provider == AiProvider.SONIOX && it.id == "stt-rt-v6" }
+        val realtime = catalog.modelSpecs.single { it.provider == AiProvider.SONIOX && it.id == "stt-rt-v6" }
         assertEquals(
-            setOf(AiModelCapability.SPEECH_TO_TEXT, AiModelCapability.REALTIME_TRANSCRIPTION,
-                AiModelCapability.SPEAKER_DIARIZATION),
-            soniox.capabilities,
+            setOf(AiModelCapability.REALTIME_TRANSCRIPTION, AiModelCapability.SPEAKER_DIARIZATION),
+            realtime.capabilities,
+        )
+        val async = catalog.modelSpecs.single { it.provider == AiProvider.SONIOX && it.id == "stt-async-v6" }
+        assertEquals(
+            setOf(AiModelCapability.SPEECH_TO_TEXT, AiModelCapability.SPEAKER_DIARIZATION),
+            async.capabilities,
         )
         val whisper = catalog.modelSpecs.single { it.provider == AiProvider.OPENAI && it.id == "whisper-1" }
         assertEquals(setOf(AiModelCapability.SPEECH_TO_TEXT), whisper.capabilities)
-        val configuration = catalog.modelConfigurations.single { it.id == AiModelConfiguration.Id("soniox-api-stt-rt-v6") }
-        assertEquals("soniox-api", configuration.connectionId.value)
-        assertEquals(false, catalog.connections.single { it.id == configuration.connectionId }.enabled)
+        val realtimeConfiguration = catalog.modelConfigurations.single {
+            it.id == AiModelConfiguration.Id("soniox-api-stt-rt-v6")
+        }
+        val asyncConfiguration = catalog.modelConfigurations.single {
+            it.id == AiModelConfiguration.Id("soniox-api-stt-async-v6")
+        }
+        assertEquals("soniox-api", realtimeConfiguration.connectionId.value)
+        assertEquals(realtimeConfiguration.connectionId, asyncConfiguration.connectionId)
+        assertEquals(false, catalog.connections.single { it.id == realtimeConfiguration.connectionId }.enabled)
         assertEquals(
             AiModelConfiguration.Id("openai-api-gpt-transcribe"),
             catalog.runtimeSelectionFor(AiRuntimeAssignment.Purpose.LIVE_TRANSCRIPTION)?.modelConfigurationId,

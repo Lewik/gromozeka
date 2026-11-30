@@ -51,7 +51,6 @@ class SonioxLiveTranscriptionLiveTest {
                 baseUrl = "https://stt-rt.soniox.com/transcribe-websocket",
                 apiKey = key,
                 model = model.providerModelId,
-                audioFormat = SonioxRealtimeAudioFormat.PCM_S16BE_16_KHZ_MONO,
                 languages = languages,
                 enableLanguageIdentification = true,
                 enableSpeakerDiarization = true,
