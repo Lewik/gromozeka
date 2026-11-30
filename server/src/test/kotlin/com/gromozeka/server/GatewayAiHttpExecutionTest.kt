@@ -1,7 +1,7 @@
 package com.gromozeka.server
 
 import com.gromozeka.domain.model.SecretRef
-import com.gromozeka.domain.model.UserProfile
+import com.gromozeka.domain.service.SpeechTranscriptionTarget
 import com.gromozeka.domain.model.ai.*
 import com.gromozeka.domain.repository.WorkerRequestRepository
 import com.gromozeka.domain.service.*
@@ -204,7 +204,7 @@ class GatewayAiHttpExecutionTest {
 
         override suspend fun call(runtime: ResolvedAiRuntime, workspaceRootPath: String?, request: AiRuntimeRequest): AiRuntimeResponse = error("Unused")
         override suspend fun embed(runtime: ResolvedAiRuntime, request: AiEmbeddingRequest): AiEmbeddingResponse = error("Unused")
-        override suspend fun transcribe(runtime: ResolvedAiRuntime?, localWhisperSettings: UserProfile.SpeechSettings.SpeechToText.LocalWhisper?, request: AiSpeechTranscriptionRequest): String = error("Unused")
+        override suspend fun transcribe(target: SpeechTranscriptionTarget, request: AiSpeechTranscriptionRequest): String = error("Unused")
         override suspend fun synthesize(runtime: ResolvedAiRuntime, request: AiSpeechSynthesisRequest): AiSpeechSynthesisResponse = error("Unused")
         override suspend fun readSubscriptionQuota(request: AiSubscriptionQuotaRequest): AiSubscriptionQuotaSnapshot = error("Unused")
     }

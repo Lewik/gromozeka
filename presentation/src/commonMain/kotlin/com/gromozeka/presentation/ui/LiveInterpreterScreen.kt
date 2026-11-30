@@ -70,14 +70,12 @@ fun LiveInterpreterScreen(
     val catalog by aiConfigurationProvider.snapshotFlow.collectAsState()
     fun modelsFor(purpose: AiRuntimeAssignment.Purpose) = catalog?.catalog?.modelConfigurations.orEmpty().filter { model ->
         val runtime = catalog?.resolveRuntimeIfAvailable(AiRuntimeSelection(model.id))
-        val allowedKinds = when (purpose) {
-            AiRuntimeAssignment.Purpose.LIVE_TRANSCRIPTION -> setOf(AiConnection.Kind.OPENAI_API, AiConnection.Kind.SONIOX_API)
-            AiRuntimeAssignment.Purpose.LIVE_TRANSLATION -> setOf(AiConnection.Kind.OPENAI_API)
-            else -> emptySet()
+        catalog?.supportsPurpose(model, purpose) == true && when (purpose) {
+            AiRuntimeAssignment.Purpose.LIVE_TRANSCRIPTION ->
+                runtime?.connection?.executionTarget == AiExecutionTarget.Server
+            AiRuntimeAssignment.Purpose.LIVE_TRANSLATION -> runtime != null
+            else -> false
         }
-        catalog?.supportsPurpose(model, purpose) == true &&
-            runtime?.connection?.kind in allowedKinds &&
-            runtime?.connection?.executionTarget == AiExecutionTarget.Server
     }
     val models = modelsFor(AiRuntimeAssignment.Purpose.LIVE_TRANSCRIPTION)
     val textModels = modelsFor(AiRuntimeAssignment.Purpose.LIVE_TRANSLATION)

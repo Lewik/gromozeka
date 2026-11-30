@@ -21,6 +21,7 @@ import com.gromozeka.domain.model.SecretRef
 import com.gromozeka.domain.model.ai.AiCatalog
 import com.gromozeka.domain.model.ai.AiCatalogSnapshot
 import com.gromozeka.domain.model.ai.AiConnection
+import com.gromozeka.domain.model.ai.AiExecutionTarget
 import com.gromozeka.domain.model.ai.AiModelCapability
 import com.gromozeka.domain.model.ai.AiModelConfiguration
 import com.gromozeka.domain.model.ai.AiModelSpec
@@ -177,7 +178,28 @@ class LiveTranslationScreenTest {
         onNodeWithText("Start").assertIsEnabled()
     }
 
-    private fun configuration(providerModelId: String = "gpt-transcribe", soniox: Boolean = false): AiConfigurationProvider {
+    @Test
+    fun `non OpenAI Worker model is selectable for text translation`() = runComposeUiTest {
+        val configuration = configuration(anthropicTranslation = true)
+        lateinit var controller: LiveInterpreterController
+        setContent {
+            val scope = rememberCoroutineScope()
+            controller = remember { LiveInterpreterController(FakeClient(), FakeMicrophone(), scope) }
+            DisposableEffect(controller) { onDispose { controller.cancel() } }
+            TranslationProvider(Translation(BundledTranslations.english)) {
+                MaterialTheme { Box(Modifier.size(1_200.dp, 800.dp)) { LiveInterpreterScreen(controller, configuration) } }
+            }
+        }
+
+        onNodeWithText("Translation model: Claude translation").assertIsEnabled()
+        onNodeWithText("Start").assertIsEnabled()
+    }
+
+    private fun configuration(
+        providerModelId: String = "gpt-transcribe",
+        soniox: Boolean = false,
+        anthropicTranslation: Boolean = false,
+    ): AiConfigurationProvider {
         val connection = AiConnection.OpenAiApi(AiConnection.Id("ui-openai"), "OpenAI", enabled = true,
             apiKey = SecretRef.EnvironmentVariable("OPENAI_API_KEY"))
         val model = AiModelConfiguration(AiModelConfiguration.Id("ui-model"), connection.id, providerModelId, "UI model")
@@ -193,16 +215,49 @@ class LiveTranslationScreenTest {
         val sonioxModel = AiModelConfiguration(AiModelConfiguration.Id("ui-soniox-model"), sonioxConnection.id,
             "stt-rt-v6", "Soniox model")
         val sonioxSpec = AiModelSpec("stt-rt-v6", AiProvider.SONIOX,
-            setOf(AiModelCapability.SPEECH_TO_TEXT, AiModelCapability.REALTIME_TRANSCRIPTION,
-                AiModelCapability.SPEAKER_DIARIZATION))
-        val assignments = (required + AiRuntimeAssignment.Purpose.LIVE_TRANSLATION).map {
-            AiRuntimeAssignment(it, AiRuntimeSelection(
-                if (soniox && it == AiRuntimeAssignment.Purpose.LIVE_TRANSCRIPTION) sonioxModel.id else model.id))
+            setOf(AiModelCapability.REALTIME_TRANSCRIPTION, AiModelCapability.SPEAKER_DIARIZATION))
+        val anthropicConnection = AiConnection.AnthropicApi(
+            AiConnection.Id("ui-anthropic"),
+            "Anthropic",
+            apiKey = SecretRef.EnvironmentVariable("ANTHROPIC_API_KEY"),
+            executionTarget = AiExecutionTarget.Worker("translation-worker"),
+        )
+        val anthropicModel = AiModelConfiguration(
+            AiModelConfiguration.Id("ui-anthropic-model"),
+            anthropicConnection.id,
+            "claude-opus-5-5",
+            "Claude translation",
+        )
+        val anthropicSpec = AiModelSpec(
+            "claude-opus-5-5",
+            AiProvider.ANTHROPIC,
+            setOf(AiModelCapability.TEXT_GENERATION, AiModelCapability.STRUCTURED_OUTPUT),
+            limits = AiModelSpec.Limits(textGeneration = AiModelSpec.Limits.TextGeneration(128_000)),
+        )
+        val assignments = (required + AiRuntimeAssignment.Purpose.LIVE_TRANSLATION).map { purpose ->
+            val selected = when {
+                soniox && purpose == AiRuntimeAssignment.Purpose.LIVE_TRANSCRIPTION -> sonioxModel.id
+                anthropicTranslation && purpose == AiRuntimeAssignment.Purpose.LIVE_TRANSLATION -> anthropicModel.id
+                else -> model.id
+            }
+            AiRuntimeAssignment(purpose, AiRuntimeSelection(selected))
         }
         val value = AiCatalogSnapshot(AiCatalog(
-            connections = if (soniox) listOf(connection, sonioxConnection) else listOf(connection),
-            modelSpecs = if (soniox) listOf(spec, sonioxSpec) else listOf(spec),
-            modelConfigurations = if (soniox) listOf(model, sonioxModel) else listOf(model),
+            connections = buildList {
+                add(connection)
+                if (soniox) add(sonioxConnection)
+                if (anthropicTranslation) add(anthropicConnection)
+            },
+            modelSpecs = buildList {
+                add(spec)
+                if (soniox) add(sonioxSpec)
+                if (anthropicTranslation) add(anthropicSpec)
+            },
+            modelConfigurations = buildList {
+                add(model)
+                if (soniox) add(sonioxModel)
+                if (anthropicTranslation) add(anthropicModel)
+            },
             runtimeAssignments = assignments,
             defaultAgentId = AgentDefinition.Id("ui-agent"),
         ), 0)

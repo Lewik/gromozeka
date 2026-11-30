@@ -1,7 +1,6 @@
 package com.gromozeka.application.service
 
 import com.gromozeka.domain.model.SpeechAudioFormat
-import com.gromozeka.domain.model.UserProfile
 import com.gromozeka.domain.model.AgentDefinition
 import com.gromozeka.domain.model.AiProvider
 import com.gromozeka.domain.model.Conversation
@@ -40,9 +39,11 @@ import com.gromozeka.domain.service.ConversationRuntimeWorkerTargetResolver
 import com.gromozeka.domain.service.DirectAiEmbeddingProvider
 import com.gromozeka.domain.service.DirectAiRuntimeProvider
 import com.gromozeka.domain.service.DirectAiSpeechToTextProvider
+import com.gromozeka.domain.service.DirectLocalSpeechToTextProvider
 import com.gromozeka.domain.service.DirectAiSubscriptionQuotaProvider
 import com.gromozeka.domain.service.DirectAiTextToSpeechProvider
 import com.gromozeka.domain.service.ResolvedAiRuntime
+import com.gromozeka.domain.service.SpeechTranscriptionTarget
 import com.gromozeka.domain.repository.TokenUsageStatisticsRepository
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
@@ -348,11 +349,13 @@ class TargetedAiExecutionTest {
         val runtimeProvider = RecordingDirectRuntimeProvider()
         val embeddingProvider = RecordingDirectEmbeddingProvider()
         val speechToTextProvider = RecordingDirectSpeechToTextProvider()
+        val localSpeechToTextProvider = RecordingDirectLocalSpeechToTextProvider()
         val textToSpeechProvider = RecordingDirectTextToSpeechProvider()
         val handler = DirectAiRequestResponseExecutionHandler(
             runtimeProvider = runtimeProvider,
             embeddingProvider = embeddingProvider,
             speechToTextProvider = speechToTextProvider,
+            localSpeechToTextProvider = localSpeechToTextProvider,
             textToSpeechProvider = textToSpeechProvider,
             subscriptionQuotaProviders = emptyList(),
             connectionModelsExecutor = com.gromozeka.domain.service.AiConnectionModelsExecutor { _, _ -> error("Unused model listing") },
@@ -361,8 +364,6 @@ class TargetedAiExecutionTest {
         val transcriptionRequest = AiSpeechTranscriptionRequest(
             audioData = byteArrayOf(1),
             format = SpeechAudioFormat.WAV_PCM_S16LE_MONO_16_KHZ,
-            engine = UserProfile.SpeechSettings.SpeechToText.Engine.OPENAI_API,
-            selection = selection,
             language = "en",
             prompt = null,
         )
@@ -378,7 +379,10 @@ class TargetedAiExecutionTest {
 
         assertSame(runtimeProvider.response, handler.call(runtime, null, request))
         assertSame(embeddingProvider.response, handler.embed(runtime, embeddingRequest))
-        assertEquals("transcript", handler.transcribe(runtime, null, transcriptionRequest))
+        assertEquals(
+            "transcript",
+            handler.transcribe(SpeechTranscriptionTarget.ConfiguredModel(runtime), transcriptionRequest),
+        )
         assertSame(textToSpeechProvider.response, handler.synthesize(runtime, synthesisRequest))
         assertEquals(listOf(transcriptionRequest), speechToTextProvider.requests)
         assertEquals(listOf(synthesisRequest), textToSpeechProvider.requests)
@@ -483,13 +487,19 @@ class TargetedAiExecutionTest {
         val requests = mutableListOf<AiSpeechTranscriptionRequest>()
 
         override suspend fun transcribe(
-            runtime: ResolvedAiRuntime?,
-            localWhisperSettings: UserProfile.SpeechSettings.SpeechToText.LocalWhisper?,
+            runtime: ResolvedAiRuntime,
             request: AiSpeechTranscriptionRequest,
         ): String {
             requests += request
             return "transcript"
         }
+    }
+
+    private class RecordingDirectLocalSpeechToTextProvider : DirectLocalSpeechToTextProvider {
+        override suspend fun transcribe(
+            settings: com.gromozeka.domain.model.UserProfile.SpeechSettings.SpeechToText.LocalWhisper,
+            request: AiSpeechTranscriptionRequest,
+        ): String = error("Unexpected local speech transcription")
     }
 
     private class RecordingDirectTextToSpeechProvider : DirectAiTextToSpeechProvider {
@@ -579,8 +589,7 @@ class TargetedAiExecutionTest {
 
         override suspend fun transcribe(
             target: ConversationRuntimeWorkerIdentity,
-            runtime: ResolvedAiRuntime?,
-            localWhisperSettings: UserProfile.SpeechSettings.SpeechToText.LocalWhisper?,
+            transcriptionTarget: SpeechTranscriptionTarget,
             request: AiSpeechTranscriptionRequest,
         ): String = "transcript"
 

@@ -243,11 +243,11 @@ class SpeechCaptureApplicationService(
         return SpeechCaptureRoute(sourceIdentity, source.inputId)
     }
 
-    private fun UserProfile.SpeechSettings.SpeechToText.processingTarget(): AiExecutionTarget = when (engine) {
-        UserProfile.SpeechSettings.SpeechToText.Engine.OPENAI_API ->
+    private fun UserProfile.SpeechSettings.SpeechToText.processingTarget(): AiExecutionTarget = when (backend) {
+        UserProfile.SpeechSettings.SpeechToText.Backend.CONFIGURED_MODEL ->
             aiConfigurationProvider.resolveAiRuntime(AiRuntimeAssignment.Purpose.SPEECH_TO_TEXT)
                 .connection.executionTarget
-        UserProfile.SpeechSettings.SpeechToText.Engine.LOCAL_WHISPER -> localWhisper.executionTarget
+        UserProfile.SpeechSettings.SpeechToText.Backend.LOCAL_WHISPER -> localWhisper.executionTarget
     }
 
     private suspend fun requireProcessingTarget(

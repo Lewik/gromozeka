@@ -2,7 +2,7 @@ package com.gromozeka.server
 
 import com.gromozeka.application.service.RuntimeCatalogTemplateApplicationService
 import com.gromozeka.domain.model.User
-import com.gromozeka.domain.model.UserProfile
+import com.gromozeka.domain.service.SpeechTranscriptionTarget
 import com.gromozeka.domain.model.SecretRef
 import com.gromozeka.domain.model.ai.*
 import com.gromozeka.domain.service.*
@@ -197,7 +197,7 @@ class AiConnectionModelsServiceTest {
         override suspend fun listModels(target: ConversationRuntimeWorkerIdentity, connection: AiConnection, deadline: Instant, actorUserId: User.Id): AiConnectionModels = error("Unexpected remote listing")
         override suspend fun call(target: ConversationRuntimeWorkerIdentity, runtime: ResolvedAiRuntime, workspaceRootPath: String?, request: AiRuntimeRequest): AiRuntimeResponse = error("No inference")
         override suspend fun embed(target: ConversationRuntimeWorkerIdentity, runtime: ResolvedAiRuntime, request: AiEmbeddingRequest): AiEmbeddingResponse = error("Unused")
-        override suspend fun transcribe(target: ConversationRuntimeWorkerIdentity, runtime: ResolvedAiRuntime?, localWhisperSettings: UserProfile.SpeechSettings.SpeechToText.LocalWhisper?, request: AiSpeechTranscriptionRequest): String = error("Unused")
+        override suspend fun transcribe(target: ConversationRuntimeWorkerIdentity, transcriptionTarget: SpeechTranscriptionTarget, request: AiSpeechTranscriptionRequest): String = error("Unused")
         override suspend fun synthesize(target: ConversationRuntimeWorkerIdentity, runtime: ResolvedAiRuntime, request: AiSpeechSynthesisRequest): AiSpeechSynthesisResponse = error("Unused")
         override suspend fun readSubscriptionQuota(target: ConversationRuntimeWorkerIdentity, request: AiSubscriptionQuotaRequest): AiSubscriptionQuotaSnapshot = error("Unused")
     }

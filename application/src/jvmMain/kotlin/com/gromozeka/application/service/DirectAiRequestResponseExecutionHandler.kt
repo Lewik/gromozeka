@@ -4,7 +4,6 @@ import com.gromozeka.domain.model.ai.AiRuntimeRequest
 import com.gromozeka.domain.model.ai.AiRuntimeResponse
 import com.gromozeka.domain.model.ai.AiSubscriptionQuotaRequest
 import com.gromozeka.domain.model.ai.AiSubscriptionQuotaSnapshot
-import com.gromozeka.domain.model.UserProfile
 import com.gromozeka.domain.service.AiEmbeddingRequest
 import com.gromozeka.domain.service.AiEmbeddingResponse
 import com.gromozeka.domain.service.AiRequestResponseExecutionHandler
@@ -14,9 +13,11 @@ import com.gromozeka.domain.service.AiSpeechTranscriptionRequest
 import com.gromozeka.domain.service.DirectAiEmbeddingProvider
 import com.gromozeka.domain.service.DirectAiRuntimeProvider
 import com.gromozeka.domain.service.DirectAiSpeechToTextProvider
+import com.gromozeka.domain.service.DirectLocalSpeechToTextProvider
 import com.gromozeka.domain.service.DirectAiSubscriptionQuotaProvider
 import com.gromozeka.domain.service.DirectAiTextToSpeechProvider
 import com.gromozeka.domain.service.ResolvedAiRuntime
+import com.gromozeka.domain.service.SpeechTranscriptionTarget
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.stereotype.Service
 
@@ -29,6 +30,7 @@ class DirectAiRequestResponseExecutionHandler(
     private val runtimeProvider: DirectAiRuntimeProvider,
     private val embeddingProvider: DirectAiEmbeddingProvider,
     private val speechToTextProvider: DirectAiSpeechToTextProvider,
+    private val localSpeechToTextProvider: DirectLocalSpeechToTextProvider,
     private val textToSpeechProvider: DirectAiTextToSpeechProvider,
     private val subscriptionQuotaProviders: List<DirectAiSubscriptionQuotaProvider>,
     private val connectionModelsExecutor: com.gromozeka.domain.service.AiConnectionModelsExecutor,
@@ -56,11 +58,12 @@ class DirectAiRequestResponseExecutionHandler(
         embeddingProvider.embed(runtime, request)
 
     override suspend fun transcribe(
-        runtime: ResolvedAiRuntime?,
-        localWhisperSettings: UserProfile.SpeechSettings.SpeechToText.LocalWhisper?,
+        target: SpeechTranscriptionTarget,
         request: AiSpeechTranscriptionRequest,
-    ): String =
-        speechToTextProvider.transcribe(runtime, localWhisperSettings, request)
+    ): String = when (target) {
+        is SpeechTranscriptionTarget.ConfiguredModel -> speechToTextProvider.transcribe(target.runtime, request)
+        is SpeechTranscriptionTarget.LocalWhisper -> localSpeechToTextProvider.transcribe(target.settings, request)
+    }
 
     override suspend fun synthesize(
         runtime: ResolvedAiRuntime,

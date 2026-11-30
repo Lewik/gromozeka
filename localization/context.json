@@ -2290,7 +2290,7 @@
       "domain/src/commonMain/kotlin/com/gromozeka/domain/model/ai/AiRuntimeAssignment.kt:172",
       "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/AiCatalogSettings.kt:404"
     ],
-    "description": "Help text under this workflow/stage model selector. This entry configures the model used for Speech-to-text: Remote speech recognition model used when STT engine is OpenAI API. It is application workflow metadata, not an instruction to translate or execute as a Prompt. This workflow requires an explicit model assignment and has no parent workflow model fallback.",
+    "description": "Help text under this workflow/stage model selector. This entry configures the model used for Speech-to-text: Speech recognition model used by the configured-model STT backend. It is application workflow metadata, not an instruction to translate or execute as a Prompt. This workflow requires an explicit model assignment and has no parent workflow model fallback.",
     "args": []
   },
   "ai.runtime.purpose.speech_to_text.label": {
@@ -2298,7 +2298,7 @@
       "domain/src/commonMain/kotlin/com/gromozeka/domain/model/ai/AiRuntimeAssignment.kt:171",
       "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/AiCatalogSettings.kt:402"
     ],
-    "description": "Name of the runtime model-assignment workflow/stage. This entry configures the model used for Speech-to-text: Remote speech recognition model used when STT engine is OpenAI API. It is application workflow metadata, not an instruction to translate or execute as a Prompt. This workflow requires an explicit model assignment and has no parent workflow model fallback.",
+    "description": "Name of the runtime model-assignment workflow/stage. This entry configures the model used for Speech-to-text: Speech recognition model used by the configured-model STT backend. It is application workflow metadata, not an instruction to translate or execute as a Prompt. This workflow requires an explicit model assignment and has no parent workflow model fallback.",
     "args": []
   },
   "ai.runtime.purpose.suggested_replies.description": {
@@ -12088,7 +12088,7 @@
     "source": [
       "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/SettingsPanel.kt:506"
     ],
-    "description": "Dropdown label selecting the physical origin of recorded audio independently of the speech recognition engine.",
+    "description": "Dropdown label selecting the physical origin of recorded audio independently of the speech recognition backend.",
     "args": [],
     "literal": "Audio source"
   },
@@ -12201,13 +12201,13 @@
     "args": [],
     "literal": "CBOR is the normal binary transport. JSON is useful when debugging WebSocket frames."
   },
-  "settingsUi.chooseTheTranscriptionEngineIndependentlyFromTheDevice": {
+  "settingsUi.chooseTheTranscriptionBackendIndependentlyFromTheDevice": {
     "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/SettingsPanel.kt:410"
+      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/SettingsPanel.kt:375"
     ],
-    "description": "Explains that the speech recognition engine and the physical audio recording device are independent choices.",
+    "description": "Explains that the speech recognition backend and the physical audio recording device are independent choices.",
     "args": [],
-    "literal": "Choose the transcription engine independently from the device that records audio."
+    "literal": "Choose the transcription backend independently from the device that records audio."
   },
   "settingsUi.chooseWhoDecidesPhraseBoundariesProviderVADIs": {
     "source": [
@@ -12690,7 +12690,7 @@
     "source": [
       "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/SettingsPanel.kt:416"
     ],
-    "description": "Speech recognition engine option using locally hosted Whisper rather than a hosted speech API. Local does not necessarily mean the UI device: execution target is selected separately.",
+    "description": "Speech recognition backend option using locally hosted Whisper rather than a configured AI model. Local does not necessarily mean the UI device: execution target is selected separately.",
     "args": [],
     "literal": "Local Whisper"
   },
@@ -12745,13 +12745,13 @@
     "args": [],
     "literal": "One central model configuration used by the native WebSearch and WebFetch proxies."
   },
-  "settingsUi.openaiAPI": {
+  "settingsUi.configuredModel": {
     "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/SettingsPanel.kt:415"
+      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/SettingsPanel.kt:381"
     ],
-    "description": "Speech recognition engine option using the OpenAI API; preserve the provider's product name.",
+    "description": "Speech recognition backend option that uses the model assigned to the Speech-to-text purpose in the AI catalog.",
     "args": [],
-    "literal": "OpenAI API"
+    "literal": "Configured AI model"
   },
   "settingsUi.openaiHostedWebSearch": {
     "source": [
@@ -13807,7 +13807,7 @@
     "terminologyNotes": "Provider VAD means voice activity detection performed by the configured speech service. Translate the concept consistently and retain or expand VAD according to locale conventions."
   },
   "voice.providerRequiresOpenAi": {
-    "description": "Provider VAD requires both the OpenAI API speech-to-text engine and an OpenAI API connection. Do not confuse the API with an OpenAI Subscription connection.",
+    "description": "Provider VAD requires both the configured-model speech-to-text backend and an OpenAI API connection. Do not confuse the API with an OpenAI Subscription connection.",
     "source": [
       "presentation/src/commonMain/kotlin/com/gromozeka/presentation/services/translation/SpeechAvailabilityTranslation.kt:11"
     ],

@@ -6,7 +6,7 @@ import com.gromozeka.application.service.AI_TOOL_EXECUTION_WORKER_ID_FIELD
 import com.gromozeka.application.service.AutoApproveToolApprovalService
 import com.gromozeka.application.service.ParallelToolExecutor
 import com.gromozeka.domain.model.Conversation
-import com.gromozeka.domain.model.UserProfile
+import com.gromozeka.domain.service.SpeechTranscriptionTarget
 import com.gromozeka.domain.model.ai.AiRuntimeRequest
 import com.gromozeka.domain.model.ai.AiRuntimeResponse
 import com.gromozeka.domain.model.ai.AiSubscriptionQuotaRequest
@@ -309,8 +309,7 @@ private object UnusedAiRequestResponseHandler : AiRequestResponseExecutionHandle
         error("Unused embedding call")
 
     override suspend fun transcribe(
-        runtime: ResolvedAiRuntime?,
-        localWhisperSettings: UserProfile.SpeechSettings.SpeechToText.LocalWhisper?,
+        target: SpeechTranscriptionTarget,
         request: AiSpeechTranscriptionRequest,
     ): String =
         error("Unused speech transcription")

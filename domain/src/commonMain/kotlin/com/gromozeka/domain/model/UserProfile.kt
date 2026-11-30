@@ -56,7 +56,7 @@ data class UserProfile(
         @Serializable
         data class SpeechToText(
             val enabled: Boolean = false,
-            val engine: Engine = Engine.OPENAI_API,
+            val backend: Backend = Backend.CONFIGURED_MODEL,
             val mainLanguageCode: String = "en",
             val audioSource: SpeechAudioSource = SpeechAudioSource.CurrentClient,
             val localWhisper: LocalWhisper = LocalWhisper(),
@@ -66,8 +66,8 @@ data class UserProfile(
             }
 
             @Serializable
-            enum class Engine {
-                OPENAI_API,
+            enum class Backend {
+                CONFIGURED_MODEL,
                 LOCAL_WHISPER,
             }
 

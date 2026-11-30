@@ -167,7 +167,7 @@ class SdkWorkerExecutionTest {
             override suspend fun call(runtime: ResolvedAiRuntime, workspaceRootPath: String?, request: AiRuntimeRequest): AiRuntimeResponse =
                 provider.getRuntime(runtime, workspaceRootPath).call(request)
             override suspend fun embed(runtime: ResolvedAiRuntime, request: AiEmbeddingRequest): AiEmbeddingResponse = error("Unused")
-            override suspend fun transcribe(runtime: ResolvedAiRuntime?, localWhisperSettings: UserProfile.SpeechSettings.SpeechToText.LocalWhisper?, request: AiSpeechTranscriptionRequest): String = error("Unused")
+            override suspend fun transcribe(target: com.gromozeka.domain.service.SpeechTranscriptionTarget, request: AiSpeechTranscriptionRequest): String = error("Unused")
             override suspend fun synthesize(runtime: ResolvedAiRuntime, request: AiSpeechSynthesisRequest): AiSpeechSynthesisResponse = error("Unused")
             override suspend fun readSubscriptionQuota(request: AiSubscriptionQuotaRequest): AiSubscriptionQuotaSnapshot = error("Unused")
         }

@@ -34,7 +34,7 @@ class DesktopLocalWhisperSpeechToTextServiceTest {
     }
 
     @Test
-    fun `is unavailable when another speech-to-text engine is selected`() {
+    fun `is unavailable when another speech-to-text backend is selected`() {
         val service = DesktopLocalWhisperSpeechToTextService(TestSettingsService(Settings()))
 
         assertFalse(service.isEnabled())
@@ -47,7 +47,7 @@ class DesktopLocalWhisperSpeechToTextServiceTest {
                 speechSettings = UserProfile.SpeechSettings(
                     speechToText = UserProfile.SpeechSettings.SpeechToText(
                         enabled = true,
-                        engine = UserProfile.SpeechSettings.SpeechToText.Engine.LOCAL_WHISPER,
+                        backend = UserProfile.SpeechSettings.SpeechToText.Backend.LOCAL_WHISPER,
                         localWhisper = UserProfile.SpeechSettings.SpeechToText.LocalWhisper(
                             executionTarget = target
                         ),
