@@ -24,9 +24,13 @@ data class AiContextInspection(
     enum class Precision { PROVIDER_COUNT, REFERENCE_MODEL_ESTIMATE, USAGE_CALIBRATED_ESTIMATE, ESTIMATE }
 }
 
+class AiRequestTokenEstimationUnavailableException(message: String) : IllegalStateException(message)
+
 /** Input and output must use the same projection and scale; change id when either changes. */
 interface AiRequestTokenEstimator {
     val id: String
+    /** Portable projection identity; change it when [providerStateTokens] semantics change. */
+    val portableEstimatorId: String get() = AiRequestTokenEstimate.id
     fun input(request: AiRuntimeRequest): Int
     fun output(messages: List<AiAssistantMessage>): Int
 
@@ -36,6 +40,8 @@ interface AiRequestTokenEstimator {
 
 /** Portable request projection with an overridable provider-state estimate. */
 abstract class PortableAiRequestTokenEstimator : AiRequestTokenEstimator {
+    final override val portableEstimatorId: String get() = id
+
     final override fun input(request: AiRuntimeRequest): Int =
         AiRequestTokenEstimate.input(request, ::providerStateTokens)
 

@@ -224,7 +224,7 @@ class ConversationCompactionService internal constructor(
         val pins = preparationScope.pinPrompts(conversation)
         val inspectionRequest = request.copy(systemPrompts = request.systemPrompts + pins, messages = textCompactions.materializeSnapshot(conversation.id, inspectionWindow))
         val tokenEstimator = runtimes.getRuntime(agent.runtimeSelection, null).tokenEstimator
-        val estimate = AiContextMeasurement.portableInspection(resolved, inspectionRequest)?.inputTokens
+        val estimate = AiContextMeasurement.portableInspection(resolved, inspectionRequest, tokenEstimator)?.inputTokens
             ?: AiRequestTokenEstimate.input(
                 inspectionRequest.copy(messages = inspectionRequest.projectedMessages(resolved.connection.kind)),
                 tokenEstimator::providerStateTokens,
@@ -410,7 +410,7 @@ class ConversationCompactionService internal constructor(
     }
 
     private suspend fun inspectContext(resolved: ResolvedAiRuntime, runtime: AiRuntime, request: AiRuntimeRequest): AiContextInspection {
-        AiContextMeasurement.portableInspection(resolved, request)?.let { return it }
+        AiContextMeasurement.portableInspection(resolved, request, runtime.tokenEstimator)?.let { return it }
         val policy = resolved.modelConfiguration.compaction.tokenCounting
         val projected = request.copy(messages = request.projectedMessages(resolved.connection.kind))
         fun local() = AiContextInspection(

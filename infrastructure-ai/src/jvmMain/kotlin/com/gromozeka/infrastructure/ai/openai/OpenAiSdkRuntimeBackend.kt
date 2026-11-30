@@ -91,6 +91,14 @@ internal class OpenAiSdkRuntimeBackend(
         supportsDetachedNativeCompaction = connection.kind == AiConnection.Kind.OPENAI_API,
     )
 
+    override fun tokenEstimator(runtime: ResolvedAiRuntime): AiRequestTokenEstimator =
+        if (runtime.connection.kind == AiConnection.Kind.OPENAI_API) OpenAiProviderStateTokenEstimator(
+            provider = runtime.connection.kind.name,
+            connectionId = runtime.connection.id.value,
+            modelConfigurationId = runtime.modelConfiguration.id.value,
+            modelName = runtime.modelConfiguration.providerModelId,
+        ) else super.tokenEstimator(runtime)
+
     override fun createRuntime(
         runtime: ResolvedAiRuntime,
         workspaceRootPath: String?

@@ -230,9 +230,11 @@ class ConversationCompactionServiceTest {
                 else -> Mockito.RETURNS_DEFAULTS.answer(invocation)
             }
         }
+        val estimator = AiRequestTokenEstimate
         val direct = Mockito.mock(DirectAiRuntimeProvider::class.java) { invocation ->
             when (invocation.method.name) {
                 "capabilities" -> AiRuntimeCapabilities()
+                "tokenEstimator" -> estimator
                 "getRuntime" -> error("The Server must not execute a Worker model")
                 else -> Mockito.RETURNS_DEFAULTS.answer(invocation)
             }
@@ -246,6 +248,7 @@ class ConversationCompactionServiceTest {
         val provider = TargetedAiRuntimeProvider(direct, f.configurations, targets, listOf(client),
             Mockito.mock(AiUsageRecorder::class.java), Mockito.mock(com.gromozeka.domain.repository.IdentityRepository::class.java))
         f.routedRuntime = provider.getRuntime(f.selection, null)
+        assertSame(estimator, requireNotNull(f.routedRuntime).tokenEstimator)
         assertNull(f.apply())
         assertEquals(0, resolutions)
         requireNotNull(f.routedRuntime).call(f.request)
@@ -268,6 +271,7 @@ class ConversationCompactionServiceTest {
         assertEquals(listOf(tail.id), counted.messages.map { it.id })
         assertFalse(counted.toString().contains("private-ciphertext"))
         assertEquals(1, f.counterCalls)
+        assertTrue(f.providerStateEstimates > 0)
     }
 
     private class Fixture(threshold: Int?, native: Boolean = false) {
@@ -301,6 +305,7 @@ class ConversationCompactionServiceTest {
         var counterRequest: AiRuntimeRequest? = null
         var counterResolved: ResolvedAiRuntime? = null
         var counterFailure: Exception? = null
+        var providerStateEstimates = 0
         var textCompactionCalls = 0
         var nativeCalls = 0
         var nativeRequest: AiRuntimeRequest? = null
@@ -314,6 +319,12 @@ class ConversationCompactionServiceTest {
         var committed: Conversation.Message? = null
         val provider = object : AiRuntime {
             override val capabilities = AiRuntimeCapabilities(supportsNativeCompaction = native, supportsDetachedNativeCompaction = native)
+            override val tokenEstimator = object : AiRequestTokenEstimator by AiRequestTokenEstimate {
+                override fun providerStateTokens(checkpoint: Checkpoint): Int {
+                    providerStateEstimates++
+                    return AiRequestTokenEstimate.providerStateTokens(checkpoint)
+                }
+            }
             override suspend fun inspectContext(request: AiRuntimeRequest, allowProviderCount: Boolean): AiContextInspection {
                 inspections++; order += "inspect"; countPermissions += allowProviderCount
                 countFailure?.let { throw it }

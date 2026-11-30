@@ -3,11 +3,13 @@ package com.gromozeka.infrastructure.ai.openai.subscription
 import com.gromozeka.domain.model.ai.AiContextInspection
 import com.gromozeka.domain.model.ai.AiConnection
 import com.gromozeka.domain.model.ai.AiModelConfiguration
+import com.gromozeka.domain.model.ai.AiRequestTokenEstimator
 import com.gromozeka.domain.model.ai.AiRuntimeCapabilities
 import com.gromozeka.domain.model.ai.AiRuntimeRequest
 import com.gromozeka.domain.model.ai.AiRuntimeResponse
 import com.gromozeka.domain.service.AiRuntime
 import com.gromozeka.domain.service.ResolvedAiRuntime
+import com.gromozeka.infrastructure.ai.openai.OpenAiProviderStateTokenEstimator
 import com.gromozeka.infrastructure.ai.runtime.AiRuntimeBackend
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -35,6 +37,13 @@ class OpenAiSubscriptionRuntimeBackend(
         modelConfiguration: AiModelConfiguration,
     ): AiRuntimeCapabilities = AiRuntimeCapabilities(supportsNativeCompaction = true, supportsDetachedNativeCompaction = true)
 
+    override fun tokenEstimator(runtime: ResolvedAiRuntime): AiRequestTokenEstimator = OpenAiProviderStateTokenEstimator(
+        provider = runtime.connection.kind.name,
+        connectionId = runtime.connection.id.value,
+        modelConfigurationId = runtime.modelConfiguration.id.value,
+        modelName = runtime.modelConfiguration.providerModelId,
+    )
+
     override fun createRuntime(
         runtime: ResolvedAiRuntime,
         workspaceRootPath: String?,
@@ -54,6 +63,7 @@ class OpenAiSubscriptionRuntimeBackend(
             responseMapper = responseMapper,
             webSearch = webSearch,
             compaction = compaction,
+            tokenEstimator = tokenEstimator(runtime),
         )
     }
 }
@@ -69,6 +79,7 @@ private class Runtime(
     private val responseMapper: OpenAiSubscriptionResponseMapper,
     private val webSearch: OpenAiSubscriptionWebSearch,
     private val compaction: OpenAiSubscriptionCompaction,
+    override val tokenEstimator: AiRequestTokenEstimator,
 ) : AiRuntime {
     private val modelConfigurationId get() = configuration.id.value
     private val modelName get() = configuration.providerModelId

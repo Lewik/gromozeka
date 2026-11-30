@@ -14,15 +14,20 @@ internal object AiContextMeasurements {
 
     fun record(runtime: ResolvedAiRuntime, request: AiRuntimeRequest, response: AiRuntimeResponse,
         estimator: AiRequestTokenEstimator = AiRequestTokenEstimate): AiRuntimeResponse {
-        val measurement = try {
-            AiContextMeasurement.capture(runtime, request, response, estimator)
-        } catch (error: SerializationException) {
+        fun preserveWithoutCalibration(error: Exception): AiRuntimeResponse {
             log.warn {
-                "AI context estimate serialization failed; preserving provider response without calibration: " +
+                "AI context estimate unavailable; preserving provider response without calibration: " +
                     "connection=${runtime.connection.id.value}, configuration=${runtime.modelConfiguration.id.value}, " +
                     "error=${error.javaClass.simpleName}"
             }
             return response
+        }
+        val measurement = try {
+            AiContextMeasurement.capture(runtime, request, response, estimator)
+        } catch (error: SerializationException) {
+            return preserveWithoutCalibration(error)
+        } catch (error: AiRequestTokenEstimationUnavailableException) {
+            return preserveWithoutCalibration(error)
         } ?: return response
         return response.copy(messages = response.messages.mapIndexed { index, message ->
             if (index == response.messages.lastIndex) message.copy(metadata = message.metadata +

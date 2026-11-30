@@ -226,6 +226,35 @@ class OpenAiResponsesCompactionTest {
         }
     }
 
+    @Test
+    fun `local estimate treats retained base64 images as image modalities`() = runBlocking {
+        val encoded = "a".repeat(100_000)
+        val images = (0 until 4).joinToString(",") {
+            """{"type":"input_image","image_url":"data:image/png;base64,$encoded","detail":"auto"}"""
+        }
+        val retained = """{"type":"message","id":"retained-images","role":"user","status":"completed","content":[{"type":"input_text","text":"Describe the screenshots"},$images]}"""
+        SdkHttpTestServer(compactedResponse(retained, COMPACT)).use { server ->
+            val backend = OpenAiSdkRuntimeBackend(OpenAiSdkClientFactory(Sources, httpClients),
+                admission = TestAiAdmission(), responsesContinuations = OpenAiResponsesContinuations())
+            val provider = RoutingAiRuntimeProvider(listOf(backend))
+            val resolved = resolved(connection("${server.origin}/api/llm"))
+            val runtime = provider.getRuntime(resolved, null)
+            val original = request(listOf(text("old")))
+            val compacted = runtime.compact(original.copy(options = original.options.copy(usagePurpose = "CONTEXT_COMPACTION")))
+            val stored = persist(compacted)
+            val continued = request(stored + text("continue"))
+
+            val inspection = runtime.inspectContext(continued, allowProviderCount = false)
+            val detachedEstimate = provider.tokenEstimator(resolved).input(continued)
+
+            assertEquals(AiContextInspection.Precision.ESTIMATE, inspection.precision)
+            assertTrue(inspection.inputTokens in 40_000..41_000)
+            assertEquals(inspection.inputTokens, detachedEstimate)
+            val replay = jsonMapper().writeValueAsString(mapper.toCreateParams(MODEL, false, continued).input().get().asResponse())
+            assertTrue(replay.contains("data:image/png;base64,$encoded"), "Token estimation must not rewrite retained replay")
+        }
+    }
+
     private fun parse(body: String) = mapper.toRuntimeResponse(jsonMapper().readValue(body, Response::class.java), AiModelConfiguration.AssistantResponseFormat.TEXT)
 
     private fun request(messages: List<Message>, threadId: String = "thread") = AiRuntimeRequest(

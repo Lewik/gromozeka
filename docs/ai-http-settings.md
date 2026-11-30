@@ -178,6 +178,9 @@ The executor is selected before execution:
   Other profiles use text compaction. The adapter's decoded-opaque estimate
   is calibrated to scoped usage; it is not a provider token count. Native replay
   may retain raw items according to its protocol, independently of text policy.
+  OpenAI provider-state estimation distinguishes reasoning from compaction blobs
+  and counts retained images as image modalities rather than Base64 text. Retained
+  file or audio payloads require provider counting instead of a fabricated local count.
 - OpenAI SIWC: the official public Responses endpoint is used with its fixed
   streaming/stateless policy. Provider count and native compact are currently
   disabled for this adapter; context inspection uses calibrated local measurement

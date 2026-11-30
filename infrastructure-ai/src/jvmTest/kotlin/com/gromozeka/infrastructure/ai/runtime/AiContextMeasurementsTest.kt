@@ -2,6 +2,7 @@ package com.gromozeka.infrastructure.ai.runtime
 
 import com.gromozeka.domain.model.*
 import com.gromozeka.domain.model.ai.*
+import com.gromozeka.domain.service.AiContextMeasurement
 import com.gromozeka.domain.service.ResolvedAiRuntime
 import com.gromozeka.domain.service.AiRuntime
 import kotlinx.coroutines.flow.flowOf
@@ -38,6 +39,46 @@ class AiContextMeasurementsTest {
             messages = next.messages + user("next", "New user input"))
         assertEquals(120 + AiRequestTokenEstimate.input(grown) - AiRequestTokenEstimate.input(next),
             AiContextMeasurements.calibrate(runtime, grown, estimate(grown)).inputTokens)
+    }
+
+    @Test fun portableCalibrationUsesTheProviderStateEstimatorThatCreatedIt() {
+        val estimator = object : PortableAiRequestTokenEstimator() {
+            override val id = "portable-test+provider-state-v1"
+            override fun providerStateTokens(
+                checkpoint: Conversation.Message.ContentItem.ContextCompactionResult,
+            ): Int = 10
+        }
+        val checkpoint = Conversation.Message.ContentItem.ContextCompactionResult(
+            payload = Conversation.Message.ContentItem.ContextCompactionResult.Payload.OpaqueProviderState(
+                buildJsonObject { put("blob", "A".repeat(100_000)) },
+            ),
+            origin = Conversation.Message.ContentItem.ContextCompactionResult.Origin.PROVIDER_AUTO,
+            coverage = Conversation.Message.ContentItem.ContextCompactionResult.Coverage.ALL_PREVIOUS,
+            providerScope = Conversation.Message.ContentItem.ContextCompactionResult.ProviderScope(
+                AiConnection.Kind.CLAUDE_CODE.name, "gateway", "configuration", "model",
+            ),
+        )
+        val nativeRuntime = runtime.copy(
+            connection = AiConnection.ClaudeCode(
+                AiConnection.Id("gateway"),
+                "Gateway",
+                executionTarget = AiExecutionTarget.Worker("worker"),
+            ),
+            modelSpec = runtime.modelSpec.copy(provider = AiProvider.ANTHROPIC),
+        )
+        val checkpointMessage = initial.messages.single().copy(
+            id = Conversation.Message.Id("checkpoint"),
+            role = Conversation.Message.Role.ASSISTANT,
+            content = listOf(checkpoint),
+        )
+        val measuredRequest = AiContextMeasurement.prepare(nativeRuntime, initial.copy(
+            messages = listOf(checkpointMessage, initial.messages.single()),
+        ))
+        val recorded = AiContextMeasurements.record(nativeRuntime, measuredRequest, response, estimator)
+        val next = measuredRequest.copy(messages = measuredRequest.messages + persisted(recorded))
+
+        assertEquals(120, AiContextMeasurement.portableInspection(nativeRuntime, next, estimator)?.inputTokens)
+        assertNull(AiContextMeasurement.portableInspection(nativeRuntime, next))
     }
 
     @Test fun modelThreadAndSourceChangesDiscardTheOldCalibration() {
@@ -152,6 +193,25 @@ class AiContextMeasurementsTest {
         assertSame(response, AiContextMeasurements.record(runtime, unencodable, response))
     }
 
+    @Test fun unavailableProviderStateEstimatePreservesTheProviderResponse() {
+        val estimator = object : PortableAiRequestTokenEstimator() {
+            override val id = "unavailable-provider-state"
+            override fun providerStateTokens(
+                checkpoint: Conversation.Message.ContentItem.ContextCompactionResult,
+            ): Int = throw AiRequestTokenEstimationUnavailableException("unsupported retained media")
+        }
+        val checkpoint = Conversation.Message.ContentItem.ContextCompactionResult(
+            payload = Conversation.Message.ContentItem.ContextCompactionResult.Payload.OpaqueProviderState(
+                buildJsonObject { put("unsupported", true) },
+            ),
+            origin = Conversation.Message.ContentItem.ContextCompactionResult.Origin.PROVIDER_AUTO,
+            coverage = Conversation.Message.ContentItem.ContextCompactionResult.Coverage.ALL_PREVIOUS,
+        )
+        val request = initial.copy(messages = listOf(initial.messages.single().copy(content = listOf(checkpoint))))
+
+        assertSame(response, AiContextMeasurements.record(runtime, request, response, estimator))
+    }
+
     @Test fun imageBase64DoesNotBecomePortableTextTokens() {
         fun request(data: String) = initial.copy(messages = listOf(initial.messages.single().copy(content = listOf(
             Conversation.Message.ContentItem.ToolResult(
@@ -185,10 +245,12 @@ class AiContextMeasurementsTest {
     @Test fun damagedCurrentMetadataIsNotSilentlyTreatedAsLegacy() {
         val stored = persisted(AiContextMeasurements.record(runtime, initial, response))
         val measurement = stored.providerMetadata.getValue("gromozekaContextMeasurement").jsonObject
-        val broken = stored.copy(providerMetadata = JsonObject(stored.providerMetadata +
-            ("gromozekaContextMeasurement" to JsonObject(measurement - "estimatorId"))))
-        val next = initial.copy(messages = initial.messages + broken)
-        assertFailsWith<SerializationException> { AiContextMeasurements.calibrate(runtime, next, estimate(next)) }
+        for (missing in listOf("estimatorId", "portableEstimatorId")) {
+            val broken = stored.copy(providerMetadata = JsonObject(stored.providerMetadata +
+                ("gromozekaContextMeasurement" to JsonObject(measurement - missing))))
+            val next = initial.copy(messages = initial.messages + broken)
+            assertFailsWith<SerializationException> { AiContextMeasurements.calibrate(runtime, next, estimate(next)) }
+        }
     }
 
     @Test fun ordinaryUsageSupportsServerSidePortableInspectionWithoutCallingTheRuntime() = runBlocking {

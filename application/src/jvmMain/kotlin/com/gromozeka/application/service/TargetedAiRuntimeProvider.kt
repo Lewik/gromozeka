@@ -6,6 +6,7 @@ import com.gromozeka.domain.model.User
 import com.gromozeka.domain.repository.IdentityRepository
 import com.gromozeka.domain.tool.TOOL_CONTEXT_USER_ID
 import com.gromozeka.domain.model.ai.AiRuntimeCapabilities
+import com.gromozeka.domain.model.ai.AiRequestTokenEstimator
 import com.gromozeka.domain.model.ai.AiRuntimeRequest
 import com.gromozeka.domain.model.ai.AiRuntimeResponse
 import com.gromozeka.domain.model.ai.AiRuntimeSelection
@@ -64,6 +65,7 @@ class TargetedAiRuntimeProvider(
                     runtime = runtime,
                     workerId = ConversationRuntimeWorkerId(target.workerId),
                     capabilities = directProvider.capabilities(runtime),
+                    tokenEstimator = directProvider.tokenEstimator(runtime),
                 )
             }
         }
@@ -76,6 +78,8 @@ class TargetedAiRuntimeProvider(
     ) : AiRuntime {
         override val capabilities: AiRuntimeCapabilities
             get() = delegate.capabilities
+        override val tokenEstimator: AiRequestTokenEstimator
+            get() = delegate.tokenEstimator
 
         override suspend fun inspectContext(request: AiRuntimeRequest, allowProviderCount: Boolean): AiContextInspection {
             requireAiPermission(request)
@@ -121,6 +125,7 @@ class TargetedAiRuntimeProvider(
         private val runtime: com.gromozeka.domain.service.ResolvedAiRuntime,
         private val workerId: ConversationRuntimeWorkerId,
         override val capabilities: AiRuntimeCapabilities,
+        override val tokenEstimator: AiRequestTokenEstimator,
     ) : AiRuntime {
         override suspend fun inspectContext(request: AiRuntimeRequest, allowProviderCount: Boolean): AiContextInspection {
             val target = workerTargetResolver.requireRegistered(workerId, ConversationRuntimeCapability.AI_REQUEST_RESPONSE)

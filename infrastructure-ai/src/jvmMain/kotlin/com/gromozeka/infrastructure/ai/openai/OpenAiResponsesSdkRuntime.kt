@@ -108,6 +108,12 @@ internal class OpenAiResponsesSdkRuntime(
         supportsNativeCompaction = provider.supportsNativeCompaction,
         supportsDetachedNativeCompaction = provider.supportsDetachedNativeCompaction,
     )
+    override val tokenEstimator = OpenAiProviderStateTokenEstimator(
+        provider = provider.providerScope,
+        connectionId = connectionId,
+        modelConfigurationId = modelConfigurationId,
+        modelName = modelName,
+    )
     private val log = KLoggers.logger(this)
 
     override suspend fun inspectContext(request: AiRuntimeRequest, allowProviderCount: Boolean): AiContextInspection {

@@ -10,9 +10,9 @@ import com.gromozeka.domain.model.ai.AiRequestTokenEstimate
 import com.gromozeka.domain.model.ai.AiRuntimeRequest
 import com.gromozeka.domain.model.ai.AiRuntimeResponse
 import com.gromozeka.domain.model.ai.AiStepOutcome
+import com.gromozeka.infrastructure.ai.openai.OpenAiProviderStateTokenEstimate
 import klog.KLoggers
 import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -106,6 +106,7 @@ class OpenAiSubscriptionCompaction(
         return response.copy(providerMetadata = response.providerMetadata + mapOf(
             CONTEXT_TOKENS_KEY to usage.totalTokens.toLong(),
             CONTEXT_ESTIMATE_KEY to estimateRequestTokens(requestBody.copy(input = requestBody.input + output)),
+            CONTEXT_ESTIMATOR_KEY to CONTEXT_ESTIMATOR_ID,
         ))
     }
 
@@ -124,6 +125,7 @@ class OpenAiSubscriptionCompaction(
                 metadata["modelConfigurationId"] == JsonPrimitive(modelConfigurationId) &&
                 metadata["model"] == JsonPrimitive(request.model) &&
                 threadId != null && metadata[com.gromozeka.domain.model.ai.AI_REPLAY_THREAD_METADATA_KEY] == JsonPrimitive(threadId) &&
+                metadata[CONTEXT_ESTIMATOR_KEY] == JsonPrimitive(CONTEXT_ESTIMATOR_ID) &&
                 metadata[CONTEXT_TOKENS_KEY]?.jsonPrimitive?.longOrNull != null &&
                 metadata[CONTEXT_ESTIMATE_KEY]?.jsonPrimitive?.longOrNull != null
         }?.providerMetadata
@@ -160,31 +162,15 @@ class OpenAiSubscriptionCompaction(
             textTokens(request.tools.orEmpty().joinToString("\n")) +
             textTokens(request.text?.toString().orEmpty())
 
-    private fun estimateItemTokens(item: JsonObject): Long = when (item["type"]?.jsonPrimitive?.contentOrNull) {
-        "reasoning", "compaction", "compaction_summary" -> {
-            val encodedLength = item["encrypted_content"]?.jsonPrimitive?.contentOrNull?.length?.toLong()
-            // Match Codex's decoded payload estimate; base64 and encryption overhead are not model tokens.
-            if (encodedLength == null) textTokens(item.toString())
-            else ((encodedLength * 3 / 4 - 650).coerceAtLeast(0) + 3) / 4
-        }
-        else -> (estimateVisibleBytes(item) + 3) / 4
-    }
-
-    private fun estimateVisibleBytes(value: JsonElement): Long = when (value) {
-        is JsonPrimitive -> value.content.toByteArray(Charsets.UTF_8).size.toLong()
-        is JsonArray -> value.sumOf(::estimateVisibleBytes)
-        is JsonObject -> when (value["type"]?.jsonPrimitive?.contentOrNull) {
-            "input_image" -> AiRequestTokenEstimate.IMAGE_INPUT_TOKENS * 4L
-            else -> value.entries.sumOf { (key, child) ->
-                if (key in setOf("id", "call_id", "type")) 0L else estimateVisibleBytes(child)
-            }
-        }
-    }
+    private fun estimateItemTokens(item: JsonObject): Long =
+        OpenAiProviderStateTokenEstimate.itemTokens(item).toLong()
 
     private fun textTokens(text: String): Long = (text.toByteArray(Charsets.UTF_8).size.toLong() + 3) / 4
 
     companion object {
         internal const val CONTEXT_TOKENS_KEY = "openaiSubscriptionContextTokens"
         internal const val CONTEXT_ESTIMATE_KEY = "openaiSubscriptionContextEstimate"
+        internal const val CONTEXT_ESTIMATOR_KEY = "openaiSubscriptionContextEstimator"
+        internal val CONTEXT_ESTIMATOR_ID = "openai-subscription-context-v2+${OpenAiProviderStateTokenEstimate.ID}"
     }
 }
