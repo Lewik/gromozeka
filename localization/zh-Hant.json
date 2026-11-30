@@ -685,6 +685,8 @@
     "chat.mention.participating": "已參與此對話",
     "chat.navigation.agents": "代理程式",
     "chat.navigation.conversationFallback": "對話",
+    "chat.navigation.hideUtilities": "隱藏導覽按鈕",
+    "chat.navigation.showUtilities": "顯示導覽按鈕",
     "chat.navigation.live": "即時",
     "chat.navigation.liveInterpreter": "即時口譯",
     "chat.navigation.renameTab": "編輯分頁名稱",

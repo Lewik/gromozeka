@@ -685,6 +685,8 @@
     "chat.mention.participating": "已参与此对话",
     "chat.navigation.agents": "智能体",
     "chat.navigation.conversationFallback": "对话",
+    "chat.navigation.hideUtilities": "隐藏导航按钮",
+    "chat.navigation.showUtilities": "显示导航按钮",
     "chat.navigation.live": "实时",
     "chat.navigation.liveInterpreter": "实时口译",
     "chat.navigation.renameTab": "编辑标签页名称",

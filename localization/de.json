@@ -699,6 +699,8 @@
     "chat.mention.participating": "In diesem Gespräch",
     "chat.navigation.agents": "Agenten",
     "chat.navigation.conversationFallback": "Unterhaltung",
+    "chat.navigation.hideUtilities": "Navigationsschaltflächen ausblenden",
+    "chat.navigation.showUtilities": "Navigationsschaltflächen anzeigen",
     "chat.navigation.live": "Live",
     "chat.navigation.liveInterpreter": "Live-Dolmetscher",
     "chat.navigation.renameTab": "Tabnamen bearbeiten",

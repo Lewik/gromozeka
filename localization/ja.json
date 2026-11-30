@@ -685,6 +685,8 @@
     "chat.mention.participating": "この会話に参加中",
     "chat.navigation.agents": "エージェント",
     "chat.navigation.conversationFallback": "会話",
+    "chat.navigation.hideUtilities": "ナビゲーションボタンを隠す",
+    "chat.navigation.showUtilities": "ナビゲーションボタンを表示",
     "chat.navigation.live": "ライブ",
     "chat.navigation.liveInterpreter": "ライブ通訳",
     "chat.navigation.renameTab": "タブ名を編集",

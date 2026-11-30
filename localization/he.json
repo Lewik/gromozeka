@@ -713,6 +713,8 @@
     "chat.mention.participating": "משתתף בשיחה זו",
     "chat.navigation.agents": "סוכנים",
     "chat.navigation.conversationFallback": "שיחה",
+    "chat.navigation.hideUtilities": "הסתרת לחצני הניווט",
+    "chat.navigation.showUtilities": "הצגת לחצני הניווט",
     "chat.navigation.live": "תרגום חי",
     "chat.navigation.liveInterpreter": "מתורגמן בזמן אמת",
     "chat.navigation.renameTab": "עריכת שם הכרטיסייה",

@@ -727,6 +727,8 @@
     "chat.mention.participating": "В этой беседе",
     "chat.navigation.agents": "Агенты",
     "chat.navigation.conversationFallback": "Диалог",
+    "chat.navigation.hideUtilities": "Скрыть кнопки навигации",
+    "chat.navigation.showUtilities": "Показать кнопки навигации",
     "chat.navigation.live": "Живой перевод",
     "chat.navigation.liveInterpreter": "Синхронный переводчик",
     "chat.navigation.renameTab": "Изменить название вкладки",

@@ -699,6 +699,8 @@
     "chat.mention.participating": "In this conversation",
     "chat.navigation.agents": "Agents",
     "chat.navigation.conversationFallback": "Conversation",
+    "chat.navigation.hideUtilities": "Hide navigation buttons",
+    "chat.navigation.showUtilities": "Show navigation buttons",
     "chat.navigation.live": "Live",
     "chat.navigation.liveInterpreter": "Live interpreter",
     "chat.navigation.renameTab": "Edit tab name",

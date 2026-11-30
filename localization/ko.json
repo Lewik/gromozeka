@@ -685,6 +685,8 @@
     "chat.mention.participating": "이 대화에 참여 중",
     "chat.navigation.agents": "에이전트",
     "chat.navigation.conversationFallback": "대화",
+    "chat.navigation.hideUtilities": "탐색 버튼 숨기기",
+    "chat.navigation.showUtilities": "탐색 버튼 표시",
     "chat.navigation.live": "실시간",
     "chat.navigation.liveInterpreter": "실시간 통역",
     "chat.navigation.renameTab": "탭 이름 편집",
