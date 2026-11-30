@@ -10,7 +10,10 @@ SET payload_json = jsonb_set(
     true
 )::text
 WHERE provider = 'ANTHROPIC'
-  AND model_id = 'anthropic.claude-sonnet-4-20250514-v1:0'
+  AND model_id IN (
+      'anthropic.claude-sonnet-4-20250514-v1:0',
+      'anthropic.claude-3-5-sonnet-20241022-v2:0'
+  )
   AND COALESCE(payload_json::jsonb -> 'capabilities', '[]'::jsonb) ? 'STRUCTURED_OUTPUT';
 
 UPDATE runtime_catalog_configuration SET revision = revision + 1;

@@ -9,7 +9,6 @@ import com.gromozeka.domain.model.ai.AiReasoningMode
 import com.gromozeka.domain.model.ai.AiRuntimeAssignment
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class RuntimeCatalogTemplateApplicationServiceTest {
@@ -27,11 +26,21 @@ class RuntimeCatalogTemplateApplicationServiceTest {
     @Test
     fun doesNotAdvertiseStructuredOutputForBedrockBeforeTheAdapterSupportsIt() {
         val catalog = RuntimeCatalogTemplateApplicationService().getTemplates().aiCatalog
-        val bedrock = catalog.modelSpecs.single {
-            it.provider == AiProvider.ANTHROPIC && it.id == "anthropic.claude-sonnet-4-20250514-v1:0"
+        val bedrockIds = setOf(
+            "anthropic.claude-sonnet-4-20250514-v1:0",
+            "anthropic.claude-3-5-sonnet-20241022-v2:0",
+        )
+        val bedrockSpecs = catalog.modelSpecs.filter {
+            it.provider == AiProvider.ANTHROPIC && it.id in bedrockIds
         }
 
-        assertFalse(AiModelCapability.STRUCTURED_OUTPUT in bedrock.capabilities)
+        assertEquals(bedrockIds, bedrockSpecs.mapTo(mutableSetOf()) { it.id })
+        assertTrue(bedrockSpecs.all { AiModelCapability.STRUCTURED_OUTPUT !in it.capabilities })
+        assertTrue(
+            AiModelCapability.STRUCTURED_OUTPUT in catalog.modelSpecs.single {
+                it.provider == AiProvider.ANTHROPIC && it.id == "claude-3-5-haiku-20241022"
+            }.capabilities,
+        )
     }
 
     @Test

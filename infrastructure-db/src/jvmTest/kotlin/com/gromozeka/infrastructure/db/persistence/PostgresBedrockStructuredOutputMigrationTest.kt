@@ -37,7 +37,7 @@ class PostgresBedrockStructuredOutputMigrationTest {
                         sql.execute("INSERT INTO ai_runtime_assignments VALUES ('LIVE_TRANSLATION', 'bedrock-sonnet-4', '{}'), ('CHAT', 'bedrock-sonnet-4', '{}')")
                     }
                     val bedrock = AiModelSpec(
-                        id = MODEL_ID,
+                        id = BEDROCK_MODEL_IDS.first(),
                         provider = AiProvider.ANTHROPIC,
                         capabilities = setOf(
                             AiModelCapability.TEXT_GENERATION,
@@ -46,8 +46,9 @@ class PostgresBedrockStructuredOutputMigrationTest {
                         ),
                         limits = AiModelSpec.Limits(textGeneration = AiModelSpec.Limits.TextGeneration(200_000)),
                     )
-                    val unrelated = bedrock.copy(id = "other-bedrock")
-                    for (model in listOf(bedrock, unrelated)) {
+                    val bedrockSpecs = BEDROCK_MODEL_IDS.map { bedrock.copy(id = it) }
+                    val unrelated = bedrock.copy(id = "claude-3-5-haiku-20241022")
+                    for (model in bedrockSpecs + unrelated) {
                         connection.prepareStatement("INSERT INTO ai_model_specs VALUES (?, ?, ?)").use { statement ->
                             statement.setString(1, model.provider.name)
                             statement.setString(2, model.id)
@@ -58,11 +59,14 @@ class PostgresBedrockStructuredOutputMigrationTest {
 
                     migrate(connection)
 
-                    assertEquals(
-                        bedrock.copy(capabilities = bedrock.capabilities - AiModelCapability.STRUCTURED_OUTPUT),
-                        readSpecs(connection).getValue(MODEL_ID),
-                    )
-                    assertEquals(unrelated, readSpecs(connection).getValue(unrelated.id))
+                    val migratedSpecs = readSpecs(connection)
+                    for (model in bedrockSpecs) {
+                        assertEquals(
+                            model.copy(capabilities = model.capabilities - AiModelCapability.STRUCTURED_OUTPUT),
+                            migratedSpecs.getValue(model.id),
+                        )
+                    }
+                    assertEquals(unrelated, migratedSpecs.getValue(unrelated.id))
                     assertEquals(setOf("CHAT"), readPurposes(connection))
                     assertEquals(42, revision(connection))
                 }
@@ -98,6 +102,9 @@ class PostgresBedrockStructuredOutputMigrationTest {
     }
 
     private companion object {
-        const val MODEL_ID = "anthropic.claude-sonnet-4-20250514-v1:0"
+        val BEDROCK_MODEL_IDS = listOf(
+            "anthropic.claude-sonnet-4-20250514-v1:0",
+            "anthropic.claude-3-5-sonnet-20241022-v2:0",
+        )
     }
 }

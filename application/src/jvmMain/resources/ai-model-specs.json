@@ -126,7 +126,7 @@
   {
     "id": "anthropic.claude-3-5-sonnet-20241022-v2:0",
     "provider": "ANTHROPIC",
-    "capabilities": ["TEXT_GENERATION", "IMAGE_INPUT", "DOCUMENT_INPUT", "STRUCTURED_OUTPUT", "TOOL_CALLING"],
+    "capabilities": ["TEXT_GENERATION", "IMAGE_INPUT", "DOCUMENT_INPUT", "TOOL_CALLING"],
     "limits": {
       "textGeneration": {
         "contextWindowTokens": 200000
