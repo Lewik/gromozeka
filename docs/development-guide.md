@@ -480,12 +480,22 @@ verifies provisional text, ordered immutable originals and translations, timesta
 languages, speaker labels, and admission cleanup. It does not record a hardware
 microphone.
 
+The same `stt-rt-v6` model configuration can be assigned to `SPEECH_TO_TEXT` for
+bounded push-to-talk transcription. That adapter sends the complete captured WAV
+container with automatic format detection and waits for the provider's finished
+response. It deliberately disables diarization, endpoint detection, and native
+translation. `SonioxSpeechTranscriptionBackendTest` includes an opt-in real-service
+check: set `GROMOZEKA_SONIOX_SPEECH_SMOKE=true`, inject `SONIOX_API_KEY`, and point
+`GROMOZEKA_SONIOX_SPEECH_WAV` to a mono 16 kHz PCM WAV. Optional variables are
+`GROMOZEKA_SONIOX_SPEECH_LANGUAGE` and comma-separated
+`GROMOZEKA_SONIOX_SPEECH_EXPECTED`.
+
 ### Contextual Live text translation
 
 `LIVE_TRANSLATION` is a separate optional runtime purpose requiring `TEXT_GENERATION`
 and `STRUCTURED_OUTPUT`. It may remain unassigned in a catalog, but using it requires
-an explicit model selection or assignment; it has no chat fallback. Only Server-targeted
-OpenAI API configurations are eligible.
+an explicit model selection or assignment; it has no chat fallback. Any configuration
+with those capabilities is eligible when its configured execution target is available.
 The import template assigns `gpt-5.4-mini` with model-default `reasoning.effort=low`;
 Live does not impose reasoning settings on other selected models. The template does
 not silently change an existing catalog or fall back to chat/subscription assignments. Existing installations can

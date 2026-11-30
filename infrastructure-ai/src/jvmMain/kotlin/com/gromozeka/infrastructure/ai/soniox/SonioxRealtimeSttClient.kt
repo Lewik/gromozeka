@@ -43,6 +43,7 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 
 internal const val DEFAULT_SONIOX_REALTIME_URL = "https://stt-rt.soniox.com/transcribe-websocket"
+internal const val SONIOX_MAX_AUDIO_FRAME_BYTES = 32_000
 private const val SONIOX_IDLE_TIMEOUT_MILLIS = 20_000
 private val LIVE_LANGUAGE_TAG = Regex("[a-z]{2,3}(-[a-z0-9]{2,8})*")
 private val SONIOX_LANGUAGE_CODE = Regex("[a-z]{2}")
@@ -57,15 +58,22 @@ internal fun normalizeSonioxLanguageCode(language: String): String {
     }
 }
 
+internal enum class SonioxRealtimeAudioFormat {
+    PCM_S16BE_16_KHZ_MONO,
+    AUTO,
+}
+
 internal class SonioxRealtimeSttConfiguration(
     val baseUrl: String,
     val apiKey: String,
     val model: String,
+    val audioFormat: SonioxRealtimeAudioFormat,
     val languages: List<String>,
     val enableLanguageIdentification: Boolean,
     val enableSpeakerDiarization: Boolean,
     val enableEndpointDetection: Boolean,
     val nativeTranslationLanguage: String? = null,
+    val contextText: String? = null,
     val httpSettings: AiHttpSettings = AiHttpSettings(),
 ) {
     init {
@@ -76,6 +84,9 @@ internal class SonioxRealtimeSttConfiguration(
         }
         require(nativeTranslationLanguage == null || nativeTranslationLanguage.matches(SONIOX_LANGUAGE_CODE)) {
             "Soniox native translation language must be a two-letter ISO 639-1 code"
+        }
+        require(contextText == null || contextText.isNotBlank() && contextText.length <= 10_000) {
+            "Soniox context must contain between 1 and 10,000 characters"
         }
     }
 
@@ -115,13 +126,19 @@ internal class SonioxRealtimeSttConfiguration(
 
     fun startRequest(): String = buildJsonObject {
         put("model", model)
-        put("audio_format", "pcm_s16be")
-        put("sample_rate", 16_000)
-        put("num_channels", 1)
+        when (audioFormat) {
+            SonioxRealtimeAudioFormat.PCM_S16BE_16_KHZ_MONO -> {
+                put("audio_format", "pcm_s16be")
+                put("sample_rate", 16_000)
+                put("num_channels", 1)
+            }
+            SonioxRealtimeAudioFormat.AUTO -> put("audio_format", "auto")
+        }
         if (languages.isNotEmpty()) putJsonArray("language_hints") { languages.forEach(::add) }
         put("enable_language_identification", enableLanguageIdentification)
         put("enable_speaker_diarization", enableSpeakerDiarization)
         put("enable_endpoint_detection", enableEndpointDetection)
+        contextText?.let { text -> put("context", buildJsonObject { put("text", text) }) }
         nativeTranslationLanguage?.let { target ->
             put("translation", buildJsonObject {
                 put("type", "one_way")
@@ -230,16 +247,18 @@ internal class SonioxRealtimeSttSession(
         }
     }
 
-    suspend fun appendAudio(pcm: ByteArray) = writeMutex.withLock {
+    suspend fun appendAudio(audio: ByteArray) = writeMutex.withLock {
         failure.get()?.let { throw it }
         check(!finishingInput.get()) { "Soniox realtime input is already finishing" }
-        require(pcm.isNotEmpty() && pcm.size % 2 == 0 && pcm.size <= 32_000) {
-            "Soniox realtime PCM chunks must contain at most one second of complete PCM16 samples"
+        require(audio.isNotEmpty() && audio.size <= SONIOX_MAX_AUDIO_FRAME_BYTES &&
+            (configuration.audioFormat != SonioxRealtimeAudioFormat.PCM_S16BE_16_KHZ_MONO || audio.size % 2 == 0)) {
+            "Soniox realtime audio chunks must contain at most $SONIOX_MAX_AUDIO_FRAME_BYTES bytes " +
+                "and complete PCM16 samples when using raw PCM"
         }
         val connected = checkNotNull(socket) { "Soniox realtime session is not connected" }
         try {
             runInterruptible(Dispatchers.IO) {
-                connected.sendBinary(ByteBuffer.wrap(pcm), true).get(10, TimeUnit.SECONDS)
+                connected.sendBinary(ByteBuffer.wrap(audio), true).get(10, TimeUnit.SECONDS)
             }
         } catch (error: CancellationException) {
             throw error

@@ -18,6 +18,7 @@ class SonioxLiveTranscriptionProviderTest {
             baseUrl = "https://stt-rt.eu.soniox.com",
             apiKey = "synthetic",
             model = "stt-rt-v6",
+            audioFormat = SonioxRealtimeAudioFormat.PCM_S16BE_16_KHZ_MONO,
             languages = listOf("he", "en", "ru"),
             enableLanguageIdentification = true,
             enableSpeakerDiarization = true,
@@ -49,6 +50,7 @@ class SonioxLiveTranscriptionProviderTest {
                 baseUrl = "https://stt-rt.soniox.com",
                 apiKey = "synthetic",
                 model = "stt-rt-v6",
+                audioFormat = SonioxRealtimeAudioFormat.PCM_S16BE_16_KHZ_MONO,
                 languages = listOf("pt-br"),
                 enableLanguageIdentification = true,
                 enableSpeakerDiarization = true,
@@ -60,6 +62,7 @@ class SonioxLiveTranscriptionProviderTest {
                 baseUrl = "https://stt-rt.soniox.com",
                 apiKey = "synthetic",
                 model = "stt-rt-v6",
+                audioFormat = SonioxRealtimeAudioFormat.PCM_S16BE_16_KHZ_MONO,
                 languages = emptyList(),
                 enableLanguageIdentification = true,
                 enableSpeakerDiarization = true,
@@ -390,6 +393,65 @@ class SonioxLiveTranscriptionProviderTest {
         val assembler = SonioxTranscriptAssembler()
         assembler.accept(listOf(token("draft", false, 0, 300, "1")))
         assertFailsWith<IllegalStateException> { assembler.finish() }
+    }
+
+    @Test
+    fun `bounded transcription sends a complete audio container without live-only features`() {
+        val configuration = SonioxRealtimeSttConfiguration(
+            baseUrl = "https://stt-rt.soniox.com",
+            apiKey = "synthetic",
+            model = "stt-rt-v6",
+            audioFormat = SonioxRealtimeAudioFormat.AUTO,
+            languages = listOf("ru"),
+            enableLanguageIdentification = true,
+            enableSpeakerDiarization = false,
+            enableEndpointDetection = false,
+            contextText = "Gromozeka and Soniox are product names.",
+        )
+
+        val request = Json.parseToJsonElement(configuration.startRequest()).jsonObject
+        assertEquals("auto", request.getValue("audio_format").jsonPrimitive.content)
+        assertFalse("sample_rate" in request)
+        assertFalse("num_channels" in request)
+        assertEquals("false", request.getValue("enable_speaker_diarization").jsonPrimitive.content)
+        assertFalse("translation" in request)
+        assertEquals(
+            "Gromozeka and Soniox are product names.",
+            request.getValue("context").jsonObject.getValue("text").jsonPrimitive.content,
+        )
+    }
+
+    @Test
+    fun `bounded transcription replaces the latest draft and returns only stable text`() {
+        val collector = SonioxBoundedTranscriptCollector()
+        collector.accept(SonioxRealtimeResponse(tokens = listOf(
+            SonioxRealtimeToken("Hello", isFinal = true),
+            SonioxRealtimeToken(" wor", isFinal = false),
+        )))
+        collector.accept(SonioxRealtimeResponse(
+            tokens = listOf(
+                SonioxRealtimeToken(" world", isFinal = true),
+                SonioxRealtimeToken("<fin>", isFinal = true),
+            ),
+            finished = true,
+        ))
+
+        assertEquals("Hello world", collector.result())
+    }
+
+    @Test
+    fun `bounded transcription rejects translation tokens and unfinished drafts`() {
+        assertFailsWith<IllegalArgumentException> {
+            SonioxBoundedTranscriptCollector().accept(SonioxRealtimeResponse(tokens = listOf(
+                SonioxRealtimeToken("Привет", isFinal = true, translationStatus = "translation"),
+            )))
+        }
+        assertFailsWith<IllegalStateException> {
+            SonioxBoundedTranscriptCollector().accept(SonioxRealtimeResponse(
+                tokens = listOf(SonioxRealtimeToken("draft", isFinal = false)),
+                finished = true,
+            ))
+        }
     }
 
     private fun token(

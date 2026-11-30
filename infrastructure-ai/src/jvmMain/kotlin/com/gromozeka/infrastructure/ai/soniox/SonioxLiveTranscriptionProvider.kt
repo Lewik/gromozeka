@@ -52,6 +52,7 @@ class SonioxLiveTranscriptionProvider(
             baseUrl = connection.baseUrl ?: DEFAULT_SONIOX_REALTIME_URL,
             apiKey = SdkHttpSupport.token(connection, settingsProvider, "SONIOX_API_KEY"),
             model = runtime.modelConfiguration.providerModelId,
+            audioFormat = SonioxRealtimeAudioFormat.PCM_S16BE_16_KHZ_MONO,
             languages = languages.map(::normalizeSonioxLanguageCode).distinct(),
             enableLanguageIdentification = true,
             enableSpeakerDiarization = true,
