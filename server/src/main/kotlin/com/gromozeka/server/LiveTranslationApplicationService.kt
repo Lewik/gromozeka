@@ -3,6 +3,8 @@ package com.gromozeka.server
 import com.gromozeka.application.service.AiConversationMessageMapper
 import com.gromozeka.domain.model.Conversation
 import com.gromozeka.domain.model.User
+import com.gromozeka.domain.model.WorkerPermission
+import com.gromozeka.domain.model.ai.AiExecutionTarget
 import com.gromozeka.domain.model.ai.AiResponseFormat
 import com.gromozeka.domain.model.ai.AiRuntimeAssignment
 import com.gromozeka.domain.model.ai.AiRuntimeOptions
@@ -11,6 +13,9 @@ import com.gromozeka.domain.model.ai.AiStepOutcome
 import com.gromozeka.domain.model.ai.AiToolChoice
 import com.gromozeka.domain.service.AiConfigurationProvider
 import com.gromozeka.domain.service.AiRuntimeProvider
+import com.gromozeka.domain.service.ConversationRuntimeWorkerId
+import com.gromozeka.domain.service.ResolvedAiRuntime
+import com.gromozeka.domain.service.WorkerAccessService
 import com.gromozeka.domain.tool.TOOL_CONTEXT_USER_ID
 import com.gromozeka.domain.tool.ToolAccessPolicy
 import com.gromozeka.remote.protocol.LiveTextTranslatedResponse
@@ -32,6 +37,7 @@ import java.security.MessageDigest
 class LiveTranslationApplicationService(
     private val configuration: AiConfigurationProvider,
     private val runtimes: AiRuntimeProvider,
+    private val workers: WorkerAccessService,
 ) {
     suspend fun translate(user: User, request: TranslateLiveTextRequest): LiveTextTranslatedResponse {
         check(user.canUseAi) { "AI access is not allowed for this user" }
@@ -42,9 +48,11 @@ class LiveTranslationApplicationService(
         require(resolved.modelSpec.capabilities.containsAll(AiRuntimeAssignment.Purpose.LIVE_TRANSLATION.requiredCapabilities)) {
             "Live translation requires text generation and structured output"
         }
+        requireWorkerAccess(user, resolved)
         val response = withTimeout(180_000) {
             val runtime = runtimes.getRuntime(selection, workspaceRootPath = null)
             check(configuration.snapshot == catalogSnapshot) { "AI catalog changed while preparing Live translation; retry" }
+            requireWorkerAccess(user, configuration.resolveAiRuntime(selection))
             runtime.call(
                 AiRuntimeRequest(
                     systemPrompts = listOf(SYSTEM_PROMPT),
@@ -91,6 +99,15 @@ class LiveTranslationApplicationService(
             targetLanguage = request.targetLanguage,
             blocks = expected.map { byId.getValue(it) },
             usage = response.usage,
+        )
+    }
+
+    private suspend fun requireWorkerAccess(user: User, runtime: ResolvedAiRuntime) {
+        val target = runtime.connection.executionTarget as? AiExecutionTarget.Worker ?: return
+        workers.requirePermission(
+            user,
+            ConversationRuntimeWorkerId(target.workerId),
+            WorkerPermission.USE,
         )
     }
 
