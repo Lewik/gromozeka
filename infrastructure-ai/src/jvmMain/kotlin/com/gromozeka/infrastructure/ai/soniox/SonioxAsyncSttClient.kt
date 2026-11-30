@@ -1,6 +1,8 @@
 package com.gromozeka.infrastructure.ai.soniox
 
 import com.gromozeka.domain.model.ai.AiHttpSettings
+import com.gromozeka.infrastructure.ai.runtime.parseRetryAfter
+import com.gromozeka.infrastructure.ai.runtime.retryDelayMillis
 import java.net.URI
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
@@ -29,6 +31,7 @@ internal class SonioxAsyncSttClient(
     private val baseUrl = sonioxApiBaseUrl(configuredBaseUrl)
     private val client = sonioxHttpClient(baseUrl, httpSettings)
     private val headers = sonioxRequestHeaders(apiKey, httpSettings)
+    private val maxAttempts = httpSettings.maxAttempts
     private val json = Json { ignoreUnknownKeys = true }
 
     suspend fun transcribe(
@@ -180,13 +183,23 @@ internal class SonioxAsyncSttClient(
         val publisher = body?.let(HttpRequest.BodyPublishers::ofByteArray)
             ?: HttpRequest.BodyPublishers.noBody()
         val request = builder.method(method, publisher).build()
-        val response = runInterruptible(Dispatchers.IO) {
-            client.send(request, HttpResponse.BodyHandlers.ofByteArray())
+        var attempt = 1
+        while (true) {
+            val response = runInterruptible(Dispatchers.IO) {
+                client.send(request, HttpResponse.BodyHandlers.ofByteArray())
+            }
+            val responseBody = response.body()
+            require(responseBody.size <= MAX_RESPONSE_BYTES) { "Soniox REST response exceeds size limit" }
+            if (response.statusCode() in expectedStatuses) return responseBody
+            if (response.statusCode() != 429 || attempt >= maxAttempts) {
+                throw restError(response.statusCode(), responseBody)
+            }
+            delay(retryDelayMillis(
+                attempt = attempt,
+                retryAfterMillis = parseRetryAfter(response.headers().firstValue("Retry-After").orElse(null)),
+            ))
+            attempt++
         }
-        val responseBody = response.body()
-        require(responseBody.size <= MAX_RESPONSE_BYTES) { "Soniox REST response exceeds size limit" }
-        if (response.statusCode() !in expectedStatuses) throw restError(response.statusCode(), responseBody)
-        return responseBody
     }
 
     private fun restError(status: Int, body: ByteArray): SonioxAsyncSttException {

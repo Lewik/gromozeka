@@ -483,8 +483,11 @@ microphone.
 The separate `stt-async-v6` model configuration can be assigned to `SPEECH_TO_TEXT`
 for bounded push-to-talk transcription. The adapter uploads the complete captured WAV,
 creates and polls an asynchronous transcription, retrieves its final text, and then
-deletes both the transcription and uploaded file. It deliberately disables diarization
-and native translation. The realtime `stt-rt-v6` model remains exclusive to Live.
+immediately deletes both remote resources after a terminal result. Cancellation or
+timeout cleanup is best-effort: an in-flight transcription and its file may remain
+until Soniox's fixed 30-day retention removes them. It deliberately disables
+diarization and native translation. The realtime `stt-rt-v6` model remains exclusive
+to Live.
 `SonioxSpeechTranscriptionBackendTest` includes an opt-in real-service check: set
 `GROMOZEKA_SONIOX_SPEECH_SMOKE=true`, inject a `SONIOX_API_KEY` with Async STT and
 Files permissions, and point `GROMOZEKA_SONIOX_SPEECH_WAV` to a mono 16 kHz PCM WAV. Optional variables are

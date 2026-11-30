@@ -9,6 +9,7 @@ import com.gromozeka.domain.model.UserProfile
 import com.gromozeka.domain.model.ai.AiAdmissionOutcome
 import com.gromozeka.domain.model.ai.AiConnection
 import com.gromozeka.domain.model.ai.AiExecutionTarget
+import com.gromozeka.domain.model.ai.AiHttpSettings
 import com.gromozeka.domain.model.ai.AiModelCapability
 import com.gromozeka.domain.model.ai.AiModelConfiguration
 import com.gromozeka.domain.model.ai.AiModelSpec
@@ -97,6 +98,80 @@ class SonioxSpeechTranscriptionBackendTest {
         failure.get()?.let { throw AssertionError("Soniox fixture failed", it) }
         assertEquals(listOf("transcription", "file"), deleted)
         assertEquals(AiAdmissionOutcome.SUCCEEDED, admission.completed.single().second)
+    }
+
+    @Test
+    fun `complete 429 rejection respects configured attempt limit`() = runBlocking {
+        for (maxAttempts in listOf(1, 3)) {
+            val wav = SpeechPcmWav.encode(ByteArray(3_200))
+            val polls = AtomicInteger()
+            val admission = TestAiAdmission()
+            withServer({ exchange ->
+                when (exchange.requestMethod to exchange.requestURI.path) {
+                    "POST" to "/v1/files" -> exchange.json(201, """{"id":"$FILE_ID"}""")
+                    "POST" to "/v1/transcriptions" -> exchange.json(201, transcription("queued"))
+                    "GET" to "/v1/transcriptions/$TRANSCRIPTION_ID" -> {
+                        if (polls.incrementAndGet() == 1) {
+                            exchange.responseHeaders.set("Retry-After", "0")
+                            exchange.json(429, """{"error_type":"rate_limited","message":"try again"}""")
+                        } else {
+                            exchange.json(200, transcription("completed"))
+                        }
+                    }
+                    "GET" to "/v1/transcriptions/$TRANSCRIPTION_ID/transcript" ->
+                        exchange.json(200, """{"id":"$TRANSCRIPTION_ID","text":"done","tokens":[]}""")
+                    "DELETE" to "/v1/transcriptions/$TRANSCRIPTION_ID",
+                    "DELETE" to "/v1/files/$FILE_ID" -> exchange.sendResponseHeaders(204, -1)
+                    else -> error("Unexpected Soniox request: ${exchange.requestMethod} ${exchange.requestURI}")
+                }
+                exchange.close()
+            }) { endpoint ->
+                val operation: suspend () -> String = {
+                    SonioxSpeechTranscriptionBackend(TestSettings, admission).transcribe(
+                        runtime(endpoint, maxAttempts = maxAttempts),
+                        request(wav),
+                    )
+                }
+                if (maxAttempts == 1) {
+                    assertFailsWith<IllegalStateException> { operation() }
+                    assertEquals(AiAdmissionOutcome.FAILED, admission.completed.single().second)
+                } else {
+                    assertEquals("done", operation())
+                    assertEquals(AiAdmissionOutcome.SUCCEEDED, admission.completed.single().second)
+                }
+            }
+            assertEquals(if (maxAttempts == 1) 1 else 2, polls.get())
+        }
+    }
+
+    @Test
+    fun `complete server failure is never retried`() = runBlocking {
+        val wav = SpeechPcmWav.encode(ByteArray(3_200))
+        val polls = AtomicInteger()
+        val admission = TestAiAdmission()
+        withServer({ exchange ->
+            when (exchange.requestMethod to exchange.requestURI.path) {
+                "POST" to "/v1/files" -> exchange.json(201, """{"id":"$FILE_ID"}""")
+                "POST" to "/v1/transcriptions" -> exchange.json(201, transcription("queued"))
+                "GET" to "/v1/transcriptions/$TRANSCRIPTION_ID" -> {
+                    polls.incrementAndGet()
+                    exchange.json(503, """{"error_type":"unavailable","message":"not now"}""")
+                }
+                "DELETE" to "/v1/transcriptions/$TRANSCRIPTION_ID",
+                "DELETE" to "/v1/files/$FILE_ID" -> exchange.sendResponseHeaders(204, -1)
+                else -> error("Unexpected Soniox request: ${exchange.requestMethod} ${exchange.requestURI}")
+            }
+            exchange.close()
+        }) { endpoint ->
+            assertFailsWith<IllegalStateException> {
+                SonioxSpeechTranscriptionBackend(TestSettings, admission).transcribe(
+                    runtime(endpoint, maxAttempts = 3),
+                    request(wav),
+                )
+            }
+        }
+        assertEquals(1, polls.get())
+        assertEquals(AiAdmissionOutcome.FAILED, admission.completed.single().second)
     }
 
     @Test
@@ -195,6 +270,7 @@ class SonioxSpeechTranscriptionBackendTest {
         endpoint: String?,
         apiKey: SecretRef = SecretRef.Inline("synthetic-token"),
         timeoutSeconds: Int = 10,
+        maxAttempts: Int = 3,
     ): ResolvedAiRuntime {
         val connection = AiConnection.SonioxApi(
             id = AiConnection.Id("soniox-test"),
@@ -203,6 +279,7 @@ class SonioxSpeechTranscriptionBackendTest {
             baseUrl = endpoint,
             apiKey = apiKey,
             executionTarget = AiExecutionTarget.Server,
+            httpSettings = AiHttpSettings(maxAttempts = maxAttempts),
         )
         val configuration = AiModelConfiguration(
             id = AiModelConfiguration.Id("soniox-test-stt"),

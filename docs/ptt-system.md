@@ -67,9 +67,11 @@ captured recording -> client transcription queue -> Server speech route
 The configured-model route is provider-specific. OpenAI uploads the complete WAV
 through its transcription API. Soniox uploads the WAV through its Files API, submits
 an asynchronous transcription job, polls it to a terminal state, retrieves the final
-transcript, and deletes both remote resources. Ordinary Soniox transcription does not
-enable diarization or native translation; the selected language is a hint and the
-optional speech prompt is sent as Soniox context text.
+transcript, and immediately deletes both remote resources after that terminal result.
+Cancellation or timeout cleanup is best-effort: an in-flight transcription and its
+file may remain until Soniox's fixed 30-day retention removes them. Ordinary Soniox
+transcription does not enable diarization or native translation; the selected language
+is a hint and the optional speech prompt is sent as Soniox context text.
 
 The Server owns Worker capture sessions and binds each session to the
 authenticated user and client connection. Disconnecting that client cancels its
