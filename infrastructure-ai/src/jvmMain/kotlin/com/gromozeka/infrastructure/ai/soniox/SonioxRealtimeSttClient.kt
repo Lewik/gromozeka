@@ -43,10 +43,11 @@ private val LIVE_LANGUAGE_TAG = Regex("[a-z]{2,3}(-[a-z0-9]{2,8})*")
 private val SONIOX_LANGUAGE_CODE = Regex("[a-z]{2}")
 private val ISO_639_3_TO_1: Map<String, String> by lazy {
     Locale.getISOLanguages().mapNotNull { iso6391 ->
-        runCatching { Locale.forLanguageTag(iso6391).getISO3Language().lowercase() }
+        val locale = Locale.forLanguageTag(iso6391)
+        runCatching { locale.getISO3Language().lowercase() }
             .getOrNull()
             ?.takeIf(String::isNotBlank)
-            ?.let { iso6393 -> iso6393 to iso6391 }
+            ?.let { iso6393 -> iso6393 to locale.language.lowercase() }
     }.toMap()
 }
 
