@@ -822,7 +822,7 @@
     "client.whisper.startupTimedOut": {
       "other": "Local Whisper 未能在 {count} 秒内就绪"
     },
-    "closeTabTooltip": "关闭会话标签页",
+    "closeThread": "关闭对话线程",
     "common.close": "关闭",
     "common.daysAgo": {
       "other": "{count} 天前"

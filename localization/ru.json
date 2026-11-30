@@ -882,7 +882,7 @@
       "many": "Запуск Local Whisper не завершился за {count} секунд",
       "other": "Запуск Local Whisper не завершился за {count} секунды"
     },
-    "closeTabTooltip": "Закрыть вкладку диалога",
+    "closeThread": "Закрыть тред",
     "common.close": "Закрыть",
     "common.daysAgo": {
       "one": "{count} день назад",

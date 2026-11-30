@@ -413,6 +413,9 @@ fun GromozekaAppContent(
                             hideSidePanel()
                             coroutineScope.launch { appComponents.appViewModel.selectTab(null) }
                         }
+                        val closeThread: (() -> Unit)? = conversationId?.let { id ->
+                            { coroutineScope.launch { appComponents.appViewModel.closeConversationTab(id) } }
+                        }
                         val settingsContent: @Composable (SettingsPanelContentMode) -> Unit = { mode ->
                             SettingsPanel(
                                 clientPlatform = clientPlatform,
@@ -452,6 +455,7 @@ fun GromozekaAppContent(
                                 onOpenTabWithMessage = createNewSessionWithMessage,
 
                                 contentMode = mode,
+                                onCloseThread = closeThread.takeIf { mode == SettingsPanelContentMode.Quick },
                             )
                         }
                         val sidePanelContent: @Composable () -> Unit = {
@@ -459,9 +463,6 @@ fun GromozekaAppContent(
                             val conversationId = tabViewModel?.conversationId
                             val visuals = conversationId?.let(visualPanelState::visuals).orEmpty()
                             val selected = sidePanelTab
-                            val closeConversation: (() -> Unit)? = conversationId?.let { id ->
-                                { coroutineScope.launch { appComponents.appViewModel.closeConversationTab(id) }; Unit }
-                            }
                             ConversationSidePanel(
                                 selected = selected,
                                 onSelect = { runtimeInspectionRequest = null; openSidePanel(it) },
@@ -471,7 +472,6 @@ fun GromozekaAppContent(
                                 highlightedVisualIds = conversationId?.let(visualPanelState::highlightedVisualIds).orEmpty(),
                                 onCloseVisual = { visualPanelState.close(it, appComponents.visualService, coroutineScope, localization.text("visuals.closeFailed")) },
                                 onClearVisualHighlights = visualPanelState::clearHighlights,
-                                onCloseConversation = closeConversation,
                             ) {
                                 when (selected) {
                                     SidebarSection.SETTINGS -> settingsContent(SettingsPanelContentMode.Quick)

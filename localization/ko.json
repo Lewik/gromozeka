@@ -822,7 +822,7 @@
     "client.whisper.startupTimedOut": {
       "other": "Local Whisper가 {count}초 안에 준비되지 않았습니다"
     },
-    "closeTabTooltip": "대화 탭 닫기",
+    "closeThread": "스레드 닫기",
     "common.close": "닫기",
     "common.daysAgo": {
       "other": "{count}일 전"

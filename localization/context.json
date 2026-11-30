@@ -5287,7 +5287,7 @@
       "count"
     ]
   },
-  "closeTabTooltip": {"source": ["presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/session/ConversationSidePanel.kt"], "description": "Closes the current conversation tab without deleting its conversation or history. Distinct from hiding the sidebar or closing a shared Visual.", "args": [], "usageStatus": "referencedTypedProperty"},
+  "closeThread": {"source": ["presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/SettingsPanel.kt"], "description": "Closes the current thread tab without deleting its conversation or history. This action lives in the right-panel Settings section so it cannot be confused with hiding the panel.", "args": [], "usageStatus": "referencedTypedProperty"},
   "common.close": {
     "description": "Dismiss the currently open informational dialog. Closing the dialog does not save, delete, or otherwise change user data.",
     "args": [],

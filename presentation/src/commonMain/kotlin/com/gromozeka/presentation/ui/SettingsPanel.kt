@@ -151,6 +151,7 @@ fun SettingsPanel(
     modifier: Modifier = Modifier,
     slideFromRight: Boolean = false,
     contentMode: SettingsPanelContentMode = SettingsPanelContentMode.Quick,
+    onCloseThread: (() -> Unit)? = null,
     messageDeliveryPreferenceService: com.gromozeka.domain.service.CurrentUserMessageDeliveryPreferenceService? = null,
 ) {
     val translation = LocalTranslation.current
@@ -235,7 +236,14 @@ fun SettingsPanel(
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.Bold
                     )
-
+                    onCloseThread?.let { closeThread ->
+                        TextButton(
+                            onClick = closeThread,
+                            modifier = Modifier.testTag("close-thread"),
+                        ) {
+                            Text(translation.closeThread)
+                        }
+                    }
                 }
 
                 Spacer(modifier = Modifier.height(16.dp))

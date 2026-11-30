@@ -922,7 +922,7 @@
       "many": "لم يصبح Local Whisper جاهزًا خلال {count} ثانية",
       "other": "لم يصبح Local Whisper جاهزًا خلال {count} ثانية"
     },
-    "closeTabTooltip": "إغلاق علامة تبويب المحادثة",
+    "closeThread": "إغلاق سلسلة المحادثة",
     "common.close": "إغلاق",
     "common.daysAgo": {
       "zero": "قبل أقل من يوم",

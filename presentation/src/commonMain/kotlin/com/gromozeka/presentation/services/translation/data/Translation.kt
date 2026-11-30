@@ -315,7 +315,7 @@ open class Translation(val content: TranslationPackage) {
     val settingsTooltip: String get() = catalog.template("settingsTooltip")
     val searchSessionsTooltip: String get() = catalog.template("searchSessionsTooltip")
     val messageCountTooltip: String get() = catalog.template("messageCountTooltip")
-    val closeTabTooltip: String get() = catalog.template("closeTabTooltip")
+    val closeThread: String get() = catalog.template("closeThread")
     val screenshotTooltip: String get() = catalog.template("screenshotTooltip")
     val sendingMessageTooltip: String get() = catalog.template("sendingMessageTooltip")
     val sendMessageTooltip: String get() = catalog.template("sendMessageTooltip")

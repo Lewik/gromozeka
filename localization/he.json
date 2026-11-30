@@ -862,7 +862,7 @@
       "two": "Local Whisper לא היה מוכן לפעולה בתוך שתי שניות",
       "other": "Local Whisper לא היה מוכן לפעולה בתוך {count} שניות"
     },
-    "closeTabTooltip": "סגירת לשונית השיחה",
+    "closeThread": "סגירת השרשור",
     "common.close": "סגירה",
     "common.daysAgo": {
       "one": "לפני יום",
