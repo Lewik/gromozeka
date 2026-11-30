@@ -196,6 +196,13 @@ class LiveTranslationApplicationServiceTest {
                 runtimeSelection = AiRuntimeSelection(AiModelConfiguration.Id("openai-api-gpt-transcribe"))))
         }
         assertTrue(speechOnly.runtime.requests.isEmpty())
+
+        val bedrock = Fixture()
+        assertFailsWith<IllegalArgumentException> {
+            bedrock.service.translate(liveTranslationTestUser(), request().copy(
+                runtimeSelection = AiRuntimeSelection(AiModelConfiguration.Id("bedrock-sonnet-4"))))
+        }
+        assertTrue(bedrock.runtime.requests.isEmpty())
     }
 
     @Test
