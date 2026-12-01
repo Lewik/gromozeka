@@ -3,6 +3,7 @@ package com.gromozeka.domain.tool
 import com.gromozeka.domain.model.WorkspaceMount
 import com.gromozeka.domain.service.ConversationRuntimeWorkerId
 import com.gromozeka.domain.service.WorkerRequestPolicy
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
 
@@ -17,6 +18,25 @@ enum class AiToolContextField(val contextKey: String, val selector: String? = nu
     MEMORY_NAMESPACE(TOOL_CONTEXT_MEMORY_NAMESPACE),
     TARGET_MESSAGE(TOOL_CONTEXT_TARGET_MESSAGE_ID),
     TOOL_CALL_ID("toolCallId"),
+}
+
+@Serializable
+enum class AiToolInvocationSurface(
+    val contextValue: String,
+    val supportsDurableAsync: Boolean,
+    val recordsToolCallInConversation: Boolean,
+) {
+    @SerialName("conversation_runtime")
+    CONVERSATION_RUNTIME("conversation_runtime", supportsDurableAsync = true, recordsToolCallInConversation = true),
+
+    @SerialName("command_script")
+    COMMAND_SCRIPT("command_script", supportsDurableAsync = false, recordsToolCallInConversation = false),
+
+    @SerialName("external_mcp")
+    EXTERNAL_MCP("external_mcp", supportsDurableAsync = false, recordsToolCallInConversation = false),
+
+    @SerialName("system")
+    SYSTEM("system", supportsDurableAsync = false, recordsToolCallInConversation = false),
 }
 
 @Serializable
@@ -37,6 +57,19 @@ data class AiToolContextBindings(
 ) {
     companion object {
         val ConversationRuntime = AiToolContextBindings(AiToolContextField.entries.toSet())
+        // A script cannot choose an Agent: the Server binds one or filters required-Agent tools.
+        val CommandScript = AiToolContextBindings(setOf(
+            AiToolContextField.USER,
+            AiToolContextField.PROJECT,
+            AiToolContextField.CONVERSATION,
+            AiToolContextField.AGENT,
+            AiToolContextField.TOOL_CALL_ID,
+        ))
+        val ExternalMcp = AiToolContextBindings(setOf(
+            AiToolContextField.USER,
+            AiToolContextField.TOOL_CALL_ID,
+        ))
+
         fun from(context: ToolExecutionContext?) = AiToolContextBindings(
             fields = AiToolContextField.entries.filterTo(mutableSetOf()) { !context?.getString(it.contextKey).isNullOrBlank() },
             worker = !context?.getString(TOOL_CONTEXT_WORKER_ID).isNullOrBlank(),
@@ -56,8 +89,20 @@ private fun AiToolMetadata.selectorFields(): Set<AiToolContextField> = buildSet 
     if (AiToolContextField.THREAD in contextRequirements.fields) add(AiToolContextField.CONVERSATION)
 }
 
+/** Required trusted data that this entry point can neither bind, select nor derive. */
+fun AiToolMetadata.unresolvedRequiredContext(bindings: AiToolContextBindings): Set<AiToolContextField> {
+    val available = bindings.fields + selectorFields()
+    val required = contextRequirements.required + if (accessPolicy != null) setOf(AiToolContextField.USER) else emptySet()
+    return required.filterNotTo(mutableSetOf()) { field ->
+        field in available || field == AiToolContextField.THREAD && AiToolContextField.CONVERSATION in available
+    }
+}
+
 /** Generate the public envelope from the same requirements used at invocation. Business schema stays intact. */
-fun AiToolDescriptor.withInvocationContext(bindings: AiToolContextBindings): AiToolDescriptor {
+fun AiToolDescriptor.withInvocationContext(
+    surface: AiToolInvocationSurface,
+    bindings: AiToolContextBindings,
+): AiToolDescriptor {
     val schema = Json.parseToJsonElement(definition.inputSchema).jsonObject
     val properties = schema["properties"]?.jsonObject.orEmpty()
     require(AI_TOOL_INVOCATION_CONTEXT_FIELD !in properties && "execution_target" !in properties) {
@@ -70,7 +115,7 @@ fun AiToolDescriptor.withInvocationContext(bindings: AiToolContextBindings): AiT
     val worker = metadata.executionScope == AiToolExecutionScope.WORKER
     val workspace = metadata.executionScope == AiToolExecutionScope.WORKSPACE
     val envelopeProperties = buildJsonObject {
-        put("async", buildJsonObject {
+        if (surface.supportsDurableAsync) put("async", buildJsonObject {
             put("type", "boolean"); put("default", false)
             put("description", "Opt-in durable background execution. Returns an operation receipt; completion arrives separately. Requires a durable conversation call.")
         })
@@ -102,16 +147,18 @@ fun AiToolDescriptor.withInvocationContext(bindings: AiToolContextBindings): AiT
         if (worker && !bindings.worker) add("worker_id")
         if (workspace && !bindings.workspaceMount) add("workspace_mount_id")
     }
-    val envelope = buildJsonObject {
-        put("type", "object"); put("additionalProperties", false)
-        put("description", "Gromozeka invocation context. Authenticated identity is supplied by the transport, never by arguments.")
-        put("properties", envelopeProperties)
-        if (envelopeRequired.isNotEmpty()) put("required", JsonArray(envelopeRequired.sorted().map(::JsonPrimitive)))
-    }
+    val schemaProperties = if (envelopeProperties.isEmpty()) properties else properties + (
+        AI_TOOL_INVOCATION_CONTEXT_FIELD to buildJsonObject {
+            put("type", "object"); put("additionalProperties", false)
+            put("description", "Gromozeka invocation context. Authenticated identity is supplied by the transport, never by arguments.")
+            put("properties", envelopeProperties)
+            if (envelopeRequired.isNotEmpty()) put("required", JsonArray(envelopeRequired.sorted().map(::JsonPrimitive)))
+        }
+    )
     val required = schema["required"]?.jsonArray.orEmpty().map { it.jsonPrimitive.content }.toSet() +
         if (envelopeRequired.isNotEmpty()) setOf(AI_TOOL_INVOCATION_CONTEXT_FIELD) else emptySet()
     return copy(definition = definition.copy(inputSchema = JsonObject(schema + mapOf(
-        "properties" to JsonObject(properties + (AI_TOOL_INVOCATION_CONTEXT_FIELD to envelope)),
+        "properties" to JsonObject(schemaProperties),
         "required" to JsonArray(required.sorted().map(::JsonPrimitive)),
     )).toString()))
 }
@@ -134,7 +181,11 @@ data class AiToolInvocationInput(
 }
 
 /** Pure parsing only: selectors are NOT promoted into trusted context here. Resolution is Server-owned. */
-fun AiToolMetadata.parseInvocationInput(input: JsonElement, bound: ToolExecutionContext? = null): AiToolInvocationInput {
+fun AiToolMetadata.parseInvocationInput(
+    input: JsonElement,
+    bound: ToolExecutionContext?,
+    surface: AiToolInvocationSurface,
+): AiToolInvocationInput {
     val arguments = input as? JsonObject ?: error("Tool input must be an object")
     require("execution_target" !in arguments) { "execution_target is not supported; use _grz" }
     val envelope = if (AI_TOOL_INVOCATION_CONTEXT_FIELD in arguments)
@@ -143,11 +194,12 @@ fun AiToolMetadata.parseInvocationInput(input: JsonElement, bound: ToolExecution
     val selectable = selectorFields()
     val worker = executionScope == AiToolExecutionScope.WORKER
     val workspace = executionScope == AiToolExecutionScope.WORKSPACE
-    val allowed = selectable.mapNotNull { it.selector }.toSet() + setOf("async") + when {
-        worker -> timeoutFields + "worker_id"
-        workspace -> timeoutFields + "workspace_mount_id"
-        else -> emptySet()
-    }
+    val allowed = selectable.mapNotNull { it.selector }.toSet() +
+        (if (surface.supportsDurableAsync) setOf("async") else emptySet()) + when {
+            worker -> timeoutFields + "worker_id"
+            workspace -> timeoutFields + "workspace_mount_id"
+            else -> emptySet()
+        }
     require(envelope.keys.all { it in allowed }) {
         "Unsupported _grz field for this tool"
     }

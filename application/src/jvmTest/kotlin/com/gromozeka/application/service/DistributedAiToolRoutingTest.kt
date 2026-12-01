@@ -32,6 +32,7 @@ import com.gromozeka.domain.tool.AiToolCallback
 import com.gromozeka.domain.tool.AiToolDescriptor
 import com.gromozeka.domain.tool.AiToolExecutionScope
 import com.gromozeka.domain.tool.AiToolMetadata
+import com.gromozeka.domain.tool.AiToolInvocationSurface
 import com.gromozeka.domain.tool.CommandMonitorOwnerToolMetadata
 import com.gromozeka.domain.tool.CommandTaskOwnerToolMetadata
 import com.gromozeka.domain.tool.LocalAgentToolMetadata
@@ -313,14 +314,22 @@ class DistributedAiToolRoutingTest {
     @Test
     fun `request timing policy rejects invalid values and supports maximum TTL without explicit wait`() {
         val metadata = AiToolMetadata(executionScope = AiToolExecutionScope.WORKER)
-        val valid = metadata.parseInvocationInput(Json.parseToJsonElement("""{"_grz":{"worker_id":"worker-a","delivery_ttl_seconds":300}}"""))
+        val valid = metadata.parseInvocationInput(
+            Json.parseToJsonElement("""{"_grz":{"worker_id":"worker-a","delivery_ttl_seconds":300}}"""),
+            null,
+            AiToolInvocationSurface.CONVERSATION_RUNTIME,
+        )
             .executionTarget!!.requestPolicy!!
         assertEquals(300_000L, valid.deliveryTtlMillis)
         assertEquals(1_800_000L, valid.executionTimeoutMillis)
         assertEquals(2_100_000L, valid.waitTimeoutMillis)
-        val independentMaximums = metadata.parseInvocationInput(Json.parseToJsonElement(
-            """{"_grz":{"worker_id":"worker-a","execution_timeout_seconds":86400,"wait_timeout_seconds":604800}}"""
-        )).executionTarget!!.requestPolicy!!
+        val independentMaximums = metadata.parseInvocationInput(
+            Json.parseToJsonElement(
+                """{"_grz":{"worker_id":"worker-a","execution_timeout_seconds":86400,"wait_timeout_seconds":604800}}"""
+            ),
+            null,
+            AiToolInvocationSurface.CONVERSATION_RUNTIME,
+        ).executionTarget!!.requestPolicy!!
         assertEquals(30_000L, independentMaximums.deliveryTtlMillis)
         assertEquals(86_400_000L, independentMaximums.executionTimeoutMillis)
         assertEquals(604_800_000L, independentMaximums.waitTimeoutMillis)
@@ -331,7 +340,11 @@ class DistributedAiToolRoutingTest {
             "wait_timeout_seconds" to "\"5\"", "wait_timeout_seconds" to "9223372036854775807",
         )) {
             kotlin.test.assertFailsWith<IllegalArgumentException>("$field=$value") {
-                metadata.parseInvocationInput(Json.parseToJsonElement("""{"_grz":{"worker_id":"worker-a","$field":$value}}"""))
+                metadata.parseInvocationInput(
+                    Json.parseToJsonElement("""{"_grz":{"worker_id":"worker-a","$field":$value}}"""),
+                    null,
+                    AiToolInvocationSurface.CONVERSATION_RUNTIME,
+                )
             }
         }
     }

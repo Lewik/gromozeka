@@ -28,6 +28,7 @@ class AgentContextQueryToolTest {
         assertEquals(AiToolExecutionScope.SERVER, tool.metadata.executionScope)
         assertFalse(tool.metadata.visibleToMemoryPipeline)
         assertFalse(tool.metadata.logInput)
+        assertTrue(tool.metadata.unresolvedRequiredContext(AiToolContextBindings.ExternalMcp).isEmpty())
         val schema = Json.parseToJsonElement(tool.definition.inputSchema).jsonObject
         assertEquals(setOf("target_conversation_id", "target_agent_id", "question"), schema.getValue("properties").jsonObject.keys)
         assertEquals(setOf("target_conversation_id", "question"), schema.getValue("required").jsonArray.map { it.jsonPrimitive.content }.toSet())

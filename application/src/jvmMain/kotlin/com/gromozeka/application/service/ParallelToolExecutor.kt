@@ -8,6 +8,8 @@ import com.gromozeka.domain.service.ConversationRuntimeTaskTarget
 import com.gromozeka.domain.service.ConversationRuntimeToolExecution
 import com.gromozeka.domain.service.ConversationRuntimeExecutorIdentity
 import com.gromozeka.domain.tool.AiToolCallback
+import com.gromozeka.domain.tool.AiToolInvocationSurface
+import com.gromozeka.domain.tool.invocationSurfaceOrNull
 import com.gromozeka.domain.tool.parseInvocationInput
 import com.gromozeka.domain.tool.requireInvocationContext
 import com.gromozeka.domain.tool.AiToolExecutionScope
@@ -91,7 +93,11 @@ class ParallelToolExecutor(
                     "Tool contract changed before execution"
                 }
             }
-            val invocation = callback.metadata.parseInvocationInput(toolCall.call.input, toolContext)
+            val invocation = callback.metadata.parseInvocationInput(
+                toolCall.call.input,
+                toolContext,
+                toolContext.invocationSurfaceOrNull() ?: AiToolInvocationSurface.CONVERSATION_RUNTIME,
+            )
             require(!invocation.async) { "Async calls must be admitted through their durable conversation tool boundary" }
             invocation.requireResolvedSelectors(toolContext)
             // Runtime-supplied call identity is never accepted from _grz.
@@ -235,7 +241,11 @@ class ParallelToolExecutor(
     ): ContentItem.ToolResult {
         val toolId = toolCall.id
         val toolName = toolCall.call.name
-        val arguments = callbackMap.getValue(toolName).metadata.parseInvocationInput(toolCall.call.input, toolContext).arguments.toString()
+        val arguments = callbackMap.getValue(toolName).metadata.parseInvocationInput(
+            toolCall.call.input,
+            toolContext,
+            toolContext.invocationSurfaceOrNull() ?: AiToolInvocationSurface.CONVERSATION_RUNTIME,
+        ).arguments.toString()
 
         log.debug { "Executing tool: $toolName (${toolCall.id.value})" }
 

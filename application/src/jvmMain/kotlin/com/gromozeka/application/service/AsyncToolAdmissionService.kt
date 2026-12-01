@@ -73,7 +73,13 @@ class AsyncToolAdmissionService(
         val executionDescriptor = catalog.executionDescriptor(entry, target)
         require(entry.executionName == executionCall.call.name) { "Async tool execution name differs from its approved contract" }
         val binding = context.withValue("toolCallId", executionCall.id.value)
-        val resolved = contexts.resolve(entry.descriptor, executionCall.call.input, origin.actorUserId, binding)
+        val resolved = contexts.resolve(
+            entry.descriptor,
+            executionCall.call.input,
+            origin.actorUserId,
+            AiToolInvocationSurface.CONVERSATION_RUNTIME,
+            binding,
+        )
         require(resolved.input.async && sameTarget(resolved.target, target)) { "Async requested route differs from its durable target" }
         val approval = approvals.approve(listOf(modelCall))
         if (approval is ApprovalResult.Rejected) return Admission(null, ContentItem.ToolResult(
@@ -103,7 +109,13 @@ class AsyncToolAdmissionService(
             "Async approved tool revision is no longer available"
         }
         val original = ToolExecutionContext(invocation.context, asyncOrigin = origin)
-        val resolved = contexts.resolve(entry.descriptor, invocation.toolCall.call.input, origin.actorUserId, original)
+        val resolved = contexts.resolve(
+            entry.descriptor,
+            invocation.toolCall.call.input,
+            origin.actorUserId,
+            AiToolInvocationSurface.CONVERSATION_RUNTIME,
+            original,
+        )
         require(resolved.input.async && sameTarget(resolved.target, invocation.target)) { "Async execution target changed" }
         val capturedSlot = (invocation.target as? ConversationRuntimeTaskTarget.Worker)?.workspaceMountId?.let {
             slots.captureAsyncOrigin(origin.actorUserId, origin.conversationId, it)

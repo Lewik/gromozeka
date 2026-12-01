@@ -53,7 +53,10 @@ class ToolInvocationContextResolverTest {
         assertFailsWith<IllegalArgumentException> { f.resolve(tool, "{}") }
         Mockito.`when`(f.users.findActiveById(f.user.id)).thenReturn(f.user.copy(role = User.Role.OWNER))
         val resolved = f.resolve(tool, "{}")
-        assertEquals(mapOf(TOOL_CONTEXT_USER_ID to "user"), resolved.context.getContext())
+        assertEquals(mapOf(
+            TOOL_CONTEXT_USER_ID to "user",
+            TOOL_CONTEXT_INVOCATION_SURFACE to AiToolInvocationSurface.CONVERSATION_RUNTIME.contextValue,
+        ), resolved.context.getContext())
         f.resolve(tool, "{}", ToolExecutionContext(mapOf(TOOL_CONTEXT_CONVERSATION_ID to "irrelevant", TOOL_CONTEXT_PROJECT_ID to "irrelevant", TOOL_CONTEXT_AGENT_DEFINITION_ID to "irrelevant")))
         Mockito.verifyNoInteractions(f.conversations, f.projects, f.agents, f.workers, f.workspaces, f.coordinator)
     }
@@ -153,6 +156,12 @@ class ToolInvocationContextResolverTest {
         val rename = AiToolDescriptor(AiToolDefinition("grz_conversation_rename", "Rename", "{}"), AiToolMetadata(executionScope = AiToolExecutionScope.SERVER).withContextRequirements(USER, CONVERSATION))
         val file = rename.copy(definition = rename.definition.copy(name = "grz_read_file"), metadata = AiToolMetadata(executionScope = AiToolExecutionScope.WORKSPACE))
         suspend fun resolve(tool: AiToolDescriptor, input: String, bindings: ToolExecutionContext = ToolExecutionContext()) =
-            service.resolve(tool, Json.parseToJsonElement(input), user.id, bindings)
+            service.resolve(
+                tool,
+                Json.parseToJsonElement(input),
+                user.id,
+                AiToolInvocationSurface.CONVERSATION_RUNTIME,
+                bindings,
+            )
     }
 }

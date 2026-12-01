@@ -84,6 +84,7 @@ class SlotObservationAdapter(
             TOOL_CONTEXT_CONVERSATION_ID to lease.conversationId.value, TOOL_CONTEXT_AGENT_DEFINITION_ID to lease.agentId.value,
             TOOL_CONTEXT_WORKER_ID to workerId.value, TOOL_CONTEXT_WORKSPACE_ID to slot.workspaceId.value,
             TOOL_CONTEXT_WORKSPACE_MOUNT_ID to slot.mountId.value, TOOL_CONTEXT_WORKSPACE_ROOT_PATH to target.mount.rootPath,
+            TOOL_CONTEXT_INVOCATION_SURFACE to AiToolInvocationSurface.SYSTEM.contextValue,
         )
         val execution = WorkerToolExecutionRequest(ConversationRuntimeTaskTarget.Worker(workerId, slot.mountId), listOf(call), context)
         val bytes = requests.execute(workerId, WorkerGatewayOperation.TOOL_EXECUTION, json.encodeToString(execution).encodeToByteArray(),
