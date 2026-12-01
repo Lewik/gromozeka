@@ -25,7 +25,9 @@ internal fun Modifier.messageInputShortcuts(
     onSubmit: () -> Unit,
 ): Modifier = composed {
     var sendPressed by remember { mutableStateOf(false) }
-    ObservePlatformKeyReleases(
+    ObservePlatformShortcutEvents(
+        observePresses = false,
+        onPress = { _, _ -> null },
         onRelease = { if (it == KeyboardShortcutKey.ENTER) sendPressed = false },
         onFocusLost = { sendPressed = false },
     )

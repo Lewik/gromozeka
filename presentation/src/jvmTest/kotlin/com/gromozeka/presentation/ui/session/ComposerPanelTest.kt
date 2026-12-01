@@ -1,14 +1,18 @@
 package com.gromozeka.presentation.ui.session
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-
 import androidx.compose.foundation.layout.*
 import com.gromozeka.presentation.ui.GromozekaTheme
+import com.gromozeka.presentation.ui.NavigationControlDefaults
 import com.gromozeka.presentation.ui.UiDensity
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
@@ -18,6 +22,7 @@ import com.gromozeka.domain.model.Conversation
 import com.gromozeka.domain.model.MessageInstructionGroup
 import com.gromozeka.domain.model.MessageDelivery
 import com.gromozeka.presentation.services.*
+import com.gromozeka.presentation.services.theming.data.LightTheme
 import com.gromozeka.presentation.ui.AgentMentionCandidate
 import com.gromozeka.presentation.ui.ClientPlatform
 import com.gromozeka.presentation.ui.UiTestTag
@@ -205,14 +210,16 @@ class ComposerPanelTest {
         for (profile in UiDensity.entries) {
             runOnIdle { density = profile; state = PttState.IDLE }
             mainClock.advanceTimeByFrame()
-            val expected = if (profile == UiDensity.COMPACT) 40.dp else 48.dp
+            val expected = NavigationControlDefaults.size
             val button = onNodeWithTag(UiTestTag.PttButton.value)
             button.assertWidthIsEqualTo(expected).assertHeightIsEqualTo(expected)
+            onNodeWithTag("ptt-recording-indicator", useUnmergedTree = true).assertDoesNotExist()
             val idleBounds = button.fetchSemanticsNode().boundsInRoot
             runOnIdle { state = PttState.RECORDING }
             mainClock.advanceTimeBy(5_000)
             button.assertIsEnabled().assertWidthIsEqualTo(expected).assertHeightIsEqualTo(expected)
                 .assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.Text))
+            onNodeWithTag("ptt-recording-indicator", useUnmergedTree = true).assertExists()
             assertEquals(idleBounds, button.fetchSemanticsNode().boundsInRoot)
         }
     }
@@ -267,7 +274,8 @@ class ComposerPanelTest {
             }
         }
         val toggle = onNodeWithTag("side-panel-toggle")
-        toggle.assertIsSelected().assertWidthIsEqualTo(40.dp).assertHeightIsEqualTo(40.dp)
+        toggle.assertIsSelected().assertWidthIsEqualTo(NavigationControlDefaults.size)
+            .assertHeightIsEqualTo(NavigationControlDefaults.size)
         onNodeWithTag("side-panel-arrow-right", useUnmergedTree = true).assertExists()
         onNodeWithTag("side-panel-arrow-left", useUnmergedTree = true).assertDoesNotExist()
         toggle.performClick().assertIsNotSelected()
@@ -287,6 +295,45 @@ class ComposerPanelTest {
     }
 
     @Test
+    fun sidePanelToggleRetainsIconContrastInLightTheme() = runComposeUiTest {
+        setContent {
+            GromozekaTheme(currentTheme = LightTheme()) {
+                Box(
+                    Modifier.size(NavigationControlDefaults.size).background(MaterialTheme.colorScheme.surface)
+                        .testTag("light-side-panel-toggle"),
+                ) {
+                    SidePanelToggle(panelVisible = true, onTogglePanel = {})
+                }
+            }
+        }
+
+        val pixels = onNodeWithTag("light-side-panel-toggle").captureToImage().toPixelMap()
+        val backgroundLuminance = pixels[0, 0].luminance()
+        var strongestContrast = 1f
+        for (x in 0 until pixels.width) {
+            for (y in 0 until pixels.height) {
+                val pixelLuminance = pixels[x, y].luminance()
+                val contrast = (maxOf(backgroundLuminance, pixelLuminance) + 0.05f) /
+                    (minOf(backgroundLuminance, pixelLuminance) + 0.05f)
+                strongestContrast = maxOf(strongestContrast, contrast)
+            }
+        }
+        assertTrue(strongestContrast >= 3f, "Light-theme side-panel arrow contrast was $strongestContrast")
+    }
+
+    @Test
+    fun composerEditorBlendsIntoTheFooterWithoutAnOutline() = runComposeUiTest {
+        setContent {
+            GromozekaTheme {
+                Box(Modifier.width(880.dp)) { TestMessageInput("draft", {}) }
+            }
+        }
+        val pixels = onNodeWithTag("composer-editor-frame").captureToImage().toPixelMap()
+        val middle = pixels.height / 2
+        assertEquals(pixels[4, middle], pixels[0, middle])
+    }
+
+    @Test
     fun desktopComposerButtonsHaveEqualSizesAndBaseline() = verifyComposerButtonSizes(880, UiDensity.COMPACT, voiceAvailable = true)
 
     @Test
@@ -302,7 +349,8 @@ class ComposerPanelTest {
     fun unavailableVoiceStopUsesSameSizeAsOtherComposerButtons() = verifyComposerButtonSizes(390, UiDensity.TOUCH, voiceAvailable = false)
 
     private fun verifyComposerButtonSizes(width: Int, density: UiDensity, voiceAvailable: Boolean) = runComposeUiTest {
-        val controlSize = if (density == UiDensity.TOUCH) 48.dp else 40.dp
+        val controlSize = NavigationControlDefaults.size
+        val editorSize = controlSize
         setContent {
             GromozekaTheme(density = density) {
                 Box(Modifier.width(width.dp)) {
@@ -312,8 +360,12 @@ class ComposerPanelTest {
                 }
             }
         }
-        onNodeWithTag(UiTestTag.MessageInput.value).performClick().assertHeightIsEqualTo(controlSize)
-        val editorBottom = onNodeWithTag(UiTestTag.MessageInput.value).fetchSemanticsNode().boundsInRoot.bottom
+        val editorFrame = onNodeWithTag("composer-editor-frame")
+            .assertHeightIsEqualTo(editorSize)
+            .fetchSemanticsNode().boundsInRoot
+        val editor = onNodeWithTag(UiTestTag.MessageInput.value).performClick().fetchSemanticsNode().boundsInRoot
+        assertEquals(editorFrame.center.y, editor.center.y, 0.5f, "Editor content must be vertically centered")
+        val editorBottom = editorFrame.bottom
         val sendFrame = onNodeWithTag(UiTestTag.SendButton.value).fetchSemanticsNode().boundsInRoot
         if (width < 600) assertTrue(sendFrame.top >= editorBottom, "Narrow controls belong below the editor")
         val controlBottom = if (width < 600) sendFrame.bottom else editorBottom
@@ -363,12 +415,13 @@ class ComposerPanelTest {
 
     private fun verifyActivityFrames(density: UiDensity, width: Int) = runComposeUiTest {
         var activity by mutableStateOf(ConversationActivity.READY)
-        val controlSize = if (density == UiDensity.TOUCH) 48.dp else 40.dp
+        val activityFrameSize = if (density == UiDensity.TOUCH) 48.dp else 40.dp
+        val actionSize = NavigationControlDefaults.size
         setContent { GromozekaTheme(density = density) {
             Box(Modifier.width(width.dp)) {
                 TestMessageInput("", {}, waiting = activity != ConversationActivity.READY,
                     leadingContent = {
-                        Box(Modifier.size(controlSize).testTag("lamp-frame"), contentAlignment = Alignment.Center) {
+                        Box(Modifier.size(activityFrameSize).testTag("lamp-frame"), contentAlignment = Alignment.Center) {
                             ConversationIndicator(ConversationIndicatorState(activity, ConversationPressure.NORMAL, false, false, emptySet()),
                                 ConversationIndicatorDrawing.FULL, activity.name, Modifier.testTag("lamp"))
                         }
@@ -383,9 +436,10 @@ class ComposerPanelTest {
         for (value in listOf(ConversationActivity.READY, ConversationActivity.WORKING, ConversationActivity.PAUSED)) {
             runOnIdle { activity = value }
             for (tag in listOf("composer-pause-execution", "composer-stop-execution")) {
-                onNodeWithTag(tag).assertWidthIsEqualTo(controlSize).assertHeightIsEqualTo(controlSize)
+                onNodeWithTag(tag).assertWidthIsEqualTo(actionSize).assertHeightIsEqualTo(actionSize)
             }
-            val frame = onNodeWithTag("lamp-frame").assertWidthIsEqualTo(controlSize).assertHeightIsEqualTo(controlSize).fetchSemanticsNode().boundsInRoot
+            val frame = onNodeWithTag("lamp-frame").assertWidthIsEqualTo(activityFrameSize)
+                .assertHeightIsEqualTo(activityFrameSize).fetchSemanticsNode().boundsInRoot
             val bulb = onNodeWithTag("lamp").assertWidthIsEqualTo(28.dp).assertHeightIsEqualTo(28.dp).fetchSemanticsNode().boundsInRoot
             assertEquals(frame.center, bulb.center)
             assertEquals(initialEditor, onNodeWithTag(UiTestTag.MessageInput.value).fetchSemanticsNode().boundsInRoot)

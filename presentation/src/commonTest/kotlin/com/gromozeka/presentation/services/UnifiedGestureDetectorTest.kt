@@ -7,6 +7,8 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class UnifiedGestureDetectorTest {
@@ -108,6 +110,41 @@ class UnifiedGestureDetectorTest {
         detector.onGestureUp()
         runCurrent()
         assertEquals(listOf("event:SINGLE_PUSH", "release"), handler.actions)
+    }
+
+    @Test
+    fun `another control cannot release or cancel the active hold`() = runTest {
+        val handler = RecordingPttEventHandler()
+        val detector = detector(handler)
+        val first = Any()
+        val second = Any()
+        assertTrue(detector.onGestureDown(first))
+        assertFalse(detector.onGestureDown(second))
+        advanceTimeBy(150)
+        runCurrent()
+        detector.onGestureUp(second)
+        detector.cancelGesture(second)
+        runCurrent()
+        assertEquals(listOf("event:SINGLE_PUSH"), handler.actions)
+        detector.onGestureUp(first)
+        runCurrent()
+        assertEquals(listOf("event:SINGLE_PUSH", "release"), handler.actions)
+    }
+
+    @Test
+    fun `clicks from different controls do not become a double click`() = runTest {
+        val handler = RecordingPttEventHandler()
+        val detector = detector(handler)
+        val first = Any()
+        val second = Any()
+        detector.onGestureDown(first)
+        detector.onGestureUp(first)
+        runCurrent()
+        advanceTimeBy(100)
+        detector.onGestureDown(second)
+        detector.onGestureUp(second)
+        runCurrent()
+        assertEquals(listOf("event:SINGLE_CLICK", "event:SINGLE_CLICK"), handler.actions)
     }
 
     @Test

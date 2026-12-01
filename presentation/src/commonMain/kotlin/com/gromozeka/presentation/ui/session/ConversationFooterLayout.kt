@@ -1,9 +1,11 @@
 package com.gromozeka.presentation.ui.session
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -17,17 +19,44 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.gromozeka.presentation.ui.GromozekaTheme
+import com.gromozeka.presentation.ui.NavigationControlDefaults
+
+@Immutable
+internal data class ComposerEditorMetrics(
+    val minimumHeight: Dp,
+    val contentPadding: PaddingValues,
+)
 
 @Composable
-internal fun composerEditorRowHeight(): Dp {
+internal fun composerEditorMetrics(): ComposerEditorMetrics {
     val controls = GromozekaTheme.controls
-    val line = rememberTextMeasurer().measure("Hg", style = MaterialTheme.typography.bodyLarge, softWrap = false).size.height
-    return with(LocalDensity.current) { maxOf(controls.minHeight, line.toDp() + controls.verticalPadding * 2) }
+    val line = rememberTextMeasurer().measure(
+        "Hg",
+        style = MaterialTheme.typography.bodyLarge,
+        softWrap = false,
+    ).size.height
+    return with(LocalDensity.current) {
+        val lineHeight = line.toDp()
+        val baseFieldHeight = maxOf(
+            controls.minHeight,
+            lineHeight + controls.verticalPadding * 2,
+        )
+        val minimumHeight = maxOf(NavigationControlDefaults.size, baseFieldHeight)
+        ComposerEditorMetrics(
+            minimumHeight = minimumHeight,
+            contentPadding = PaddingValues(
+                horizontal = controls.horizontalPadding,
+                vertical = controls.verticalPadding + (minimumHeight - baseFieldHeight) / 2,
+            ),
+        )
+    }
 }
 
 @Composable
-internal fun composerInputRowHeight(): Dp =
-    composerEditorRowHeight() + GromozekaTheme.spacing.panelPadding * 2 + 1.dp
+internal fun composerEditorRowHeight(): Dp = composerEditorMetrics().minimumHeight
+
+@Composable
+internal fun composerInputRowHeight(): Dp = composerEditorRowHeight() + 1.dp
 
 /** Growing input takes height from chat, not from the independent right-hand panel. */
 @Composable
@@ -51,7 +80,7 @@ internal fun ConversationWorkspaceLayout(
             Box(Modifier.clipToBounds()) { chat() }
             Box(Modifier.clipToBounds()) { if (showSidePanel) sidePanel() }
             Box(Modifier.clipToBounds(), contentAlignment = Alignment.BottomStart) { composer() }
-            Surface(Modifier.testTag("conversation-footer"), color = MaterialTheme.colorScheme.surface, tonalElevation = 8.dp) {
+            Surface(Modifier.testTag("conversation-footer"), color = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp) {
                 Box(Modifier.clipToBounds().drawBehind {
                     drawLine(border, Offset.Zero, Offset(size.width, 0f), 1.dp.toPx())
                     drawLine(border, Offset.Zero, Offset(0f, size.height), 1.dp.toPx())

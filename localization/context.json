@@ -4250,6 +4250,8 @@
     "description": "Tooltip and accessibility label for restoring the four hidden global navigation buttons: Projects, Agents, Settings, and Live. The selected screen does not change.",
     "args": []
   },
+  "chat.navigation.previousConversation": {"source": ["presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/session/ConversationCornerControls.kt"], "description": "Tooltip and accessibility label for selecting the previous open conversation from a corner control dock.", "args": []},
+  "chat.navigation.nextConversation": {"source": ["presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/session/ConversationCornerControls.kt"], "description": "Tooltip and accessibility label for selecting the next open conversation from a corner control dock.", "args": []},
   "chat.navigation.live": {
     "source": [
       "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/CustomTabRow.kt:115",
@@ -12615,6 +12617,12 @@
     "args": [],
     "literal": "Instruction shortcut separators"
   },
+  "settingsUi.cornerControls": {"source": ["presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/SettingsPanel.kt"], "description": "Device-local setting label for optional L-shaped conversation controls on wide layouts.", "args": []},
+  "settingsUi.cornerControlsDescription": {"source": ["presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/SettingsPanel.kt"], "description": "Explains that corner controls duplicate voice, permission, send, and conversation navigation actions on this exact client in wide layouts.", "args": []},
+  "settingsUi.cornerControls.off": {"source": ["presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/SettingsPanel.kt"], "description": "Corner-control placement option that disables the dock.", "args": []},
+  "settingsUi.cornerControls.left": {"source": ["presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/SettingsPanel.kt"], "description": "Corner-control placement option for the left edge only.", "args": []},
+  "settingsUi.cornerControls.right": {"source": ["presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/SettingsPanel.kt"], "description": "Corner-control placement option for the right edge only.", "args": []},
+  "settingsUi.cornerControls.both": {"source": ["presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/SettingsPanel.kt"], "description": "Corner-control placement option that mirrors the dock on both edges.", "args": []},
   "settingsUi.interface": {
     "source": [
       "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/SettingsPanel.kt:98"

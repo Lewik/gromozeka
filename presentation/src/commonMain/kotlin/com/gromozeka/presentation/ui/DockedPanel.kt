@@ -4,7 +4,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -24,12 +23,12 @@ fun DockedPanel(
         modifier = modifier.fillMaxWidth(),
         shape = RectangleShape,
         color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 8.dp,
+        tonalElevation = 0.dp,
     ) {
         Column {
             if (dividerAtTop) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             Column(
-                Modifier.padding(GromozekaTheme.spacing.panelPadding),
+                Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(GromozekaTheme.spacing.rowGap),
                 content = content,
             )
