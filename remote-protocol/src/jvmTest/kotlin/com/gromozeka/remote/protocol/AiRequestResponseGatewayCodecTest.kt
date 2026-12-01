@@ -97,7 +97,9 @@ class AiRequestResponseGatewayCodecTest {
         val fixture = TestHandler()
         val content = listOf(
             Conversation.Message.ContentItem.ImageItem(
-                Conversation.Message.ImageSource.Base64ImageSource("aW1hZ2U=", "image/jpeg")),
+                source = Conversation.Message.ImageSource.Base64ImageSource("aW1hZ2U=", "image/jpeg"),
+                imageDimensions = Conversation.Message.ImageDimensions(pixelWidth = 1920, pixelHeight = 1080),
+            ),
             Conversation.Message.ContentItem.ImageItem(
                 Conversation.Message.ImageSource.UrlImageSource("https://example.test/image.jpg")),
             Conversation.Message.ContentItem.ImageItem(Conversation.Message.ImageSource.FileImageSource("image-file")),

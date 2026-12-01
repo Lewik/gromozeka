@@ -38,20 +38,20 @@ class ConversationContextTest {
     }
 
     @Test
-    fun imageMetadataPersistsPixelDimensionsAndDefaultsLegacyMessages() {
+    fun imageDimensionsPersistWhenKnownAndLegacyMessagesRemainUnknown() {
         val source = Message.ImageSource.Base64ImageSource("aW1hZ2U=", "image/png")
         val image = Message.ContentItem.ImageItem(
             source = source,
-            imageMetadata = Message.ImageMetadata(pixelWidth = 1920, pixelHeight = 1080),
+            imageDimensions = Message.ImageDimensions(pixelWidth = 1920, pixelHeight = 1080),
         )
         val encoded = Json.encodeToString(Message.ContentItem.serializer(), image)
         assertEquals(image, Json.decodeFromString(Message.ContentItem.serializer(), encoded))
 
-        val legacyJson = JsonObject(Json.parseToJsonElement(encoded).jsonObject - "imageMetadata")
+        val legacyJson = JsonObject(Json.parseToJsonElement(encoded).jsonObject - "imageDimensions")
         val legacy = Json.decodeFromJsonElement(Message.ContentItem.serializer(), legacyJson)
             as Message.ContentItem.ImageItem
-        assertEquals(Message.ImageMetadata(pixelWidth = 1000, pixelHeight = 1000), legacy.imageMetadata)
-        assertFailsWith<IllegalArgumentException> { Message.ImageMetadata(pixelWidth = 0, pixelHeight = 1000) }
+        assertEquals(null, legacy.imageDimensions)
+        assertFailsWith<IllegalArgumentException> { Message.ImageDimensions(pixelWidth = 0, pixelHeight = 1000) }
     }
 
     @Test
