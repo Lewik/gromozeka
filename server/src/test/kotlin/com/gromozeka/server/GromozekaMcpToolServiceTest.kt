@@ -31,6 +31,15 @@ class GromozekaMcpToolServiceTest {
         assertEquals(4, f.contractRepository.findAll().size)
     }
 
+    @Test fun `external catalog fails fast instead of advertising a tool with unresolved context`() = runBlocking<Unit> {
+        val broken = mcpTestTool("broken", requirements = AiToolContextRequirements(setOf(USER, TARGET_MESSAGE)))
+        val f = UnifiedMcpTestFixture(mcpTestProvider(broken)).initialize()
+
+        val error = assertFailsWith<IllegalStateException> { f.service.list(f.caller) }
+
+        assertEquals("MCP tool broken requires unavailable external_mcp context: target_message", error.message)
+    }
+
     @Test fun `external MCP neither advertises nor accepts durable async`() = runBlocking<Unit> {
         var effects = 0
         val callback = mcpTestTool("ordinary") { _, _ -> effects++; AiToolCallResult(listOf(AiToolResult.Text("must not run"))) }
@@ -190,7 +199,11 @@ class GromozekaMcpToolServiceTest {
 
     @Test fun `selected agent exact revision policy is checked after membership and before execution`() = runBlocking<Unit> {
         var count = 0
-        val tool = mcpTestTool("agent_operation", requirements = AiToolContextRequirements(setOf(USER, CONVERSATION, AGENT))) { _, _ -> count++; AiToolCallResult() }
+        var observed: ToolExecutionContext? = null
+        val tool = mcpTestTool("agent_operation", requirements = AiToolContextRequirements(
+            required = setOf(USER, CONVERSATION, THREAD, AGENT, TOOL_CALL_ID),
+            optional = setOf(TARGET_MESSAGE),
+        )) { _, context -> count++; observed = context; AiToolCallResult() }
         val f = UnifiedMcpTestFixture(mcpTestProvider(tool)).initialize()
         val contract = f.catalog.serverContracts().single()
         Mockito.`when`(f.agents.findById(f.agent.id)).thenReturn(f.agent.copy(toolAccess = ToolAccessPolicy.AllowOnly()))
@@ -198,6 +211,10 @@ class GromozekaMcpToolServiceTest {
         assertTrue(f.call("agent_operation", input).isError); assertEquals(0, count)
         Mockito.`when`(f.agents.findById(f.agent.id)).thenReturn(f.agent.copy(toolAccess = ToolAccessPolicy.AllowOnly(setOf(ToolSelector.ExactRevision(ToolContractFingerprint(contract.fingerprint))))))
         assertFalse(f.call("agent_operation", input).isError); assertEquals(1, count)
+        assertEquals(f.conversation.currentThread.value, observed?.getString(TOOL_CONTEXT_THREAD_ID))
+        assertNotNull(observed?.getString("toolCallId"))
+        assertNull(observed?.getString(TOOL_CONTEXT_TARGET_MESSAGE_ID))
+        assertEquals(AiToolInvocationSurface.EXTERNAL_MCP, observed.invocationSurfaceOrNull())
         assertEquals(contract, f.contractRepository.findAll().single())
         Mockito.verifyNoInteractions(f.coordinator, f.namedSecrets)
     }

@@ -130,14 +130,24 @@ internal class GromozekaMcpToolService(
     private suspend fun currentTools(caller: AuthenticatedMcpCaller): List<AuthenticatedAiTool> {
         val actor = requireNotNull(users.findActiveById(caller.user.id)) { "User unavailable" }
         val available = catalog.authenticatedTools(actor, ::isMcpExposed)
-        val script = (caller as? AuthenticatedMcpCaller.CommandScript)?.principal ?: return available
-        val policy = script.agentDefinitionId?.let { id ->
+        val script = (caller as? AuthenticatedMcpCaller.CommandScript)?.principal
+        val policy = script?.agentDefinitionId?.let { id ->
             requireNotNull(agents.findById(id)) { "Calling Agent unavailable" }.toolAccess
         }
-        return available.filter { entry ->
+        val selected = available.filter { entry ->
             (policy?.allows(entry.contract) != false) &&
-                (script.agentDefinitionId != null || AiToolContextField.AGENT !in entry.descriptor.metadata.contextRequirements.required)
+                (script == null || script.agentDefinitionId != null ||
+                    AiToolContextField.AGENT !in entry.descriptor.metadata.contextRequirements.required)
         }
+        val bindings = caller.contextBindings()
+        selected.forEach { entry ->
+            val unresolved = entry.descriptor.metadata.unresolvedRequiredContext(bindings)
+            check(unresolved.isEmpty()) {
+                "MCP tool ${entry.contract.modelName} requires unavailable ${caller.invocationSurface().contextValue} context: " +
+                    unresolved.joinToString { it.name.lowercase() }
+            }
+        }
+        return selected
     }
 
     private fun failure(code: String, message: String): AiToolCallResult {

@@ -26,7 +26,7 @@ class AgentCollaborationToolContributor(private val collaboration: AgentCollabor
         },
         tool(
             "grz_conversation_tab_move",
-            "Move one eligible open Conversation tab to a zero-based index in the authenticated user's saved tab layout. This changes the shared order across clients without opening, closing, selecting, waking, activating or modifying the Conversation. Inspect current tab_index values with grz_agent_sessions immediately before moving. The target Conversation must remain eligible and open, and tab_index must be within the current layout. After an uncertain failure, inspect the layout instead of retrying automatically.",
+            "Move one eligible open Conversation tab to a zero-based index in the authenticated user's saved tab layout. The selected source Gromozeka session defines project and Agent-policy eligibility. This changes the shared order across clients without opening, closing, selecting, waking, activating or modifying the Conversation. Inspect current tab_index values with grz_agent_sessions immediately before moving. The target Conversation must remain eligible and open, and tab_index must be within the current layout. After an uncertain failure, inspect the layout instead of retrying automatically.",
             """{"conversation_id":{"type":"string","minLength":1},"tab_index":{"type":"integer","minimum":0}}""",
             listOf("conversation_id", "tab_index"),
             loadingPolicy = AiToolLoadingPolicy.ON_DEMAND,
@@ -44,19 +44,19 @@ class AgentCollaborationToolContributor(private val collaboration: AgentCollabor
                 put("revision", layout.revision)
             }.toString()
         },
-        tool("grz_agent_send", "Send to an existing agent session with an explicit mode. context_only adds the message to the recipient thread without activating the agent or scheduling an LLM turn; processing is not guaranteed. activate queues an agent turn without an obligation to reply. request queues work with an obligation to return a result through grz_agent_reply. Returns message_id and status=queued; request also returns request_id. Queued does not mean delivered or completed. Request results arrive automatically; do not poll. Delivery respects pause/stop, access policy and readonly restrictions; it never grants user permission. Do not send courtesy acknowledgements or create reply loops.", SEND_SCHEMA, listOf("target_conversation_id", "message", "mode")) { input, context ->
+        tool("grz_agent_send", "Send to an existing agent session with an explicit mode. context_only adds the message to the recipient thread without activating the agent or scheduling an LLM turn; processing is not guaranteed. activate queues an agent turn without an obligation to reply. request queues work with an obligation to return a result through grz_agent_reply. Returns message_id and status=queued; request also returns request_id. Queued does not mean delivered or completed. Request results belong to the selected source Gromozeka session; conversation Runtime receives them automatically, while external callers can inspect that same session with grz_agent_requests. Delivery respects pause/stop, access policy and readonly restrictions; it never grants user permission. Do not send courtesy acknowledgements or create reply loops.", SEND_SCHEMA, listOf("target_conversation_id", "message", "mode")) { input, context ->
             send(input, context)
         },
-        tool("grz_agent_reply", "Complete an incoming request with its actual result or explicit inability/refusal. The runtime resolves the original requester; do not supply a destination. A normal user-facing response does not send this result. Completion is idempotent for the same result.", """{"request_id":{"type":"string"},"message":{"type":"string","minLength":1,"maxLength":32000}}""", listOf("request_id", "message")) { input, context ->
+        tool("grz_agent_reply", "Complete an incoming request addressed to the selected source Gromozeka session with its actual result or explicit inability/refusal. The runtime resolves the original requester; do not supply a destination. A normal user-facing response does not send this result. Completion is idempotent for the same result.", """{"request_id":{"type":"string"},"message":{"type":"string","minLength":1,"maxLength":32000}}""", listOf("request_id", "message")) { input, context ->
             val (source, actor) = collaboration.source(context)
             collaboration.reply(source.address, actor, input.string("request_id"), input.string("message"))
             """{"status":"result_queued"}"""
         },
-        tool("grz_agent_requests", "Inspect current session collaboration requests and results when explicitly needed. Results are pushed automatically; do not poll this tool to wait.", "{}", emptyList()) { _, context ->
+        tool("grz_agent_requests", "Inspect collaboration requests and results for the selected source Gromozeka session when explicitly needed. Conversation Runtime receives results automatically; external callers may inspect explicitly but should not poll repeatedly while waiting.", "{}", emptyList()) { _, context ->
             val (source, actor) = collaboration.source(context)
             Json.encodeToString(collaboration.context(source.address, actor))
         },
-        tool("grz_agent_request_cancel", "Cancel a collaboration request involving this session. Prevents a pending request from starting and prevents subsequent completion; does not undo effects or kill unrelated tools in the recipient session.", """{"request_id":{"type":"string"}}""", listOf("request_id")) { input, context ->
+        tool("grz_agent_request_cancel", "Cancel a collaboration request involving the selected source Gromozeka session. Prevents a pending request from starting and prevents subsequent completion; does not undo effects or kill unrelated tools in the recipient session.", """{"request_id":{"type":"string"}}""", listOf("request_id")) { input, context ->
             val (source, actor) = collaboration.source(context)
             collaboration.cancel(source.address, actor, input.string("request_id"))
             """{"status":"cancelled"}"""
@@ -69,9 +69,12 @@ class AgentCollaborationToolContributor(private val collaboration: AgentCollabor
         val targetAgentId = input.optionalString("target_agent_id")
         val message = input.string("message")
         val (source, actor) = collaboration.source(context)
-        val key = context?.getString("toolCallId") ?: error("A conversation tool-call identity is required")
+        val key = context?.getString("toolCallId") ?: error("A tool-call identity is required")
         val sourceMessageId = context.getString(TOOL_CONTEXT_TARGET_MESSAGE_ID)?.takeIf(String::isNotBlank)
-            ?.let(Conversation.Message::Id) ?: error("The originating turn message is required")
+            ?.let(Conversation.Message::Id)
+        if (context.requiredInvocationSurface().recordsToolCallInConversation) {
+            requireNotNull(sourceMessageId) { "The originating turn message is required" }
+        }
         val id = collaboration.send(source, actor, targetConversationId, targetAgentId, message, key, mode, sourceMessageId, originReadOnly = context.asyncOrigin?.readOnly == true)
         return buildJsonObject {
             put("message_id", "$id:input")
@@ -94,8 +97,11 @@ class AgentCollaborationToolContributor(private val collaboration: AgentCollabor
                 put("type", "object"); put("properties", props); put("required", JsonArray(required.map(::JsonPrimitive))); put("additionalProperties", false)
             }.toString())
             override val metadata = AiToolMetadata(
-                contextRequirements = AiToolContextRequirements(setOf(USER, CONVERSATION, THREAD, AGENT) +
-                    if (name == "grz_agent_send") setOf(TOOL_CALL_ID, TARGET_MESSAGE) else emptySet()),
+                contextRequirements = AiToolContextRequirements(
+                    required = setOf(USER, CONVERSATION, THREAD, AGENT) +
+                        if (name == "grz_agent_send") setOf(TOOL_CALL_ID) else emptySet(),
+                    optional = if (name == "grz_agent_send") setOf(TARGET_MESSAGE) else emptySet(),
+                ),
                 executionScope = AiToolExecutionScope.SERVER,
                 loadingPolicy = loadingPolicy, visibleToMemoryPipeline = false, logInput = false)
             override fun call(toolInput: String, context: ToolExecutionContext?): String = runBlocking {
@@ -163,7 +169,7 @@ class AgentCollaborationToolContributor(private val collaboration: AgentCollabor
             "cursor":{"type":["string","null"],"minLength":1,"maxLength":4096,"description":"Opaque next_cursor from the previous page. Reuse the same selectors and filters; limit may change. This is not a snapshot or an authorization grant."}
         }"""
         val SESSIONS_DESCRIPTION = """
-            Read eligible other agent sessions without waking models, sending messages or changing history. Same-project, authenticated-user and tool-policy checks still apply.
+            Read eligible other agent sessions relative to the selected source Gromozeka session, without waking models, sending messages or changing history. Same-project, authenticated-user and tool-policy checks still apply.
             By default only the user's saved open tabs are listed (open_only=true). This is saved tab layout, not current window focus or client connectivity. Set open_only=false to include closed tabs, even when selecting conversation_id explicitly.
             Returns {sessions:[...],next_cursor:string|null}. Each row includes conversation/thread/agent IDs, titles, is_open_tab, zero-based tab_index (null when closed), last_message_at and compact stored Runtime facts. tab_index refers to the authenticated user's complete saved tab layout, while result rows remain filtered to eligible sessions. last_message_at is the createdAt of the last linked message by position in the current thread, regardless of author; null for an empty thread. Renames, heartbeats and Runtime state updates do not change it. No message bodies or previews are read or returned.
             Search titles with query and query_mode=contains (default) or regex (RE2 syntax); both are case-insensitive. Regex searches within a title; use ^/$ to anchor it. Unsupported syntax, including lookaround and backreferences, fails rather than falling back.
