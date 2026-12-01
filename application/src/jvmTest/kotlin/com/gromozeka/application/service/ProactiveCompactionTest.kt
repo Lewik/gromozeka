@@ -91,6 +91,39 @@ class ProactiveCompactionTest {
         }
     }
 
+    @Test fun `unavailable media estimate skips proactive preparation without failing the completed turn`() = runBlocking {
+        val media = listOf<ContentItem>(
+            ContentItem.DocumentItem(Conversation.Message.DocumentSource.Base64DocumentSource(
+                data = "AQID",
+                mediaType = "application/pdf",
+                fileName = "report.pdf",
+            )),
+            ContentItem.ImageItem(
+                source = Conversation.Message.ImageSource.Base64ImageSource("AAAA", "image/png"),
+                imageDimensions = Conversation.Message.ImageDimensions(640, 480),
+            ),
+        )
+        for (item in media) Fixture().use { f ->
+            f.messages = listOf(f.message("media", "").copy(content = listOf(
+                ContentItem.UserMessage("Inspect the attachment"),
+                item,
+            )))
+            f.startTurn()
+
+            assertFalse(f.service.prepareAfterResponse(
+                f.task!!,
+                f.executor,
+                f.conversation,
+                f.agent,
+                f.request(),
+                f.runtime.tokenEstimator,
+            ))
+
+            assertNull(f.coordinator.proactiveCompaction(f.conversation.id))
+            Mockito.verifyNoInteractions(f.providers)
+        }
+    }
+
     @Test fun `ready summary preserves the retained suffix and concurrent append and applies only once`() = runBlocking {
         Fixture().use { f ->
             f.startTurn()

@@ -224,12 +224,19 @@ class ConversationCompactionService internal constructor(
         } else request.messages
         val pins = preparationScope.pinPrompts(conversation)
         val inspectionRequest = request.copy(systemPrompts = request.systemPrompts + pins, messages = textCompactions.materializeSnapshot(conversation.id, inspectionWindow))
-        val estimate = AiContextMeasurement.portableInspection(resolved, inspectionRequest, tokenEstimator)?.inputTokens
-            ?: AiRequestTokenEstimate.input(
-                inspectionRequest.copy(messages = inspectionRequest.projectedMessages(resolved.connection.kind)),
-                tokenEstimator::providerStateTokens,
-                tokenEstimator::imageTokens,
-            )
+        val estimate = try {
+            AiContextMeasurement.portableInspection(resolved, inspectionRequest, tokenEstimator)?.inputTokens
+                ?: AiRequestTokenEstimate.input(
+                    inspectionRequest.copy(messages = inspectionRequest.projectedMessages(resolved.connection.kind)),
+                    tokenEstimator::providerStateTokens,
+                    tokenEstimator::imageTokens,
+                )
+        } catch (error: AiRequestTokenEstimationUnavailableException) {
+            log.debug {
+                "COMPACTION phase=skipped task=${task.id.value} reason=token_estimation_unavailable detail=${error.message}"
+            }
+            return false
+        }
         if (estimate < threshold) return false
         val sources = history.compactionWindowHeaders(conversation.currentThread)
         if (sources.isEmpty() || sources.any { it.streaming }) return false
