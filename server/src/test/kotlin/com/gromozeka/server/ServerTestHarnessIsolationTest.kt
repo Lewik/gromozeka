@@ -2,6 +2,9 @@ package com.gromozeka.server
 
 import com.gromozeka.domain.service.AiRuntimeProvider
 import com.gromozeka.domain.service.AiToolProvider
+import com.gromozeka.domain.tool.AiToolContextBindings
+import com.gromozeka.domain.tool.AiToolDescriptor
+import com.gromozeka.domain.tool.unresolvedRequiredContext
 import com.gromozeka.server.testsupport.app.ServerTestHarness
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable
 import java.sql.DriverManager
@@ -21,7 +24,13 @@ class ServerTestHarnessIsolationTest {
                 assertEquals("CassetteAiRuntimeProvider", harness.context.getBean(AiRuntimeProvider::class.java).javaClass.simpleName)
                 assertFalse(harness.context.containsBean("telegramIsolationModel"))
                 assertFalse(harness.context.containsBean("memoryE2eReadTraceCollector"))
-                assertTrue(harness.context.getBean(AiToolProvider::class.java).getTools().any { it.definition.name == "grz_slot_acquire" })
+                val tools = harness.context.getBean(AiToolProvider::class.java).getTools()
+                assertTrue(tools.any { it.definition.name == "grz_slot_acquire" })
+                val unresolved = tools.map { AiToolDescriptor(it.definition, it.metadata) }
+                    .filter(::isMcpExposed)
+                    .associate { it.definition.name to it.metadata.unresolvedRequiredContext(AiToolContextBindings.ExternalMcp) }
+                    .filterValues { it.isNotEmpty() }
+                assertTrue(unresolved.isEmpty(), "Externally published tools require unavailable context: $unresolved")
             }
         } finally {
             DriverManager.getConnection(jdbc, "gromozeka", "gromozeka").use { c -> c.createStatement().use { it.execute("DROP SCHEMA IF EXISTS $schema CASCADE") } }
