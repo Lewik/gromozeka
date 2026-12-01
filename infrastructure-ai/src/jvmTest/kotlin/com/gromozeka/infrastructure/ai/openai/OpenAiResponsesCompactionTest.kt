@@ -227,7 +227,7 @@ class OpenAiResponsesCompactionTest {
     }
 
     @Test
-    fun `local estimate treats retained base64 images as image modalities`() = runBlocking {
+    fun `local estimate uses model policy and retained image dimension sidecar`() = runBlocking {
         val encoded = "a".repeat(100_000)
         val images = (0 until 4).joinToString(",") {
             """{"type":"input_image","image_url":"data:image/png;base64,$encoded","detail":"auto"}"""
@@ -239,19 +239,30 @@ class OpenAiResponsesCompactionTest {
             val provider = RoutingAiRuntimeProvider(listOf(backend))
             val resolved = resolved(connection("${server.origin}/api/llm"))
             val runtime = provider.getRuntime(resolved, null)
-            val original = request(listOf(text("old")))
+            val imageItems = List(4) {
+                ContentItem.ImageItem(
+                    source = Message.ImageSource.Base64ImageSource(encoded, "image/png"),
+                    imageDimensions = Message.ImageDimensions(1024, 1024),
+                )
+            }
+            val source = text("old").copy(content = listOf(ContentItem.UserMessage("Describe the screenshots")) + imageItems)
+            val original = request(listOf(source))
             val compacted = runtime.compact(original.copy(options = original.options.copy(usagePurpose = "CONTEXT_COMPACTION")))
             val stored = persist(compacted)
+            val checkpoint = stored.single().content.single() as Compaction
+            val state = (checkpoint.payload as Compaction.Payload.OpaqueProviderState).state
             val continued = request(stored + text("continue"))
 
             val inspection = runtime.inspectContext(continued, allowProviderCount = false)
             val detachedEstimate = provider.tokenEstimator(resolved).input(continued)
 
+            assertTrue("image_dimensions_by_source" in state)
             assertEquals(AiContextInspection.Precision.ESTIMATE, inspection.precision)
-            assertTrue(inspection.inputTokens in 40_000..41_000)
+            assertTrue(inspection.inputTokens in 102_000..103_000)
             assertEquals(inspection.inputTokens, detachedEstimate)
             val replay = jsonMapper().writeValueAsString(mapper.toCreateParams(MODEL, false, continued).input().get().asResponse())
             assertTrue(replay.contains("data:image/png;base64,$encoded"), "Token estimation must not rewrite retained replay")
+            assertFalse(replay.contains("image_dimensions_by_source"), "Local image metadata must not be sent to OpenAI")
         }
     }
 
@@ -280,8 +291,13 @@ class OpenAiResponsesCompactionTest {
     private fun resolved(connection: AiConnection) = ResolvedAiRuntime(connection,
         AiModelConfiguration(AiModelConfiguration.Id("configuration"), connection.id, MODEL, "Gateway model",
             defaultParameters = AiModelConfiguration.DefaultParameters(timeoutSeconds = 10)),
-        AiModelSpec(MODEL, connection.kind.provider, setOf(AiModelCapability.TEXT_GENERATION),
-            AiModelSpec.Limits(AiModelSpec.Limits.TextGeneration(10_000, 1000))))
+        AiModelSpec(
+            MODEL,
+            connection.kind.provider,
+            setOf(AiModelCapability.TEXT_GENERATION, AiModelCapability.IMAGE_INPUT),
+            AiModelSpec.Limits(AiModelSpec.Limits.TextGeneration(200_000, 1000)),
+            imageInputTokenization = AiModelSpec.ImageInputTokenization.Tiles(2_833, 5_667),
+        ))
 
     private object Sources : SettingsProvider {
         override val userProfile: UserProfile get() = error("Not used")

@@ -9,6 +9,7 @@ import com.gromozeka.domain.service.AiCallAdmission
 import com.gromozeka.domain.service.AiRuntime
 import com.gromozeka.domain.service.ResolvedAiRuntime
 import com.gromozeka.domain.tool.ProviderNativeTool
+import com.gromozeka.infrastructure.ai.openai.OpenAiProviderStateTokenEstimator
 import com.gromozeka.infrastructure.ai.openai.OpenAiResponsesContinuations
 import com.gromozeka.infrastructure.ai.openai.OpenAiResponsesProvider
 import com.gromozeka.infrastructure.ai.openai.OpenAiResponsesRequestFeatures
@@ -32,6 +33,14 @@ internal class OpenAiSiwcRuntimeBackend(
 
     override fun capabilities(connection: AiConnection, modelConfiguration: AiModelConfiguration) =
         AiRuntimeCapabilities()
+
+    override fun tokenEstimator(runtime: ResolvedAiRuntime) = OpenAiProviderStateTokenEstimator(
+        provider = runtime.connection.kind.name,
+        connectionId = runtime.connection.id.value,
+        modelConfigurationId = runtime.modelConfiguration.id.value,
+        modelName = runtime.modelConfiguration.providerModelId,
+        imageInputTokenization = runtime.modelSpec.imageInputTokenization,
+    )
 
     override fun createRuntime(runtime: ResolvedAiRuntime, workspaceRootPath: String?): AiRuntime {
         val connection = runtime.connection as? AiConnection.OpenAiSiwc
@@ -70,6 +79,7 @@ internal class OpenAiSiwcRuntimeBackend(
             continuationSettingsIdentity = null,
             quotaEnabled = modelConfiguration.tpm != null,
             generation = ModelGenerationPolicy(runtime.modelSpec),
+            tokenEstimator = tokenEstimator(runtime),
         )
     }
 

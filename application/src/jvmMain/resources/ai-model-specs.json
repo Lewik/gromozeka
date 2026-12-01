@@ -221,6 +221,11 @@
       "textGeneration": {
         "contextWindowTokens": 128000
       }
+    },
+    "imageInputTokenization": {
+      "type": "tiles",
+      "baseTokens": 85,
+      "tokensPerTile": 170
     }
   },
   {
@@ -231,6 +236,11 @@
       "textGeneration": {
         "contextWindowTokens": 128000
       }
+    },
+    "imageInputTokenization": {
+      "type": "tiles",
+      "baseTokens": 2833,
+      "tokensPerTile": 5667
     }
   },
   {
@@ -242,6 +252,13 @@
         "contextWindowTokens": 400000,
         "maxOutputTokens": 128000
       }
+    },
+    "imageInputTokenization": {
+      "type": "patches",
+      "multiplierNumerator": 6,
+      "multiplierDenominator": 5,
+      "maxDimensionPixels": 2048,
+      "resizingPatchBudget": 6144
     }
   },
   {
@@ -253,6 +270,13 @@
         "contextWindowTokens": 400000,
         "maxOutputTokens": 128000
       }
+    },
+    "imageInputTokenization": {
+      "type": "patches",
+      "multiplierNumerator": 6,
+      "multiplierDenominator": 5,
+      "maxDimensionPixels": 2048,
+      "resizingPatchBudget": 2500
     }
   },
   {
@@ -268,6 +292,13 @@
     "reasoning": {
       "modes": ["DISABLED", "ADAPTIVE"],
       "efforts": ["LOW", "MEDIUM", "HIGH", "XHIGH"]
+    },
+    "imageInputTokenization": {
+      "type": "patches",
+      "multiplierNumerator": 6,
+      "multiplierDenominator": 5,
+      "maxDimensionPixels": 2048,
+      "resizingPatchBudget": 2500
     }
   },
   {
@@ -278,6 +309,12 @@
       "textGeneration": {
         "contextWindowTokens": 372000
       }
+    },
+    "imageInputTokenization": {
+      "type": "patches",
+      "multiplierNumerator": 6,
+      "multiplierDenominator": 5,
+      "maxDimensionPixels": 65535
     }
   },
   {
@@ -288,6 +325,12 @@
       "textGeneration": {
         "contextWindowTokens": 372000
       }
+    },
+    "imageInputTokenization": {
+      "type": "patches",
+      "multiplierNumerator": 6,
+      "multiplierDenominator": 5,
+      "maxDimensionPixels": 65535
     }
   },
   {
@@ -298,6 +341,12 @@
       "textGeneration": {
         "contextWindowTokens": 372000
       }
+    },
+    "imageInputTokenization": {
+      "type": "patches",
+      "multiplierNumerator": 6,
+      "multiplierDenominator": 5,
+      "maxDimensionPixels": 65535
     }
   },
   {
@@ -309,6 +358,13 @@
         "contextWindowTokens": 272000,
         "maxOutputTokens": 128000
       }
+    },
+    "imageInputTokenization": {
+      "type": "patches",
+      "multiplierNumerator": 6,
+      "multiplierDenominator": 5,
+      "maxDimensionPixels": 6000,
+      "resizingPatchBudget": 10000
     }
   },
   {

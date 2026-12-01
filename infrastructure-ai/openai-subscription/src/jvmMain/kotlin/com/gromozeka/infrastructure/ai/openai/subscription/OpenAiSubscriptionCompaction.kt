@@ -7,6 +7,7 @@ import com.gromozeka.domain.model.ai.AiContextInspection
 import com.gromozeka.domain.model.ai.AiConnection
 import com.gromozeka.domain.model.ai.AiModelConfiguration
 import com.gromozeka.domain.model.ai.AiRequestTokenEstimate
+import com.gromozeka.domain.model.ai.AiRequestTokenEstimator
 import com.gromozeka.domain.model.ai.AiRequestTokenEstimationUnavailableException
 import com.gromozeka.domain.model.ai.AiRuntimeRequest
 import com.gromozeka.domain.model.ai.AiRuntimeResponse
@@ -40,6 +41,7 @@ class OpenAiSubscriptionCompaction(
         conversationKey: String,
         connectionId: String,
         configuration: AiModelConfiguration,
+        tokenEstimator: AiRequestTokenEstimator,
     ): AiRuntimeResponse {
         require(modelProfile.useResponsesLite && requestBody.input.isNotEmpty()) {
             "Explicit native compaction requires Responses Lite and nonempty input"
@@ -75,7 +77,11 @@ class OpenAiSubscriptionCompaction(
         val checkpoint = message.content.single() as ContextCompactionResult
         val payload = checkpoint.payload as ContextCompactionResult.Payload.OpaqueProviderState
         val replayItem = payload.state.getValue("replay_item").jsonObject
-        val nextTokens = estimateRequestTokens(requestBody.copy(input = retainedInput + replayItem))
+        val nextTokens = estimateRequestTokens(
+            requestBody.copy(input = retainedInput + replayItem),
+            request,
+            tokenEstimator::imageTokens,
+        )
         log.info("OpenAI subscription compaction completed: conversationKey=$conversationKey, " +
             "retainedUserItems=${retainedInput.size}, estimatedTokens=$nextTokens")
         return response.copy(
@@ -93,11 +99,13 @@ class OpenAiSubscriptionCompaction(
     }
 
     fun recordContextUsage(
+        request: AiRuntimeRequest,
         requestBody: OpenAiSubscriptionResponsesRequest,
         parsed: OpenAiSubscriptionParsedResponse,
         response: AiRuntimeResponse,
         assistantResponseFormat: AiModelConfiguration.AssistantResponseFormat,
         modelProfile: OpenAiSubscriptionModelProfile,
+        tokenEstimator: AiRequestTokenEstimator,
     ): AiRuntimeResponse {
         val usage = response.usage ?: return response
         if (parsed.outputItems.any { it["type"] in listOf(JsonPrimitive("compaction"), JsonPrimitive("compaction_summary")) }) {
@@ -105,7 +113,11 @@ class OpenAiSubscriptionCompaction(
         }
         val output = requestMapper.toReplayItems(parsed.outputItems, assistantResponseFormat, modelProfile)
         val estimate = try {
-            estimateRequestTokens(requestBody.copy(input = requestBody.input + output))
+            estimateRequestTokens(
+                requestBody.copy(input = requestBody.input + output),
+                request,
+                tokenEstimator::imageTokens,
+            )
         } catch (error: AiRequestTokenEstimationUnavailableException) {
             log.debug { "Skipping OpenAI Subscription context calibration: ${error.message}" }
             return response
@@ -113,26 +125,28 @@ class OpenAiSubscriptionCompaction(
         return response.copy(providerMetadata = response.providerMetadata + mapOf(
             CONTEXT_TOKENS_KEY to usage.totalTokens.toLong(),
             CONTEXT_ESTIMATE_KEY to estimate,
-            CONTEXT_ESTIMATOR_KEY to CONTEXT_ESTIMATOR_ID,
+            CONTEXT_ESTIMATOR_KEY to contextEstimatorId(tokenEstimator),
         ))
     }
 
     internal fun inspectContext(
         messages: List<Conversation.Message>,
-        request: OpenAiSubscriptionResponsesRequest,
+        request: AiRuntimeRequest,
+        requestBody: OpenAiSubscriptionResponsesRequest,
         connectionId: String,
         modelConfigurationId: String,
         threadId: String?,
+        tokenEstimator: AiRequestTokenEstimator,
     ): AiContextInspection {
-        val estimate = estimateRequestTokens(request)
+        val estimate = estimateRequestTokens(requestBody, request, tokenEstimator::imageTokens)
         val measured = messages.lastOrNull { message ->
             val metadata = message.providerMetadata
             metadata["provider"] == JsonPrimitive(AiConnection.Kind.OPENAI_SUBSCRIPTION.name) &&
                 metadata["connectionId"] == JsonPrimitive(connectionId) &&
                 metadata["modelConfigurationId"] == JsonPrimitive(modelConfigurationId) &&
-                metadata["model"] == JsonPrimitive(request.model) &&
+                metadata["model"] == JsonPrimitive(requestBody.model) &&
                 threadId != null && metadata[com.gromozeka.domain.model.ai.AI_REPLAY_THREAD_METADATA_KEY] == JsonPrimitive(threadId) &&
-                metadata[CONTEXT_ESTIMATOR_KEY] == JsonPrimitive(CONTEXT_ESTIMATOR_ID) &&
+                metadata[CONTEXT_ESTIMATOR_KEY] == JsonPrimitive(contextEstimatorId(tokenEstimator)) &&
                 metadata[CONTEXT_TOKENS_KEY]?.jsonPrimitive?.longOrNull != null &&
                 metadata[CONTEXT_ESTIMATE_KEY]?.jsonPrimitive?.longOrNull != null
         }?.providerMetadata
@@ -163,11 +177,18 @@ class OpenAiSubscriptionCompaction(
             }.toList().asReversed()
     }
 
-    internal fun estimateRequestTokens(request: OpenAiSubscriptionResponsesRequest): Long =
-        request.input.sumOf(::estimateItemTokens) +
-            textTokens(request.instructions.orEmpty()) +
-            textTokens(request.tools.orEmpty().joinToString("\n")) +
-            textTokens(request.text?.toString().orEmpty())
+    internal fun estimateRequestTokens(
+        requestBody: OpenAiSubscriptionResponsesRequest,
+        request: AiRuntimeRequest? = null,
+        imageTokens: (Conversation.Message.ImageDimensions?) -> Int = AiRequestTokenEstimate::imageTokens,
+    ): Long {
+        val dimensionsBySource = request?.let(OpenAiProviderStateTokenEstimate::requestImageDimensions).orEmpty()
+        return requestBody.input.sumOf { item ->
+            OpenAiProviderStateTokenEstimate.itemTokens(item, imageTokens, dimensionsBySource).toLong()
+        } + textTokens(requestBody.instructions.orEmpty()) +
+            textTokens(requestBody.tools.orEmpty().joinToString("\n")) +
+            textTokens(requestBody.text?.toString().orEmpty())
+    }
 
     private fun estimateItemTokens(item: JsonObject): Long =
         OpenAiProviderStateTokenEstimate.itemTokens(item).toLong()
@@ -178,6 +199,7 @@ class OpenAiSubscriptionCompaction(
         internal const val CONTEXT_TOKENS_KEY = "openaiSubscriptionContextTokens"
         internal const val CONTEXT_ESTIMATE_KEY = "openaiSubscriptionContextEstimate"
         internal const val CONTEXT_ESTIMATOR_KEY = "openaiSubscriptionContextEstimator"
-        internal val CONTEXT_ESTIMATOR_ID = "openai-subscription-context-v2+${OpenAiProviderStateTokenEstimate.ID}"
+        internal fun contextEstimatorId(tokenEstimator: AiRequestTokenEstimator): String =
+            "openai-subscription-context-v3+${tokenEstimator.id}"
     }
 }

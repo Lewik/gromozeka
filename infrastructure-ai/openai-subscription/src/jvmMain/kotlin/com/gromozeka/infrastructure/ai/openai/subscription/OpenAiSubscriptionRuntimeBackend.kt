@@ -42,6 +42,7 @@ class OpenAiSubscriptionRuntimeBackend(
         connectionId = runtime.connection.id.value,
         modelConfigurationId = runtime.modelConfiguration.id.value,
         modelName = runtime.modelConfiguration.providerModelId,
+        imageInputTokenization = runtime.modelSpec.imageInputTokenization,
     )
 
     override fun createRuntime(
@@ -96,8 +97,15 @@ private class Runtime(
         val boundary = request.messages.indexOfLast { it.content.any { content ->
             content is com.gromozeka.domain.model.Conversation.Message.ContentItem.ContextCompactionResult
         } }
-        return compaction.inspectContext(request.messages.drop((boundary + 1).coerceAtLeast(0)), body, connectionId,
-            modelConfigurationId, request.options.toolContext["threadId"] as? String).copy(nativeCompactionAvailable = profile.useResponsesLite)
+        return compaction.inspectContext(
+            request.messages.drop((boundary + 1).coerceAtLeast(0)),
+            request,
+            body,
+            connectionId,
+            modelConfigurationId,
+            request.options.toolContext["threadId"] as? String,
+            tokenEstimator,
+        ).copy(nativeCompactionAvailable = profile.useResponsesLite)
     }
 
     override suspend fun compact(request: AiRuntimeRequest): AiRuntimeResponse =
@@ -133,7 +141,7 @@ private class Runtime(
                 connectionId = connectionId,
             )
             if (compactOnly) return@withContext compaction.execute(
-                request, requestBody, modelProfile, session, conversationKey, connectionId, configuration,
+                request, requestBody, modelProfile, session, conversationKey, connectionId, configuration, tokenEstimator,
             )
             val parsed = responsesClient.create(
                 configuration = configuration,
@@ -152,7 +160,15 @@ private class Runtime(
                 modelName = modelName,
                 assistantResponseFormat = request.options.assistantResponseFormat,
             )
-            compaction.recordContextUsage(requestBody, parsed, response, request.options.assistantResponseFormat, modelProfile)
+            compaction.recordContextUsage(
+                request,
+                requestBody,
+                parsed,
+                response,
+                request.options.assistantResponseFormat,
+                modelProfile,
+                tokenEstimator,
+            )
         } catch (error: OpenAiSubscriptionUnauthorizedException) {
             if (!retryOnUnauthorized) throw error
 

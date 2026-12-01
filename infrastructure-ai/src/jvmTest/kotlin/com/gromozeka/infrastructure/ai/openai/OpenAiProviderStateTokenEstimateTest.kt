@@ -1,7 +1,10 @@
 package com.gromozeka.infrastructure.ai.openai
 
-import com.gromozeka.domain.model.ai.AiRequestTokenEstimate
+import com.gromozeka.domain.model.Conversation
+import com.gromozeka.domain.model.ai.AiImageInputTokenEstimate
+import com.gromozeka.domain.model.ai.AiModelSpec
 import com.gromozeka.domain.model.ai.AiRequestTokenEstimationUnavailableException
+import com.gromozeka.domain.model.ai.AiRuntimeRequest
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -12,39 +15,44 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
+import kotlin.time.Instant
 
 class OpenAiProviderStateTokenEstimateTest {
     @Test
-    fun `retained image estimates do not depend on base64 length`() {
-        val small = OpenAiProviderStateTokenEstimate.state(replayWindow(imageMessage(
-            List(4) { image("data:image/png;base64,${"a".repeat(16)}") },
-        )))
-        val large = OpenAiProviderStateTokenEstimate.state(replayWindow(imageMessage(
-            List(4) { image("data:image/png;base64,${"a".repeat(1_000_000)}") },
-        )))
+    fun `retained images use persisted dimensions instead of base64 length`() {
+        fun estimate(encoded: String): Int {
+            val sources = List(4) { "data:image/png;base64,$encoded" }
+            val state = replayWindow(imageMessage(sources.map(::image)))
+            val withDimensions = OpenAiProviderStateTokenEstimate.attachImageDimensions(
+                state,
+                request(sources.map { source -> imageItem(source, 1024, 1024) }),
+            )
+            return OpenAiProviderStateTokenEstimate.state(withDimensions, ::imageTokens)
+        }
+
+        val small = estimate("a".repeat(16))
+        val large = estimate("a".repeat(1_000_000))
 
         assertEquals(small, large)
-        assertTrue(small in 4 * AiRequestTokenEstimate.IMAGE_INPUT_TOKENS..4 * AiRequestTokenEstimate.IMAGE_INPUT_TOKENS + 100)
+        assertTrue(small in 4 * 25_501..4 * 25_501 + 100)
     }
 
     @Test
-    fun `retained image source representation does not change its modality estimate`() {
-        val dataUrl = OpenAiProviderStateTokenEstimate.itemTokens(imageMessage(listOf(
-            image("data:image/png;base64,AAAA"),
-        )))
-        val remoteUrl = OpenAiProviderStateTokenEstimate.itemTokens(imageMessage(listOf(
-            image("https://example.test/image.png"),
-        )))
-        val fileId = OpenAiProviderStateTokenEstimate.itemTokens(imageMessage(listOf(
-            buildJsonObject {
-                put("type", "input_image")
-                put("file_id", "file-1")
-                put("detail", "auto")
-            },
-        )))
-
-        assertEquals(dataUrl, remoteUrl)
-        assertEquals(dataUrl, fileId)
+    fun `missing dimensions or model policy makes retained image estimation unavailable`() {
+        val state = replayWindow(imageMessage(listOf(image("https://example.test/image.png"))))
+        assertFailsWith<AiRequestTokenEstimationUnavailableException> {
+            OpenAiProviderStateTokenEstimate.state(state, ::imageTokens)
+        }
+        val withDimensions = OpenAiProviderStateTokenEstimate.attachImageDimensions(
+            state,
+            request(listOf(Conversation.Message.ContentItem.ImageItem(
+                source = Conversation.Message.ImageSource.UrlImageSource("https://example.test/image.png"),
+                imageDimensions = Conversation.Message.ImageDimensions(640, 480),
+            ))),
+        )
+        assertFailsWith<AiRequestTokenEstimationUnavailableException> {
+            OpenAiProviderStateTokenEstimate.state(withDimensions)
+        }
     }
 
     @Test
@@ -62,16 +70,6 @@ class OpenAiProviderStateTokenEstimateTest {
             put("type", "reasoning")
             put("summary", JsonArray(emptyList()))
         }))
-    }
-
-    @Test
-    fun `subscription replay item includes retained input`() {
-        val state = buildJsonObject {
-            put("replay_item", encrypted("compaction", "a".repeat(120)))
-            put("retained_input", JsonArray(listOf(imageMessage(listOf(image("https://example.test/image.png"))))))
-        }
-
-        assertTrue(OpenAiProviderStateTokenEstimate.state(state) >= AiRequestTokenEstimate.IMAGE_INPUT_TOKENS + 10)
     }
 
     @Test
@@ -109,9 +107,40 @@ class OpenAiProviderStateTokenEstimateTest {
         put("detail", "auto")
     }
 
+    private fun imageItem(
+        dataUrl: String,
+        width: Int,
+        height: Int,
+    ): Conversation.Message.ContentItem.ImageItem {
+        val prefix = "data:image/png;base64,"
+        require(dataUrl.startsWith(prefix))
+        return Conversation.Message.ContentItem.ImageItem(
+            source = Conversation.Message.ImageSource.Base64ImageSource(dataUrl.removePrefix(prefix), "image/png"),
+            imageDimensions = Conversation.Message.ImageDimensions(width, height),
+        )
+    }
+
+    private fun request(content: List<Conversation.Message.ContentItem>) = AiRuntimeRequest(
+        systemPrompts = emptyList(),
+        messages = listOf(Conversation.Message(
+            id = Conversation.Message.Id("images"),
+            conversationId = Conversation.Id("conversation"),
+            role = Conversation.Message.Role.USER,
+            content = content,
+            createdAt = Instant.fromEpochMilliseconds(0),
+        )),
+    )
+
     private fun encrypted(type: String, content: String): JsonObject = buildJsonObject {
         put("type", type)
         put("id", "$type-id")
         put("encrypted_content", content)
+    }
+
+    private fun imageTokens(dimensions: Conversation.Message.ImageDimensions?): Int =
+        AiImageInputTokenEstimate.tokens(IMAGE_POLICY, dimensions)
+
+    private companion object {
+        val IMAGE_POLICY = AiModelSpec.ImageInputTokenization.Tiles(2_833, 5_667)
     }
 }

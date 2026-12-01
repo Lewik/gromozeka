@@ -70,8 +70,8 @@ data class AiContextMeasurement(
                 semanticsHash(runtime, request), request.messages.size, sourceHash(request.messages),
                 response.messages.size, contentHash(response.messages.map { it.content }), usage.inputTokens, output,
                 estimator.input(request), estimator.output(response.messages),
-                AiRequestTokenEstimate.input(request, estimator::providerStateTokens),
-                AiRequestTokenEstimate.output(response.messages, estimator::providerStateTokens))
+                AiRequestTokenEstimate.input(request, estimator::providerStateTokens, estimator::imageTokens),
+                AiRequestTokenEstimate.output(response.messages, estimator::providerStateTokens, estimator::imageTokens))
         }
 
         fun matching(runtime: ResolvedAiRuntime, request: AiRuntimeRequest): AiContextMeasurement? {
@@ -101,7 +101,7 @@ data class AiContextMeasurement(
             val measurement = matching(runtime, prepared)?.takeIf { it.portableEstimatorId == estimator.portableEstimatorId }
                 ?: return null
             return measurement.estimate(
-                AiRequestTokenEstimate.input(prepared, estimator::providerStateTokens),
+                AiRequestTokenEstimate.input(prepared, estimator::providerStateTokens, estimator::imageTokens),
                 portable = true,
             )
         }

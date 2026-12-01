@@ -3,6 +3,7 @@ package com.gromozeka.application.service
 import com.gromozeka.domain.model.AiProvider
 import com.gromozeka.domain.model.ai.AiModelCapability
 import com.gromozeka.domain.model.ai.AiModelConfiguration
+import com.gromozeka.domain.model.ai.AiModelSpec
 import com.gromozeka.domain.model.ai.AiReasoningDisplay
 import com.gromozeka.domain.model.ai.AiReasoningEffort
 import com.gromozeka.domain.model.ai.AiReasoningMode
@@ -20,6 +21,15 @@ class RuntimeCatalogTemplateApplicationServiceTest {
         }
 
         assertEquals(272_000, spec.contextWindowTokens)
+        assertEquals(
+            AiModelSpec.ImageInputTokenization.Patches(
+                multiplierNumerator = 6,
+                multiplierDenominator = 5,
+                maxDimensionPixels = 6000,
+                resizingPatchBudget = 10_000,
+            ),
+            spec.imageInputTokenization,
+        )
         assertTrue(catalog.modelConfigurations.all { it.compaction == AiModelConfiguration.Compaction() })
     }
 

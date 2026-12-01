@@ -228,6 +228,7 @@ class ConversationCompactionService internal constructor(
             ?: AiRequestTokenEstimate.input(
                 inspectionRequest.copy(messages = inspectionRequest.projectedMessages(resolved.connection.kind)),
                 tokenEstimator::providerStateTokens,
+                tokenEstimator::imageTokens,
             )
         if (estimate < threshold) return false
         val sources = history.compactionWindowHeaders(conversation.currentThread)
@@ -414,7 +415,11 @@ class ConversationCompactionService internal constructor(
         val policy = resolved.modelConfiguration.compaction.tokenCounting
         val projected = request.copy(messages = request.projectedMessages(resolved.connection.kind))
         fun local() = AiContextInspection(
-            AiRequestTokenEstimate.input(projected, runtime.tokenEstimator::providerStateTokens),
+            AiRequestTokenEstimate.input(
+                projected,
+                runtime.tokenEstimator::providerStateTokens,
+                runtime.tokenEstimator::imageTokens,
+            ),
             AiContextInspection.Precision.ESTIMATE,
         )
         return when (policy.mode) {
@@ -434,6 +439,7 @@ class ConversationCompactionService internal constructor(
                     if (opaque.isNotEmpty()) opaqueTokens += AiRequestTokenEstimate.message(
                         message.copy(content = opaque, instructions = emptyList()),
                         runtime.tokenEstimator::providerStateTokens,
+                        runtime.tokenEstimator::imageTokens,
                     )
                     if (portable.isEmpty() && message.instructions.isEmpty()) null
                         else message.copy(content = portable).withoutProviderReplay()

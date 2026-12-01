@@ -114,6 +114,7 @@ private class ModelDefaultTokenEstimator(
     override val portableEstimatorId: String get() = delegate.portableEstimatorId
     override fun input(request: AiRuntimeRequest): Int = delegate.input(request.withModelDefaults(defaults))
     override fun output(messages: List<AiAssistantMessage>): Int = delegate.output(messages)
+    override fun imageTokens(dimensions: Conversation.Message.ImageDimensions?): Int = delegate.imageTokens(dimensions)
     override fun providerStateTokens(checkpoint: Conversation.Message.ContentItem.ContextCompactionResult): Int =
         delegate.providerStateTokens(checkpoint)
 }

@@ -12,6 +12,8 @@ import com.gromozeka.domain.service.ResolvedAiRuntime
 import com.gromozeka.domain.model.Conversation
 import com.gromozeka.domain.model.ai.projectedMessages
 import com.gromozeka.domain.model.ai.AiAssistantMessage
+import com.gromozeka.domain.model.ai.AiImageInputTokenEstimate
+import com.gromozeka.domain.model.ai.AiModelSpec
 import com.gromozeka.domain.model.ai.AiRequestTokenEstimator
 import com.gromozeka.domain.model.ai.AiContextUsage
 import com.gromozeka.domain.model.ai.AiConnection
@@ -91,13 +93,25 @@ internal class OpenAiSdkRuntimeBackend(
         supportsDetachedNativeCompaction = connection.kind == AiConnection.Kind.OPENAI_API,
     )
 
-    override fun tokenEstimator(runtime: ResolvedAiRuntime): AiRequestTokenEstimator =
-        if (runtime.connection.kind == AiConnection.Kind.OPENAI_API) OpenAiProviderStateTokenEstimator(
+    override fun tokenEstimator(runtime: ResolvedAiRuntime): AiRequestTokenEstimator = when (runtime.connection.kind) {
+        AiConnection.Kind.OPENAI_API -> OpenAiProviderStateTokenEstimator(
             provider = runtime.connection.kind.name,
             connectionId = runtime.connection.id.value,
             modelConfigurationId = runtime.modelConfiguration.id.value,
             modelName = runtime.modelConfiguration.providerModelId,
-        ) else super.tokenEstimator(runtime)
+            imageInputTokenization = runtime.modelSpec.imageInputTokenization,
+        )
+        AiConnection.Kind.OPENAI_COMPATIBLE -> messageMapper(runtime)
+        else -> super.tokenEstimator(runtime)
+    }
+
+    private fun messageMapper(runtime: ResolvedAiRuntime) = OpenAiSdkMessageMapper(
+        connectionKind = runtime.connection.kind,
+        connectionId = runtime.connection.id.value,
+        modelName = runtime.modelConfiguration.providerModelId,
+        generation = ModelGenerationPolicy(runtime.modelSpec),
+        imageInputTokenization = runtime.modelSpec.imageInputTokenization,
+    )
 
     override fun createRuntime(
         runtime: ResolvedAiRuntime,
@@ -108,6 +122,7 @@ internal class OpenAiSdkRuntimeBackend(
         val executor = SdkHttpCallExecutor(connection, modelConfiguration.defaultParameters.timeoutSeconds, admission = admission, modelConfiguration = modelConfiguration) { end ->
             clientFactory.createInferenceClient(connection, end)
         }
+        val tokenEstimator = tokenEstimator(runtime)
         return when (connection) {
             is AiConnection.OpenAiApi -> OpenAiResponsesSdkRuntime(
                 connectionId = connection.id.value,
@@ -129,13 +144,14 @@ internal class OpenAiSdkRuntimeBackend(
                 } else null,
                 quotaEnabled = modelConfiguration.tpm != null,
                 generation = ModelGenerationPolicy(runtime.modelSpec),
+                tokenEstimator = tokenEstimator,
             )
 
             is AiConnection.OpenAiCompatible -> OpenAiSdkRuntime(
                 connectionKind = connection.kind,
                 modelName = modelConfiguration.providerModelId,
                 executor = executor,
-                messageMapper = OpenAiSdkMessageMapper(connection.kind, connection.id.value, modelConfiguration.providerModelId, ModelGenerationPolicy(runtime.modelSpec)),
+                messageMapper = tokenEstimator as OpenAiSdkMessageMapper,
             )
 
             else -> error("OpenAI SDK runtime does not support connection ${connection.kind}")
@@ -179,14 +195,23 @@ internal class OpenAiSdkMessageMapper(
     private val connectionId: String? = null,
     private val modelName: String? = null,
     private val generation: ModelGenerationPolicy = ModelGenerationPolicy(),
+    private val imageInputTokenization: AiModelSpec.ImageInputTokenization? = null,
 ) : AiRequestTokenEstimator {
-    override val id: String = "chat-completions-payload-v1"
+    override val id: String = "chat-completions-payload-v2+" +
+        (imageInputTokenization?.identity ?: "image-unavailable")
     private val json = Json { ignoreUnknownKeys = true }
+
+    override fun imageTokens(dimensions: Conversation.Message.ImageDimensions?): Int =
+        AiImageInputTokenEstimate.tokens(imageInputTokenization, dimensions)
 
     override fun input(request: AiRuntimeRequest): Int {
         val targetModel = requireNotNull(modelName) { "Chat estimation requires a bound model" }
         val body = toCreateParams(targetModel, request)._body()
-        return OpenAiChatTokenEstimate.input(json.parseToJsonElement(com.openai.core.jsonMapper().writeValueAsString(body)).jsonObject)
+        return OpenAiChatTokenEstimate.input(
+            json.parseToJsonElement(com.openai.core.jsonMapper().writeValueAsString(body)).jsonObject,
+            ::imageTokens,
+            OpenAiProviderStateTokenEstimate.requestImageDimensions(request),
+        )
     }
 
     override fun output(messages: List<AiAssistantMessage>): Int = OpenAiChatTokenEstimate.output(messages.map { message ->

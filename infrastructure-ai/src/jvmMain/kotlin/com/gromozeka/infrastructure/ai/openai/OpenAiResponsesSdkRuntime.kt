@@ -14,6 +14,7 @@ import com.gromozeka.domain.model.ai.AiAssistantMessage
 import com.gromozeka.domain.model.ai.AiContextUsage
 import com.gromozeka.domain.model.ai.AiModelConfiguration
 import com.gromozeka.domain.model.ai.AiReasoningDisplay
+import com.gromozeka.domain.model.ai.AiRequestTokenEstimator
 import com.gromozeka.domain.model.ai.AiResponseFormat
 import com.gromozeka.domain.model.ai.AiRuntimeRequest
 import com.gromozeka.domain.model.ai.AiConnection
@@ -92,6 +93,7 @@ internal class OpenAiResponsesSdkRuntime(
     private val continuationSettingsIdentity: String? = null,
     private val quotaEnabled: Boolean,
     generation: ModelGenerationPolicy = ModelGenerationPolicy(),
+    override val tokenEstimator: AiRequestTokenEstimator,
     private val messageMapper: OpenAiResponsesMessageMapper = OpenAiResponsesMessageMapper(
         connectionId = connectionId,
         modelConfigurationId = modelConfigurationId,
@@ -107,12 +109,6 @@ internal class OpenAiResponsesSdkRuntime(
     override val capabilities = com.gromozeka.domain.model.ai.AiRuntimeCapabilities(
         supportsNativeCompaction = provider.supportsNativeCompaction,
         supportsDetachedNativeCompaction = provider.supportsDetachedNativeCompaction,
-    )
-    override val tokenEstimator = OpenAiProviderStateTokenEstimator(
-        provider = provider.providerScope,
-        connectionId = connectionId,
-        modelConfigurationId = modelConfigurationId,
-        modelName = modelName,
     )
     private val log = KLoggers.logger(this)
 
@@ -422,9 +418,13 @@ internal class OpenAiResponsesMessageMapper(
     fun toCompactionResponse(response: CompactedResponse, request: AiRuntimeRequest): AiRuntimeResponse {
         val window = JsonArray(response.output().map { Json.parseToJsonElement(jsonMapper().writeValueAsString(it)) })
         validateCompactionWindow(window)
+        val state = OpenAiProviderStateTokenEstimate.attachImageDimensions(
+            JsonObject(mapOf("replay_window" to window)),
+            request,
+        )
         return AiRuntimeResponse(
             messages = listOf(AiAssistantMessage(listOf(ContextCompactionResult(
-                payload = ContextCompactionResult.Payload.OpaqueProviderState(JsonObject(mapOf("replay_window" to window))),
+                payload = ContextCompactionResult.Payload.OpaqueProviderState(state),
                 origin = ContextCompactionResult.Origin.GROMOZEKA_POLICY,
                 strategy = ContextCompactionResult.Strategy.PROVIDER_MANAGED,
                 coverage = ContextCompactionResult.Coverage.ALL_PREVIOUS,

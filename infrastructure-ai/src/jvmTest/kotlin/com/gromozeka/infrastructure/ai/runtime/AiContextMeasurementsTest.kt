@@ -153,7 +153,7 @@ class AiContextMeasurementsTest {
         assertTrue(inspection.inputTokens > 0)
     }
 
-    @Test fun imageAndDocumentRequestsPreserveCompletedAndStreamedProviderResponses() = runBlocking {
+    @Test fun imageAndDocumentRequestsPreserveProviderResponsesWithoutUnavailableCalibration() = runBlocking {
         val media = listOf(
             Conversation.Message.ContentItem.ImageItem(
                 Conversation.Message.ImageSource.Base64ImageSource("aW1hZ2U=", "image/jpeg")),
@@ -178,7 +178,7 @@ class AiContextMeasurementsTest {
             assertEquals(response.usage, received.usage)
             assertEquals(response.contextUsage, received.contextUsage)
             assertEquals(response.outcome, received.outcome)
-            assertNotNull(received.messages.single().metadata["gromozekaContextMeasurement"])
+            assertNull(received.messages.single().metadata["gromozekaContextMeasurement"])
         }
         assertEquals(1, calls)
     }
@@ -218,15 +218,20 @@ class AiContextMeasurementsTest {
                 Conversation.Message.ContentItem.ToolCall.Id("screenshot"),
                 "grz_capture_screenshot",
                 listOf(Conversation.Message.ContentItem.ToolResult.Data.Base64Data(
-                    data,
-                    Conversation.Message.MediaType.IMAGE_PNG,
-                    "screenshot.png",
+                    data = data,
+                    mediaType = Conversation.Message.MediaType.IMAGE_PNG,
+                    fileName = "screenshot.png",
+                    imageDimensions = Conversation.Message.ImageDimensions(1024, 1024),
                 )),
             ),
         ))))
 
-        val small = AiRequestTokenEstimate.input(request("AAAA"))
-        val large = AiRequestTokenEstimate.input(request("A".repeat(1_000_000)))
+        fun estimate(data: String) = AiRequestTokenEstimate.input(
+            request(data),
+            AiRequestTokenEstimate::providerStateTokens,
+        ) { 1_234 }
+        val small = estimate("AAAA")
+        val large = estimate("A".repeat(1_000_000))
 
         assertEquals(small, large)
         assertTrue(large < 20_000)

@@ -294,9 +294,10 @@ class AiRequestResponseGatewayCodecTest {
     }
 
     @Test
-    fun `Worker call codec retains all explicit model behavior fields`() = runBlocking {
+    fun `Worker call codec retains explicit model behavior and image tokenization`() = runBlocking {
         val fixture = TestHandler()
-        val spec = AiModelSpec("test-model", AiProvider.OPENAI, setOf(AiModelCapability.TEXT_GENERATION),
+        val spec = AiModelSpec("test-model", AiProvider.OPENAI,
+            setOf(AiModelCapability.TEXT_GENERATION, AiModelCapability.IMAGE_INPUT),
             AiModelSpec.Limits(AiModelSpec.Limits.TextGeneration(32_000)),
             behavior = com.gromozeka.domain.model.ai.AiModelBehavior(
                 chatCompletionsTokenLimit = com.gromozeka.domain.model.ai.AiModelBehavior.ChatCompletionsTokenLimit.MAX_TOKENS,
@@ -307,7 +308,9 @@ class AiRequestResponseGatewayCodecTest {
                 supportsForcedToolChoice = false,
                 anthropicThinkingPrefixDrop = true,
                 chatSchemaEmptyToolCallsAsStop = true,
-            ))
+            ),
+            imageInputTokenization = AiModelSpec.ImageInputTokenization.Tiles(2_833, 5_667),
+        )
         val expected = fixture.runtime.copy(modelSpec = spec)
         var called = false
         val handler = object : AiRequestResponseExecutionHandler by fixture {

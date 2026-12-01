@@ -7,12 +7,14 @@ import com.gromozeka.domain.model.CompactionMessageHeader
 import com.gromozeka.domain.model.recordRetainedOpenAiReplay
 import com.gromozeka.domain.model.ai.AiConnection
 import com.gromozeka.domain.model.ai.AiModelConfiguration
+import com.gromozeka.domain.model.ai.AiModelSpec
 import com.gromozeka.domain.model.ai.AiReasoningConfig
 import com.gromozeka.domain.model.ai.AiReasoningEffort
 import com.gromozeka.domain.model.ai.AiRuntimeOptions
 import com.gromozeka.domain.model.ai.AiRuntimeRequest
 import com.gromozeka.domain.model.ai.AiRuntimeResponse
 import com.gromozeka.domain.model.ai.AiStepOutcome
+import com.gromozeka.infrastructure.ai.openai.OpenAiProviderStateTokenEstimator
 import com.gromozeka.domain.tool.AiToolCallback
 import com.gromozeka.domain.tool.AiToolDefinition
 import com.gromozeka.domain.tool.ServerToolMetadata
@@ -136,7 +138,8 @@ class OpenAiSubscriptionCompactionTest {
                 put("model", profile.slug)
                 put(OpenAiSubscriptionCompaction.CONTEXT_TOKENS_KEY, 900_000)
                 put(OpenAiSubscriptionCompaction.CONTEXT_ESTIMATE_KEY, 2)
-                put(OpenAiSubscriptionCompaction.CONTEXT_ESTIMATOR_KEY, OpenAiSubscriptionCompaction.CONTEXT_ESTIMATOR_ID)
+                put(OpenAiSubscriptionCompaction.CONTEXT_ESTIMATOR_KEY,
+                    OpenAiSubscriptionCompaction.contextEstimatorId(fixture.tokenEstimator))
             })
             assertTrue(inspect(fixture, listOf(measured), mapped, "connection") >= 900_000)
             val stale = measured.copy(providerMetadata = JsonObject(measured.providerMetadata - OpenAiSubscriptionCompaction.CONTEXT_ESTIMATOR_KEY))
@@ -228,10 +231,11 @@ class OpenAiSubscriptionCompactionTest {
             assertEquals(listOf(userItem("recent")), fixture.compaction.retainUserInput(input, 20))
             assertTrue(fixture.compaction.retainUserInput(input, 0).isEmpty())
             val image = Json.parseToJsonElement("""{"type":"input_image","image_url":"data:image/png;base64,${"a".repeat(100_000)}"}""").jsonObject
-            val estimate = fixture.compaction.estimateRequestTokens(OpenAiSubscriptionResponsesRequest(
-                model = profile.slug, input = listOf(image),
-            ))
-            assertEquals(10_000L, estimate)
+            assertFailsWith<com.gromozeka.domain.model.ai.AiRequestTokenEstimationUnavailableException> {
+                fixture.compaction.estimateRequestTokens(OpenAiSubscriptionResponsesRequest(
+                    model = profile.slug, input = listOf(image),
+                ))
+            }
             val userWithImage = JsonObject(userItem("Describe the screenshot") + ("content" to JsonArray(
                 userItem("Describe the screenshot").getValue("content").jsonArray + image,
             )))
@@ -242,6 +246,7 @@ class OpenAiSubscriptionCompactionTest {
     @Test
     fun recordsInputAndOutputUsageForTheNextModelStep() {
         Fixture().use { fixture ->
+            val request = AiRuntimeRequest(emptyList(), listOf(user("hello", "Hello")))
             val mapped = OpenAiSubscriptionResponsesRequest(model = profile.slug, input = listOf(userItem("Hello")))
             val parsed = OpenAiSubscriptionParsedResponse(
                 outputItems = listOf(Json.parseToJsonElement("""{"type":"message","role":"assistant","content":"Hello back"}""").jsonObject),
@@ -249,11 +254,69 @@ class OpenAiSubscriptionCompactionTest {
             )
             val response = fixture.responseMapper.toRuntimeResponse(parsed.outputItems, parsed.completed,
                 "conversation", "connection", "configuration", profile.slug, AiModelConfiguration.AssistantResponseFormat.TEXT)
-            val recorded = fixture.compaction.recordContextUsage(mapped, parsed, response, AiModelConfiguration.AssistantResponseFormat.TEXT, profile)
+            val recorded = fixture.compaction.recordContextUsage(
+                request,
+                mapped,
+                parsed,
+                response,
+                AiModelConfiguration.AssistantResponseFormat.TEXT,
+                profile,
+                fixture.tokenEstimator,
+            )
             assertEquals(1100L, recorded.providerMetadata[OpenAiSubscriptionCompaction.CONTEXT_TOKENS_KEY])
             val replay = mapped.copy(input = mapped.input + fixture.mapper.toReplayItems(parsed.outputItems,
                 AiModelConfiguration.AssistantResponseFormat.TEXT, profile))
             assertEquals(1100, inspect(fixture, persisted(recorded), replay, "connection"))
+        }
+    }
+
+    @Test
+    fun `successful image response calibrates with model policy and persisted dimensions`() {
+        Fixture().use { fixture ->
+            val imageRequest = AiRuntimeRequest(
+                systemPrompts = emptyList(),
+                messages = listOf(user("image", "").copy(content = listOf(
+                    ContentItem.UserMessage("Inspect this image"),
+                    ContentItem.ImageItem(
+                        source = Conversation.Message.ImageSource.Base64ImageSource("AAAA", "image/png"),
+                        imageDimensions = Conversation.Message.ImageDimensions(1024, 1024),
+                    ),
+                ))),
+            )
+            val mapped = fixture.mapper.toRequest(imageRequest, profile, "conversation", connectionId = "connection")
+            val parsed = OpenAiSubscriptionParsedResponse(
+                outputItems = listOf(Json.parseToJsonElement(
+                    """{"type":"message","role":"assistant","content":"Image inspected"}"""
+                ).jsonObject),
+                completed = OpenAiSubscriptionCompletedResponse(
+                    "response",
+                    "completed",
+                    OpenAiSubscriptionUsage(inputTokens = 1000, outputTokens = 100),
+                ),
+            )
+            val response = fixture.responseMapper.toRuntimeResponse(
+                parsed.outputItems,
+                parsed.completed,
+                "conversation",
+                "connection",
+                "configuration",
+                profile.slug,
+                AiModelConfiguration.AssistantResponseFormat.TEXT,
+            )
+
+            val recorded = fixture.compaction.recordContextUsage(
+                imageRequest,
+                mapped,
+                parsed,
+                response,
+                AiModelConfiguration.AssistantResponseFormat.TEXT,
+                profile,
+                fixture.tokenEstimator,
+            )
+
+            assertTrue((recorded.providerMetadata[OpenAiSubscriptionCompaction.CONTEXT_ESTIMATE_KEY] as Long) > 1_229)
+            assertEquals(OpenAiSubscriptionCompaction.contextEstimatorId(fixture.tokenEstimator),
+                recorded.providerMetadata[OpenAiSubscriptionCompaction.CONTEXT_ESTIMATOR_KEY])
         }
     }
 
@@ -301,11 +364,13 @@ class OpenAiSubscriptionCompactionTest {
             )
 
             val recorded = fixture.compaction.recordContextUsage(
+                documentRequest,
                 mapped,
                 parsed,
                 response,
                 AiModelConfiguration.AssistantResponseFormat.TEXT,
                 profile,
+                fixture.tokenEstimator,
             )
 
             assertSame(response, recorded)
@@ -338,16 +403,40 @@ class OpenAiSubscriptionCompactionTest {
             val request = AiRuntimeRequest(emptyList(), history)
             val mapped = fixture.mapper.toRequest(request, profile, "conversation", connectionId = "connection")
             assertEquals(mapped, fixture.mapper.toRequest(request.copy(messages = sparse), profile, "conversation", connectionId = "connection"))
-            val afterCow = fixture.compaction.inspectContext(history, mapped, "connection", "configuration", "new-thread")
+            val afterCow = fixture.compaction.inspectContext(
+                history,
+                request,
+                mapped,
+                "connection",
+                "configuration",
+                "new-thread",
+                fixture.tokenEstimator,
+            )
             assertEquals(com.gromozeka.domain.model.ai.AiContextInspection.Precision.ESTIMATE, afterCow.precision)
             assertEquals(fixture.compaction.estimateRequestTokens(mapped).toInt(), afterCow.inputTokens)
-            assertEquals(afterCow, fixture.compaction.inspectContext(sparse, mapped, "connection", "configuration", "new-thread"))
+            assertEquals(afterCow, fixture.compaction.inspectContext(
+                sparse,
+                request.copy(messages = sparse),
+                mapped,
+                "connection",
+                "configuration",
+                "new-thread",
+                fixture.tokenEstimator,
+            ))
             assertTrue(fixture.requests.isEmpty())
         }
     }
 
-    private fun inspect(fixture: Fixture, messages: List<Conversation.Message>, request: OpenAiSubscriptionResponsesRequest,
-        connectionId: String): Int = fixture.compaction.inspectContext(messages, request, connectionId, "configuration", "thread").inputTokens
+    private fun inspect(fixture: Fixture, messages: List<Conversation.Message>, requestBody: OpenAiSubscriptionResponsesRequest,
+        connectionId: String): Int = fixture.compaction.inspectContext(
+        messages,
+        AiRuntimeRequest(emptyList(), messages),
+        requestBody,
+        connectionId,
+        "configuration",
+        "thread",
+        fixture.tokenEstimator,
+    ).inputTokens
 
     private fun request() = AiRuntimeRequest(
         systemPrompts = listOf("Preserve the user's task."),
@@ -406,11 +495,22 @@ class OpenAiSubscriptionCompactionTest {
         val client = OpenAiSubscriptionResponsesClient(responseMapper, mapper, "http://127.0.0.1:${server.address.port}",
             "test", 1000, 5000, 1000, 5000, admission = TestAiAdmission())
         val compaction = OpenAiSubscriptionCompaction(client, mapper, responseMapper)
+        val tokenEstimator = OpenAiProviderStateTokenEstimator(
+            provider = AiConnection.Kind.OPENAI_SUBSCRIPTION.name,
+            connectionId = "connection",
+            modelConfigurationId = "configuration",
+            modelName = profile.slug,
+            imageInputTokenization = AiModelSpec.ImageInputTokenization.Patches(
+                multiplierNumerator = 6,
+                multiplierDenominator = 5,
+                maxDimensionPixels = 65_535,
+            ),
+        )
 
         suspend fun compact(request: AiRuntimeRequest, mapped: OpenAiSubscriptionResponsesRequest,
             modelProfile: OpenAiSubscriptionModelProfile = profile) = compaction.execute(request, mapped,
             modelProfile, OpenAiSubscriptionSession("access", "refresh", null, "account", Long.MAX_VALUE),
-            "conversation", "connection", testModelConfiguration("connection"))
+            "conversation", "connection", testModelConfiguration("connection"), tokenEstimator)
 
         override fun close() = server.stop(0)
     }
