@@ -38,6 +38,7 @@ internal fun PttControlButton(
     pttAvailable: Boolean,
     pttUnavailableReason: String?,
     testTag: String,
+    recordingIndicatorTestTag: String = "ptt-recording-indicator",
     modifier: Modifier = Modifier,
 ) {
     val localization = LocalTranslation.current
@@ -59,7 +60,7 @@ internal fun PttControlButton(
                 badge = {
                     if (recording) {
                         Badge(
-                            modifier = Modifier.testTag("ptt-recording-indicator"),
+                            modifier = Modifier.testTag(recordingIndicatorTestTag),
                             containerColor = MaterialTheme.colorScheme.error,
                         )
                     }
