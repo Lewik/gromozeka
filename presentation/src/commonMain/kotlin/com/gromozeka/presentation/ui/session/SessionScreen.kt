@@ -33,6 +33,7 @@ import com.gromozeka.presentation.ui.ClientPlatform
 import com.gromozeka.presentation.ui.GromozekaLoadingIndicator
 import com.gromozeka.presentation.ui.GromozekaTheme
 import com.gromozeka.presentation.ui.LocalTranslation
+import com.gromozeka.presentation.ui.NavigationControlDefaults
 import com.gromozeka.presentation.ui.OptionalTooltip
 import com.gromozeka.presentation.ui.UiTestTag
 import com.gromozeka.presentation.ui.icons.Icon
@@ -87,7 +88,6 @@ internal fun SessionScreen(
 ) {
     val localization = LocalTranslation.current
     val spacing = GromozekaTheme.spacing
-    val controls = GromozekaTheme.controls
     // All data comes from ViewModel
     // Capture one immutable emission: paging callbacks must not re-read a newer State.value.
     val historyContent = viewModel.historyContent.collectAsState().value
@@ -196,7 +196,7 @@ internal fun SessionScreen(
             val inspectRuntimeOverview = { onInspectRuntime(RuntimeInspectionSection.OVERVIEW) }
             val lampContent: @Composable () -> Unit = {
                 OptionalTooltip(activityPresentation.tooltip) {
-                    Box(Modifier.size(controls.minHeight).testTag("composer-state-indicator")
+                    Box(Modifier.size(NavigationControlDefaults.size).testTag("composer-state-indicator")
                         .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null,
                             enabled = modelActivity == null,
                             role = Role.Button, onClickLabel = localization.text("chat.activity.details"),

@@ -66,7 +66,9 @@ class OpenAiLiveTranscriptionProvider(
     private val clients: OpenAiSdkClientFactory,
     private val admission: AiCallAdmission,
 ) : LiveTranscriptionBackend {
-    override fun supports(connectionKind: AiConnection.Kind): Boolean = connectionKind == AiConnection.Kind.OPENAI_API
+    override fun supports(runtime: ResolvedAiRuntime): Boolean =
+        runtime.connection.kind == AiConnection.Kind.OPENAI_API &&
+            runtime.modelConfiguration.providerModelId in NATIVE_REALTIME_MODELS
 
     override suspend fun open(
         userStableId: String,

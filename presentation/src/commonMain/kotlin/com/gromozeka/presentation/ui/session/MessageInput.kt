@@ -1,6 +1,5 @@
 package com.gromozeka.presentation.ui.session
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -26,9 +25,6 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
@@ -36,7 +32,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.graphics.RectangleShape
 import com.gromozeka.presentation.services.PttEventHandler
 import com.gromozeka.presentation.services.PttState
-import com.gromozeka.presentation.services.PTTEvent
 import com.gromozeka.presentation.services.LiveVoiceInputService
 import com.gromozeka.presentation.services.LiveVoiceInputState
 import com.gromozeka.domain.model.Artifact
@@ -50,17 +45,16 @@ import com.gromozeka.presentation.ui.AgentMentionCandidate
 import com.gromozeka.presentation.ui.AgentMentionResolution
 import com.gromozeka.presentation.ui.resolveAgentMention
 import com.gromozeka.presentation.ui.GromozekaTheme
-import com.gromozeka.presentation.ui.CompactIconButton
 import com.gromozeka.presentation.ui.CompactTextField
-import com.gromozeka.presentation.ui.joinedButtonShape
-import com.gromozeka.presentation.ui.CompactButton
 import com.gromozeka.presentation.ui.LocalTranslation
+import com.gromozeka.presentation.ui.NavigationAction
+import com.gromozeka.presentation.ui.NavigationActionDefaults
+import com.gromozeka.presentation.ui.NavigationControlDefaults
+import com.gromozeka.presentation.ui.OptionalTooltip
 import com.gromozeka.presentation.ui.UiTestTag
-import com.gromozeka.presentation.ui.advancedPttGestures
 import com.gromozeka.presentation.ui.messageInputShortcuts
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
-import com.gromozeka.presentation.ui.GromozekaLoadingIndicator
 
 @Composable
 internal fun MessageInput(
@@ -168,6 +162,7 @@ internal fun MessageInput(
             separateActionRow && clientPlatform.showSoftwareKeyboardControls -> 4
             else -> 6
         }
+        val editorMetrics = composerEditorMetrics()
         val draftExtras: @Composable () -> Unit = {
             artifactError?.takeIf(String::isNotBlank)?.let { error ->
                 Surface(
@@ -312,7 +307,7 @@ internal fun MessageInput(
             )
         }
         val editor: @Composable (Modifier) -> Unit = { fieldModifier ->
-            Box(fieldModifier) {
+            Box(fieldModifier.testTag("composer-editor-frame")) {
                 ComposerAttachmentContextMenu(attachmentReceiver, localization.text("chat.input.pasteAttachments")) {
                     CompactTextField(
                         value = textFieldValue,
@@ -335,82 +330,46 @@ internal fun MessageInput(
                         },
                         maxLines = editorMaxLines,
                         shape = RectangleShape,
+                        contentPadding = editorMetrics.contentPadding,
                         errorMessage = inputError,
-
+                        // Material's decoration adds the padding around the text. Applying the
+                        // default BasicTextField minimum here would count that height a second time.
+                        enforceDefaultMinHeight = false,
+                        showOutline = false,
                     )
                 }
             }
         }
-        val trailingControls: @Composable () -> Unit = {
+        val trailingControlItems: @Composable () -> Unit = {
             beforeActionsContent()
             actionsMenu()
             Row(Modifier.testTag("composer-voice-controls"), verticalAlignment = Alignment.CenterVertically) {
-                val recording = pttState == PttState.RECORDING
                 // Joined styling does not change recording or interruption gestures.
-                CompactButton(
-                    onClick = { coroutineScope.launch { pttEventHandler.handlePTTEvent(PTTEvent.SINGLE_CLICK) } },
-                    contentPadding = PaddingValues(spacing.controlGap),
-                    modifier = Modifier.size(controls.minHeight)
-                        .advancedPttGestures(pttEventHandler, coroutineScope)
-                        .testTag(UiTestTag.PttButton.value),
-                    shape = joinedButtonShape(0, if (showVoiceMode) 2 else 1),
-                    elevation = null,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (recording) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-                        contentColor = if (recording) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurface,
-                    ),
-                    tooltip = listOfNotNull(
-                        localization.text(if (pttAvailable) "chat.voice.control.hint" else "chat.voice.control.interruptHint"),
-                        pttUnavailableReason,
-                    ).joinToString("\n"),
-                ) {
-                    if (pttState == PttState.PREPARING || pttState == PttState.FINALIZING) {
-                        GromozekaLoadingIndicator(Modifier.size(controls.iconSize))
-                    } else Icon(if (recording || !pttAvailable) Icons.Default.Stop else Icons.Default.Mic,
-                        contentDescription = if (pttAvailable) localization.pushToTalkText else localization.runtime.stopButton,
-                        modifier = Modifier.size(controls.iconSize))
-                }
+                PttControlButton(
+                    pttEventHandler = pttEventHandler,
+                    coroutineScope = coroutineScope,
+                    pttState = pttState,
+                    pttAvailable = pttAvailable,
+                    pttUnavailableReason = pttUnavailableReason,
+                    testTag = UiTestTag.PttButton.value,
+                )
                 if (showVoiceMode) {
-                    val modeLabel = localization.text(if (voiceAutoSend) "chat.voice.afterDictation.send" else "chat.voice.afterDictation.input")
-                    val modeHint = localization.text(if (voiceAutoSend) "chat.voice.afterDictation.sendHint" else "chat.voice.afterDictation.inputHint")
-                    CompactButton(
-                        onClick = { onVoiceAutoSendChange(!voiceAutoSend) },
-                        modifier = Modifier.size(controls.minHeight)
-                            .testTag("voice-send-mode")
-                            .semantics { contentDescription = modeHint; stateDescription = modeLabel },
-                        shape = joinedButtonShape(1, 2),
-                        elevation = null,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        contentPadding = PaddingValues(spacing.controlGap),
-                        tooltip = modeHint,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (voiceAutoSend) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-                            contentColor = if (voiceAutoSend) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
-                        ),
-                    ) {
-                        Icon(if (voiceAutoSend) Icons.Default.DictationSend else Icons.Default.DictationInput,
-                            null, Modifier.size(controls.iconSize))
-                    }
+                    VoiceAutoSendControlButton(
+                        voiceAutoSend = voiceAutoSend,
+                        onVoiceAutoSendChange = onVoiceAutoSendChange,
+                        testTag = "voice-send-mode",
+                    )
                 }
             }
             // On a narrow pane Live starts from the menu; an active session retains its visible stop control.
             if (showLiveControl && (!compactControls || liveActive)) {
-                CompactButton(
-                    onClick = { coroutineScope.launch { liveVoiceInputService.toggle() } },
-                    contentPadding = PaddingValues(spacing.controlGap),
-                    enabled = liveActive || liveVoiceInputUnavailableReason == null,
-                    modifier = Modifier.size(controls.minHeight).testTag(UiTestTag.LiveVoiceButton.value),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (liveActive) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-                        contentColor = if (liveActive) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onSurface,
-                    ),
-                    tooltip = if (liveActive) localization.text("chat.voice.continuous.stop")
-                        else liveVoiceInputUnavailableReason ?: localization.text("chat.voice.continuous.start"),
-                ) {
-                    Icon(Icons.Default.VoiceWave,
-                        localization.text(if (liveActive) "chat.voice.continuous.stop" else "chat.voice.continuous.start"), Modifier.size(controls.iconSize))
-                }
+                LiveVoiceControlButton(
+                    liveVoiceInputService = liveVoiceInputService,
+                    liveVoiceInputState = liveVoiceInputState,
+                    liveVoiceInputUnavailableReason = liveVoiceInputUnavailableReason,
+                    coroutineScope = coroutineScope,
+                    testTag = UiTestTag.LiveVoiceButton.value,
+                )
             }
             val quickInstructions = instructionGroups.filter { it.showInComposer }
             if (quickInstructions.isNotEmpty()) {
@@ -423,30 +382,37 @@ internal fun MessageInput(
             }
             if (!compactControls) {
                 onInsertCurrentLocation?.let { insert ->
-                    CompactIconButton(onClick = insert, icon = Icons.Default.LocationOn,
-                        contentDescription = localization.text("chat.input.insertLocation"), modifier = Modifier.testTag("composer-location"))
+                    val label = localization.text("chat.input.insertLocation")
+                    OptionalTooltip(label) {
+                        NavigationAction(
+                            onClick = insert,
+                            colors = NavigationActionDefaults.surfaceColors(),
+                            modifier = Modifier.size(NavigationControlDefaults.size).testTag("composer-location"),
+                        ) { Icon(Icons.Default.LocationOn, label, Modifier.size(NavigationControlDefaults.iconSize)) }
+                    }
                 }
                 if (clientPlatform.showSoftwareKeyboardControls && inputFocused) {
-                    CompactIconButton(onClick = hideKeyboard, icon = Icons.Default.KeyboardHide,
-                        contentDescription = localization.text("chat.input.hideKeyboard"), modifier = Modifier.testTag("composer-hide-keyboard"))
-                }
-            }
-            BadgedBox(badge = { if (pendingMessagesCount > 0) Badge { Text("$pendingMessagesCount") } }) {
-                CompactButton(
-                    onClick = submitInput,
-                    enabled = canSubmit,
-                    modifier = Modifier.size(controls.minHeight).testTag(UiTestTag.SendButton.value)
-                        .semantics { contentDescription = localization.text("chat.input.send") },
-                    contentPadding = PaddingValues(spacing.controlGap),
-                    tooltip = messageDeliveryMode.displayLabel(localization),
-                ) {
-                    if (isSubmittingMessage) {
-                        GromozekaLoadingIndicator(Modifier.size(controls.iconSize).testTag("composer-submitting"))
-                    } else {
-                        Icon(Icons.Default.Send, null, Modifier.size(controls.iconSize))
+                    val label = localization.text("chat.input.hideKeyboard")
+                    OptionalTooltip(label) {
+                        NavigationAction(
+                            onClick = hideKeyboard,
+                            colors = NavigationActionDefaults.surfaceColors(),
+                            modifier = Modifier.size(NavigationControlDefaults.size).testTag("composer-hide-keyboard"),
+                        ) { Icon(Icons.Default.KeyboardHide, label, Modifier.size(NavigationControlDefaults.iconSize)) }
                     }
                 }
             }
+            SendComposerControlButton(
+                canSubmit = canSubmit,
+                isSubmittingMessage = isSubmittingMessage,
+                pendingMessagesCount = pendingMessagesCount,
+                messageDeliveryMode = messageDeliveryMode,
+                onSendMessage = submitInput,
+                testTag = UiTestTag.SendButton.value,
+            )
+        }
+        val trailingControls: @Composable () -> Unit = {
+            Row(verticalAlignment = Alignment.CenterVertically) { trailingControlItems() }
         }
         Column(Modifier.fillMaxWidth()) {
             replySuggestions()
@@ -472,9 +438,9 @@ internal fun MessageInput(
                 if (separateActionRow) {
                     FlowRow(
                         Modifier.fillMaxWidth().testTag("composer-mobile-actions"),
-                        horizontalArrangement = Arrangement.spacedBy(spacing.controlGap, Alignment.End),
+                        horizontalArrangement = Arrangement.spacedBy(0.dp, Alignment.End),
                         verticalArrangement = Arrangement.spacedBy(spacing.rowGap),
-                    ) { trailingControls() }
+                    ) { trailingControlItems() }
                 }
             }
         }
@@ -502,12 +468,14 @@ internal fun ComposerActionsMenu(
     val translation = LocalTranslation.current
     var expanded by remember { mutableStateOf(false) }
     Box {
-        CompactIconButton(
-            onClick = { expanded = true },
-            icon = Icons.Default.Add,
-            contentDescription = translation.text("chat.input.moreActions"),
-            modifier = Modifier.testTag("composer-more-actions"),
-        )
+        val moreActionsLabel = translation.text("chat.input.moreActions")
+        OptionalTooltip(moreActionsLabel) {
+            NavigationAction(
+                onClick = { expanded = true },
+                colors = NavigationActionDefaults.surfaceColors(),
+                modifier = Modifier.size(NavigationControlDefaults.size).testTag("composer-more-actions"),
+            ) { Icon(Icons.Default.Add, moreActionsLabel, Modifier.size(NavigationControlDefaults.iconSize)) }
+        }
         DropdownMenu(
             expanded = expanded,
             onDismissRequest = { expanded = false },

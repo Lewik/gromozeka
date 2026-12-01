@@ -20,22 +20,19 @@ interface DirectAiEmbeddingProvider {
 data class AiSpeechTranscriptionRequest(
     val audioData: ByteArray,
     val format: SpeechAudioFormat,
-    val engine: UserProfile.SpeechSettings.SpeechToText.Engine,
-    val selection: AiRuntimeSelection?,
     val language: String?,
     val prompt: String?,
 ) {
     init {
         require(audioData.isNotEmpty()) { "Speech transcription audio must not be empty" }
-        when (engine) {
-            UserProfile.SpeechSettings.SpeechToText.Engine.OPENAI_API -> require(selection != null) {
-                "OpenAI speech transcription requires a runtime selection"
-            }
-            UserProfile.SpeechSettings.SpeechToText.Engine.LOCAL_WHISPER -> require(selection == null) {
-                "Local Whisper speech transcription cannot provide an AI runtime selection"
-            }
-        }
     }
+}
+
+sealed interface SpeechTranscriptionTarget {
+    data class ConfiguredModel(val runtime: ResolvedAiRuntime) : SpeechTranscriptionTarget
+    data class LocalWhisper(
+        val settings: UserProfile.SpeechSettings.SpeechToText.LocalWhisper,
+    ) : SpeechTranscriptionTarget
 }
 
 data class AiSpeechSynthesisRequest(
@@ -66,8 +63,14 @@ data class AiSpeechSynthesisResponse(
 
 interface DirectAiSpeechToTextProvider {
     suspend fun transcribe(
-        runtime: ResolvedAiRuntime?,
-        localWhisperSettings: UserProfile.SpeechSettings.SpeechToText.LocalWhisper?,
+        runtime: ResolvedAiRuntime,
+        request: AiSpeechTranscriptionRequest,
+    ): String
+}
+
+interface DirectLocalSpeechToTextProvider {
+    suspend fun transcribe(
+        settings: UserProfile.SpeechSettings.SpeechToText.LocalWhisper,
         request: AiSpeechTranscriptionRequest,
     ): String
 }
@@ -118,8 +121,7 @@ interface AiRequestResponseExecutionClient {
 
     suspend fun transcribe(
         target: ConversationRuntimeWorkerIdentity,
-        runtime: ResolvedAiRuntime?,
-        localWhisperSettings: UserProfile.SpeechSettings.SpeechToText.LocalWhisper?,
+        transcriptionTarget: SpeechTranscriptionTarget,
         request: AiSpeechTranscriptionRequest,
     ): String
 
@@ -156,8 +158,7 @@ interface AiRequestResponseExecutionHandler {
     ): AiEmbeddingResponse
 
     suspend fun transcribe(
-        runtime: ResolvedAiRuntime?,
-        localWhisperSettings: UserProfile.SpeechSettings.SpeechToText.LocalWhisper?,
+        target: SpeechTranscriptionTarget,
         request: AiSpeechTranscriptionRequest,
     ): String
 

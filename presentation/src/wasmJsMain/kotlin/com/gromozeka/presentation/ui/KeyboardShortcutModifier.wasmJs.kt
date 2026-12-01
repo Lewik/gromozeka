@@ -10,18 +10,31 @@ import kotlinx.browser.window
 import org.w3c.dom.events.Event
 import org.w3c.dom.events.KeyboardEvent
 import com.gromozeka.domain.model.KeyboardShortcutKey
+import com.gromozeka.domain.model.KeyboardShortcutModifier
 
 internal actual fun KeyEvent.platformKeyboardShortcutKey(): KeyboardShortcutKey? = null
 
 @Composable
-internal actual fun ObservePlatformKeyReleases(
+internal actual fun ObservePlatformShortcutEvents(
+    observePresses: Boolean,
+    onPress: (KeyboardShortcutKey, Set<KeyboardShortcutModifier>) -> Boolean?,
     onRelease: (KeyboardShortcutKey) -> Unit,
     onFocusLost: () -> Unit,
 ) {
+    val currentPress by rememberUpdatedState(onPress)
     val currentRelease by rememberUpdatedState(onRelease)
     val currentFocusLost by rememberUpdatedState(onFocusLost)
-    DisposableEffect(Unit) {
+    DisposableEffect(observePresses) {
         val pendingFrames = mutableSetOf<Int>()
+        val pressListener: (Event) -> Unit = listener@{ event ->
+            val keyboard = event as KeyboardEvent
+            val key = keyboard.code.toShortcutKey() ?: return@listener
+            val consume = currentPress(key, keyboard.shortcutModifiers()) ?: return@listener
+            if (consume) {
+                keyboard.preventDefault()
+                keyboard.stopImmediatePropagation()
+            }
+        }
         val releaseListener: (Event) -> Unit = listener@{ event ->
             val key = (event as KeyboardEvent).code.toShortcutKey() ?: return@listener
             var frame = 0
@@ -33,14 +46,23 @@ internal actual fun ObservePlatformKeyReleases(
             pendingFrames.add(frame)
         }
         val blurListener: (Event) -> Unit = { currentFocusLost() }
+        if (observePresses) document.addEventListener("keydown", pressListener, true)
         document.addEventListener("keyup", releaseListener, true)
         window.addEventListener("blur", blurListener)
         onDispose {
+            if (observePresses) document.removeEventListener("keydown", pressListener, true)
             document.removeEventListener("keyup", releaseListener, true)
             window.removeEventListener("blur", blurListener)
             pendingFrames.forEach(window::cancelAnimationFrame)
         }
     }
+}
+
+private fun KeyboardEvent.shortcutModifiers(): Set<KeyboardShortcutModifier> = buildSet {
+    if (ctrlKey) add(KeyboardShortcutModifier.CONTROL)
+    if (altKey) add(KeyboardShortcutModifier.ALT)
+    if (shiftKey) add(KeyboardShortcutModifier.SHIFT)
+    if (metaKey) add(KeyboardShortcutModifier.META)
 }
 
 private fun String.toShortcutKey(): KeyboardShortcutKey? {

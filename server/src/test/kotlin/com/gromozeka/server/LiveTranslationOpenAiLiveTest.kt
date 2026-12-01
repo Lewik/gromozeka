@@ -15,6 +15,7 @@ import com.gromozeka.domain.service.AiCallAdmission
 import com.gromozeka.domain.service.AiRuntime
 import com.gromozeka.domain.service.AiRuntimeProvider
 import com.gromozeka.domain.service.SettingsProvider
+import com.gromozeka.domain.service.WorkerAccessService
 import com.gromozeka.infrastructure.ai.openai.OpenAiSdkClientFactory
 import com.gromozeka.infrastructure.ai.runtime.AiRuntimeBackend
 import com.gromozeka.infrastructure.ai.runtime.ModelDefaultAiRuntime
@@ -153,7 +154,7 @@ class LiveTranslationOpenAiLiveTest {
                 val resolved = configuration.resolveAiRuntime(selection)
                 return ModelDefaultAiRuntime(backend.createRuntime(resolved, null), resolved.modelConfiguration.defaultParameters)
             }
-        })
+        }, Mockito.mock(WorkerAccessService::class.java))
         return ProbeFixture(service, admission, model)
     }
 

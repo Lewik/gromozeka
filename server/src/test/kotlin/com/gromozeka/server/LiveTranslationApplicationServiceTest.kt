@@ -3,8 +3,10 @@ package com.gromozeka.server
 import com.gromozeka.application.service.RuntimeCatalogTemplateApplicationService
 import com.gromozeka.domain.model.Conversation
 import com.gromozeka.domain.model.User
+import com.gromozeka.domain.model.WorkerPermission
 import com.gromozeka.domain.model.ai.AiAssistantMessage
 import com.gromozeka.domain.model.ai.AiCatalogSnapshot
+import com.gromozeka.domain.model.ai.AiExecutionTarget
 import com.gromozeka.domain.model.ai.AiModelConfiguration
 import com.gromozeka.domain.model.ai.AiResponseFormat
 import com.gromozeka.domain.model.ai.AiRuntimeRequest
@@ -17,7 +19,10 @@ import com.gromozeka.domain.model.ai.AiConnection
 import com.gromozeka.domain.service.AiConfigurationProvider
 import com.gromozeka.domain.service.AiRuntime
 import com.gromozeka.domain.service.AiRuntimeProvider
+import com.gromozeka.domain.service.ConversationRuntimeWorkerId
 import com.gromozeka.domain.service.ResolvedAiRuntime
+import com.gromozeka.domain.service.WorkerAccessDeniedException
+import com.gromozeka.domain.service.WorkerAccessService
 import com.gromozeka.domain.tool.TOOL_CONTEXT_USER_ID
 import com.gromozeka.domain.tool.ToolAccessPolicy
 import com.gromozeka.remote.protocol.LiveTranslationSourceBlock
@@ -25,6 +30,7 @@ import com.gromozeka.remote.protocol.TranslateLiveTextRequest
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.runBlocking
+import org.mockito.Mockito
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -159,15 +165,44 @@ class LiveTranslationApplicationServiceTest {
     }
 
     @Test
-    fun `non OpenAI and speech only configurations are rejected before execution`() = runBlocking {
-        for (model in listOf("anthropic-opus-5-5", "openai-api-gpt-transcribe")) {
-            val fixture = Fixture()
-            assertFailsWith<IllegalArgumentException> {
-                fixture.service.translate(liveTranslationTestUser(), request().copy(
-                    runtimeSelection = AiRuntimeSelection(AiModelConfiguration.Id(model))))
-            }
-            assertTrue(fixture.runtime.requests.isEmpty())
+    fun `Worker targeted translation requires user access before runtime preparation`() = runBlocking {
+        val fixture = Fixture()
+        val user = liveTranslationTestUser()
+        val workerId = ConversationRuntimeWorkerId("translation-worker")
+        fixture.configuration.targetAnthropicAtWorker(workerId.value)
+        Mockito.`when`(fixture.workers.requirePermission(user, workerId, WorkerPermission.USE, null))
+            .thenThrow(WorkerAccessDeniedException())
+
+        assertFailsWith<WorkerAccessDeniedException> {
+            fixture.service.translate(user, request().copy(
+                runtimeSelection = AiRuntimeSelection(AiModelConfiguration.Id("anthropic-opus-5-5")),
+            ))
         }
+        assertTrue(fixture.selections.isEmpty())
+        assertTrue(fixture.runtime.requests.isEmpty())
+    }
+
+    @Test
+    fun `any structured text runtime is accepted while speech only configurations fail before execution`() = runBlocking {
+        val anthropic = Fixture()
+        anthropic.service.translate(liveTranslationTestUser(), request().copy(
+            runtimeSelection = AiRuntimeSelection(AiModelConfiguration.Id("anthropic-opus-5-5"))))
+        assertEquals("anthropic-opus-5-5", anthropic.selections.single().modelConfigurationId.value)
+        assertEquals(1, anthropic.runtime.requests.size)
+
+        val speechOnly = Fixture()
+        assertFailsWith<IllegalArgumentException> {
+            speechOnly.service.translate(liveTranslationTestUser(), request().copy(
+                runtimeSelection = AiRuntimeSelection(AiModelConfiguration.Id("openai-api-gpt-transcribe"))))
+        }
+        assertTrue(speechOnly.runtime.requests.isEmpty())
+
+        val bedrock = Fixture()
+        assertFailsWith<IllegalArgumentException> {
+            bedrock.service.translate(liveTranslationTestUser(), request().copy(
+                runtimeSelection = AiRuntimeSelection(AiModelConfiguration.Id("bedrock-sonnet-4"))))
+        }
+        assertTrue(bedrock.runtime.requests.isEmpty())
     }
 
     @Test
@@ -200,6 +235,7 @@ class LiveTranslationApplicationServiceTest {
     private class Fixture {
         val configuration = LiveTranslationTestConfiguration()
         val runtime = FakeRuntime()
+        val workers = Mockito.mock(WorkerAccessService::class.java)
         val selections = mutableListOf<AiRuntimeSelection>()
         var beforeRuntime: (() -> Unit)? = null
         val service = LiveTranslationApplicationService(configuration, object : AiRuntimeProvider {
@@ -209,7 +245,7 @@ class LiveTranslationApplicationServiceTest {
                 beforeRuntime?.invoke()
                 return runtime
             }
-        })
+        }, workers)
     }
 
     private class FakeRuntime : AiRuntime {
@@ -237,6 +273,19 @@ internal class LiveTranslationTestConfiguration : AiConfigurationProvider {
     fun advanceRevision() { snapshotFlow.value = snapshot.copy(revision = snapshot.revision + 1) }
     fun removeAssignment() { snapshotFlow.value = snapshot.copy(catalog = snapshot.catalog.copy(
         runtimeAssignments = snapshot.catalog.runtimeAssignments.filterNot { it.purpose == AiRuntimeAssignment.Purpose.LIVE_TRANSLATION })) }
+    fun targetAnthropicAtWorker(workerId: String) {
+        val current = snapshot
+        snapshotFlow.value = current.copy(catalog = current.catalog.copy(
+            connections = current.catalog.connections.map { connection ->
+                if (connection.id == AiConnection.Id("anthropic-direct")) {
+                    (connection as AiConnection.AnthropicApi).copy(
+                        enabled = true,
+                        executionTarget = AiExecutionTarget.Worker(workerId),
+                    )
+                } else connection
+            },
+        ))
+    }
 }
 
 internal fun liveTranslationTestUser(id: String = "live-test-user") = User(

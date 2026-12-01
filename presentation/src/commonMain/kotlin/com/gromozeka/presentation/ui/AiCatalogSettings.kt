@@ -424,11 +424,7 @@ private fun RuntimeAssignmentRow(
     val translation = LocalTranslation.current
     val directAssignment = draft.runtimeAssignments.firstOrNull { it.purpose == purpose }
     val options = draft.modelConfigurations.filter { model ->
-        draft.supportsPurpose(model, purpose, runtimeEnabledConnectionIds) &&
-            (purpose != AiRuntimeAssignment.Purpose.LIVE_TRANSLATION ||
-                draft.connections.firstOrNull { it.id == model.connectionId }?.let {
-                    it.kind == AiConnection.Kind.OPENAI_API && it.executionTarget == AiExecutionTarget.Server
-                } == true)
+        draft.supportsPurpose(model, purpose, runtimeEnabledConnectionIds)
     }
     val fallbackLabel = purpose.fallbackPurpose?.let { translation.text("ai.runtime.inherit", "purpose" to it.aiLabel(translation)) }
     val selectedId = directAssignment?.selection?.modelConfigurationId

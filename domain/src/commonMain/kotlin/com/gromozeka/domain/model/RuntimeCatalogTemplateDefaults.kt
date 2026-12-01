@@ -183,6 +183,13 @@ object RuntimeCatalogTemplateDefaults {
             assistantResponseFormat = AiModelConfiguration.AssistantResponseFormat.TEXT,
         ),
         AiModelConfiguration(
+            id = AiModelConfiguration.Id("soniox-api-stt-async-v6"),
+            connectionId = AiConnection.Id("soniox-api"),
+            providerModelId = "stt-async-v6",
+            displayName = "Soniox STT v6 Async",
+            assistantResponseFormat = AiModelConfiguration.AssistantResponseFormat.TEXT,
+        ),
+        AiModelConfiguration(
             id = AiModelConfiguration.Id("openai-api-whisper-1"),
             connectionId = AiConnection.Id("openai-api"),
             providerModelId = "whisper-1",

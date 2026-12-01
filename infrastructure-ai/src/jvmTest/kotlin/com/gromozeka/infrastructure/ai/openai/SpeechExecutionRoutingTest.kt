@@ -1,9 +1,9 @@
 package com.gromozeka.infrastructure.ai.openai
 
 import com.gromozeka.infrastructure.ai.runtime.SdkHttpClientPool
-import kotlin.test.AfterTest
-
 import com.gromozeka.infrastructure.ai.runtime.TestAiAdmission
+import com.gromozeka.infrastructure.ai.speech.SpeechTranscriptionService
+import kotlin.test.AfterTest
 
 import com.gromozeka.domain.model.AppMode
 import com.gromozeka.domain.model.AiProvider
@@ -36,9 +36,11 @@ import com.gromozeka.domain.service.ConversationRuntimeWorkerId
 import com.gromozeka.domain.service.ConversationRuntimeWorkerIdentity
 import com.gromozeka.domain.service.ConversationRuntimeWorkerSessionId
 import com.gromozeka.domain.service.ConversationRuntimeWorkerTargetResolver
+import com.gromozeka.domain.service.DirectAiSpeechToTextProvider
+import com.gromozeka.domain.service.DirectLocalSpeechToTextProvider
 import com.gromozeka.domain.service.ResolvedAiRuntime
 import com.gromozeka.domain.service.SettingsProvider
-import com.gromozeka.infrastructure.ai.speech.LocalWhisperTranscriptionService
+import com.gromozeka.domain.service.SpeechTranscriptionTarget
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
@@ -46,11 +48,13 @@ import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 class SpeechExecutionRoutingTest {
     private val httpClients = SdkHttpClientPool()
+
     @AfterTest
     fun closeHttpClients() = httpClients.close()
 
@@ -70,14 +74,11 @@ class SpeechExecutionRoutingTest {
         val remoteClient = RecordingRemoteClient()
         val resolver = RecordingWorkerTargetResolver(workerIdentity)
         val clientFactory = OpenAiSdkClientFactory(settings, httpClients)
-        val stt = SttService(
+        val stt = SpeechTranscriptionService(
             settingsProvider = settings,
             aiConfigurationProvider = configuration,
-            directProvider = OpenAiSpeechTranscriptionExecutor(
-                clientFactory,
-                LocalWhisperTranscriptionService(settings),
-                admission = TestAiAdmission(),
-            ),
+            aiProvider = UnusedAiSpeechToTextProvider,
+            localProvider = UnusedLocalSpeechToTextProvider,
             workerTargetResolver = resolver,
             remoteClients = listOf(remoteClient),
         )
@@ -105,6 +106,7 @@ class SpeechExecutionRoutingTest {
         }
 
         assertEquals(workerIdentity, remoteClient.transcriptionTarget)
+        assertIs<SpeechTranscriptionTarget.ConfiguredModel>(remoteClient.transcriptionExecutionTarget)
         assertEquals(workerIdentity, remoteClient.synthesisTarget)
         assertEquals(
             listOf(
@@ -116,7 +118,31 @@ class SpeechExecutionRoutingTest {
     }
 
     @Test
-    fun `live speech paths reject Worker-targeted connections without fallback`() = runBlocking {
+    fun `finite local Whisper transcription stays outside the configured AI runtime`() = runBlocking {
+        val settings = TestSettingsProvider(UserProfile.SpeechSettings.SpeechToText.Backend.LOCAL_WHISPER)
+        val configuration = TestAiConfigurationProvider(selection, AiExecutionTarget.Server)
+        val localProvider = RecordingLocalSpeechToTextProvider()
+        val stt = SpeechTranscriptionService(
+            settingsProvider = settings,
+            aiConfigurationProvider = configuration,
+            aiProvider = UnusedAiSpeechToTextProvider,
+            localProvider = localProvider,
+            workerTargetResolver = RecordingWorkerTargetResolver(workerIdentity),
+            remoteClients = emptyList(),
+        )
+
+        assertEquals(
+            "local transcript",
+            stt.transcribe(
+                audioData = byteArrayOf(1),
+                format = SpeechAudioFormat.WAV_PCM_S16LE_MONO_16_KHZ,
+            ),
+        )
+        assertEquals(listOf(settings.userProfile.speechSettings.speechToText.localWhisper), localProvider.settings)
+    }
+
+    @Test
+    fun `live speech synthesis rejects Worker-targeted connections without fallback`() = runBlocking {
         val settings = TestSettingsProvider()
         val configuration = TestAiConfigurationProvider(
             selection = selection,
@@ -125,17 +151,6 @@ class SpeechExecutionRoutingTest {
         val remoteClient = RecordingRemoteClient()
         val resolver = RecordingWorkerTargetResolver(workerIdentity)
         val clientFactory = OpenAiSdkClientFactory(settings, httpClients)
-        val stt = SttService(
-            settingsProvider = settings,
-            aiConfigurationProvider = configuration,
-            directProvider = OpenAiSpeechTranscriptionExecutor(
-                clientFactory,
-                LocalWhisperTranscriptionService(settings),
-                admission = TestAiAdmission(),
-            ),
-            workerTargetResolver = resolver,
-            remoteClients = listOf(remoteClient),
-        )
         val tts = TtsService(
             settingsProvider = settings,
             aiConfigurationProvider = configuration,
@@ -145,28 +160,23 @@ class SpeechExecutionRoutingTest {
             directProvider = OpenAiSpeechSynthesisExecutor(clientFactory, admission = TestAiAdmission()),
         )
 
-        val sttError = assertFailsWith<IllegalArgumentException> {
-            stt.transcribeServerOnly(
-                audioData = byteArrayOf(1),
-                format = SpeechAudioFormat.WAV_PCM_S16LE_MONO_16_KHZ,
-            )
-        }
-        val ttsError = assertFailsWith<IllegalArgumentException> {
+        val error = assertFailsWith<IllegalArgumentException> {
             tts.streamSpeechPcm("Hello").toList()
         }
 
-        assertTrue(sttError.message.orEmpty().contains("Server-targeted"))
-        assertTrue(ttsError.message.orEmpty().contains("Server-targeted"))
-        assertEquals(0, remoteClient.transcriptionCalls)
+        assertTrue(error.message.orEmpty().contains("Server-targeted"))
         assertEquals(0, remoteClient.synthesisCalls)
     }
 
-    private class TestSettingsProvider : SettingsProvider {
+    private class TestSettingsProvider(
+        backend: UserProfile.SpeechSettings.SpeechToText.Backend =
+            UserProfile.SpeechSettings.SpeechToText.Backend.CONFIGURED_MODEL,
+    ) : SettingsProvider {
         override val userProfile = UserProfile(
             speechSettings = UserProfile.SpeechSettings(
                 speechToText = UserProfile.SpeechSettings.SpeechToText(
                     enabled = true,
-                    engine = UserProfile.SpeechSettings.SpeechToText.Engine.OPENAI_API,
+                    backend = backend,
                     mainLanguageCode = "en",
                 ),
                 textToSpeech = UserProfile.SpeechSettings.TextToSpeech(
@@ -254,6 +264,7 @@ class SpeechExecutionRoutingTest {
             fileExtension = "wav",
         )
         var transcriptionTarget: ConversationRuntimeWorkerIdentity? = null
+        var transcriptionExecutionTarget: SpeechTranscriptionTarget? = null
         var synthesisTarget: ConversationRuntimeWorkerIdentity? = null
         var transcriptionCalls = 0
         var synthesisCalls = 0
@@ -278,12 +289,12 @@ class SpeechExecutionRoutingTest {
 
         override suspend fun transcribe(
             target: ConversationRuntimeWorkerIdentity,
-            runtime: ResolvedAiRuntime?,
-            localWhisperSettings: UserProfile.SpeechSettings.SpeechToText.LocalWhisper?,
+            transcriptionTarget: SpeechTranscriptionTarget,
             request: AiSpeechTranscriptionRequest,
         ): String {
             transcriptionCalls += 1
-            transcriptionTarget = target
+            this.transcriptionTarget = target
+            transcriptionExecutionTarget = transcriptionTarget
             return "remote transcript"
         }
 
@@ -301,6 +312,32 @@ class SpeechExecutionRoutingTest {
             target: ConversationRuntimeWorkerIdentity,
             request: AiSubscriptionQuotaRequest,
         ): AiSubscriptionQuotaSnapshot = error("Unused subscription quota")
+    }
+
+    private data object UnusedAiSpeechToTextProvider : DirectAiSpeechToTextProvider {
+        override suspend fun transcribe(
+            runtime: ResolvedAiRuntime,
+            request: AiSpeechTranscriptionRequest,
+        ): String = error("Unexpected direct AI transcription")
+    }
+
+    private class RecordingLocalSpeechToTextProvider : DirectLocalSpeechToTextProvider {
+        val settings = mutableListOf<UserProfile.SpeechSettings.SpeechToText.LocalWhisper>()
+
+        override suspend fun transcribe(
+            settings: UserProfile.SpeechSettings.SpeechToText.LocalWhisper,
+            request: AiSpeechTranscriptionRequest,
+        ): String {
+            this.settings += settings
+            return "local transcript"
+        }
+    }
+
+    private data object UnusedLocalSpeechToTextProvider : DirectLocalSpeechToTextProvider {
+        override suspend fun transcribe(
+            settings: UserProfile.SpeechSettings.SpeechToText.LocalWhisper,
+            request: AiSpeechTranscriptionRequest,
+        ): String = error("Unexpected local transcription")
     }
 
     private data object NoOpAudioController : AudioController {

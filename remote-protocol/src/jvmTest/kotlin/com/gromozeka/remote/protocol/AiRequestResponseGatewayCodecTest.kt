@@ -38,6 +38,7 @@ import com.gromozeka.domain.service.AiSpeechSynthesisRequest
 import com.gromozeka.domain.service.AiSpeechSynthesisResponse
 import com.gromozeka.domain.service.AiSpeechTranscriptionRequest
 import com.gromozeka.domain.service.ResolvedAiRuntime
+import com.gromozeka.domain.service.SpeechTranscriptionTarget
 import kotlinx.coroutines.runBlocking
 import kotlin.time.Instant
 import kotlin.test.Test
@@ -331,8 +332,7 @@ class AiRequestResponseGatewayCodecTest {
 
         val transcriptionPayload = AiRequestResponseGatewayCodec.execute(
             AiRequestResponseGatewayCodec.encodeTranscriptionRequest(
-                handler.runtime,
-                null,
+                SpeechTranscriptionTarget.ConfiguredModel(handler.runtime),
                 handler.transcriptionRequest,
             ),
             handler,
@@ -608,8 +608,6 @@ class AiRequestResponseGatewayCodecTest {
         val transcriptionRequest = AiSpeechTranscriptionRequest(
             audioData = byteArrayOf(1, 2, 3),
             format = SpeechAudioFormat.WAV_PCM_S16LE_MONO_16_KHZ,
-            engine = UserProfile.SpeechSettings.SpeechToText.Engine.OPENAI_API,
-            selection = selection,
             language = "en",
             prompt = "Names",
         )
@@ -670,15 +668,11 @@ class AiRequestResponseGatewayCodecTest {
         }
 
         override suspend fun transcribe(
-            runtime: ResolvedAiRuntime?,
-            localWhisperSettings: UserProfile.SpeechSettings.SpeechToText.LocalWhisper?,
+            target: SpeechTranscriptionTarget,
             request: AiSpeechTranscriptionRequest,
         ): String {
-            require(runtime == this.runtime)
-            require(localWhisperSettings == null)
+            require(target == SpeechTranscriptionTarget.ConfiguredModel(runtime))
             require(request.format == transcriptionRequest.format)
-            require(request.engine == transcriptionRequest.engine)
-            require(request.selection == transcriptionRequest.selection)
             require(request.language == transcriptionRequest.language)
             require(request.prompt == transcriptionRequest.prompt)
             require(request.audioData.contentEquals(transcriptionRequest.audioData))

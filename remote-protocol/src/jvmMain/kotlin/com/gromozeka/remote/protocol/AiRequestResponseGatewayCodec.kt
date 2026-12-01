@@ -36,6 +36,7 @@ import com.gromozeka.domain.service.AiSpeechSynthesisRequest
 import com.gromozeka.domain.service.AiSpeechSynthesisResponse
 import com.gromozeka.domain.service.AiSpeechTranscriptionRequest
 import com.gromozeka.domain.service.ResolvedAiRuntime
+import com.gromozeka.domain.service.SpeechTranscriptionTarget
 import com.gromozeka.domain.tool.AiToolCallback
 import com.gromozeka.domain.tool.AiToolDefinition
 import com.gromozeka.domain.tool.AiToolDescriptor
@@ -147,14 +148,12 @@ object AiRequestResponseGatewayCodec {
         decodePayload<AiRequestResponsePayload.Embed>(payload).response.toRuntime()
 
     fun encodeTranscriptionRequest(
-        runtime: ResolvedAiRuntime?,
-        localWhisperSettings: UserProfile.SpeechSettings.SpeechToText.LocalWhisper?,
+        target: SpeechTranscriptionTarget,
         request: AiSpeechTranscriptionRequest,
     ): ByteArray =
         encodeOperation(
             AiRequestResponseOperation.Transcribe(
-                runtime = runtime,
-                localWhisperSettings = localWhisperSettings,
+                target = target.toWire(),
                 request = request.toWire(),
             )
         )
@@ -233,8 +232,7 @@ object AiRequestResponseGatewayCodec {
 
             is AiRequestResponseOperation.Transcribe -> AiRequestResponsePayload.Transcribe(
                 handler.transcribe(
-                    runtime = operation.runtime,
-                    localWhisperSettings = operation.localWhisperSettings,
+                    target = operation.target.toRuntime(),
                     request = operation.request.toRuntime(),
                 )
             )
@@ -328,10 +326,9 @@ private sealed interface AiRequestResponseOperation {
     ) : AiRequestResponseOperation
 
     @Serializable
-    @SerialName("transcribe")
+    @SerialName("transcribe_v2")
     data class Transcribe(
-        val runtime: ResolvedAiRuntime?,
-        val localWhisperSettings: UserProfile.SpeechSettings.SpeechToText.LocalWhisper?,
+        val target: SpeechTranscriptionTargetWire,
         val request: AiSpeechTranscriptionRequestWire,
     ) : AiRequestResponseOperation
 
@@ -474,11 +471,23 @@ private data class AiEmbeddingVectorWire(
 )
 
 @Serializable
+@JsonClassDiscriminator("targetKind")
+private sealed interface SpeechTranscriptionTargetWire {
+    @Serializable
+    @SerialName("configured_model")
+    data class ConfiguredModel(val runtime: ResolvedAiRuntime) : SpeechTranscriptionTargetWire
+
+    @Serializable
+    @SerialName("local_whisper")
+    data class LocalWhisper(
+        val settings: UserProfile.SpeechSettings.SpeechToText.LocalWhisper,
+    ) : SpeechTranscriptionTargetWire
+}
+
+@Serializable
 private data class AiSpeechTranscriptionRequestWire(
     val audioBase64: String,
     val format: SpeechAudioFormat,
-    val engine: UserProfile.SpeechSettings.SpeechToText.Engine,
-    val selection: AiRuntimeSelection?,
     val language: String?,
     val prompt: String?,
 )
@@ -629,12 +638,20 @@ private fun AiEmbeddingResponseWire.toRuntime(): AiEmbeddingResponse =
         promptTokens = promptTokens,
     )
 
+private fun SpeechTranscriptionTarget.toWire(): SpeechTranscriptionTargetWire = when (this) {
+    is SpeechTranscriptionTarget.ConfiguredModel -> SpeechTranscriptionTargetWire.ConfiguredModel(runtime)
+    is SpeechTranscriptionTarget.LocalWhisper -> SpeechTranscriptionTargetWire.LocalWhisper(settings)
+}
+
+private fun SpeechTranscriptionTargetWire.toRuntime(): SpeechTranscriptionTarget = when (this) {
+    is SpeechTranscriptionTargetWire.ConfiguredModel -> SpeechTranscriptionTarget.ConfiguredModel(runtime)
+    is SpeechTranscriptionTargetWire.LocalWhisper -> SpeechTranscriptionTarget.LocalWhisper(settings)
+}
+
 private fun AiSpeechTranscriptionRequest.toWire(): AiSpeechTranscriptionRequestWire =
     AiSpeechTranscriptionRequestWire(
         audioBase64 = Base64.getEncoder().encodeToString(audioData),
         format = format,
-        engine = engine,
-        selection = selection,
         language = language,
         prompt = prompt,
     )
@@ -643,8 +660,6 @@ private fun AiSpeechTranscriptionRequestWire.toRuntime(): AiSpeechTranscriptionR
     AiSpeechTranscriptionRequest(
         audioData = Base64.getDecoder().decode(audioBase64),
         format = format,
-        engine = engine,
-        selection = selection,
         language = language,
         prompt = prompt,
     )

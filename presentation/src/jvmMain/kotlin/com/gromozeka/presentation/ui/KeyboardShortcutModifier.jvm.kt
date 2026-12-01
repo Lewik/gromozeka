@@ -4,6 +4,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.key
 import com.gromozeka.domain.model.KeyboardShortcutKey
+import com.gromozeka.domain.model.KeyboardShortcutModifier
 import java.awt.event.KeyEvent as AwtKeyEvent
 
 internal actual fun KeyEvent.platformKeyboardShortcutKey(): KeyboardShortcutKey? = when (key.keyCode.toInt()) {
@@ -23,7 +24,9 @@ internal actual fun KeyEvent.platformKeyboardShortcutKey(): KeyboardShortcutKey?
 }
 
 @Composable
-internal actual fun ObservePlatformKeyReleases(
+internal actual fun ObservePlatformShortcutEvents(
+    observePresses: Boolean,
+    onPress: (KeyboardShortcutKey, Set<KeyboardShortcutModifier>) -> Boolean?,
     onRelease: (KeyboardShortcutKey) -> Unit,
     onFocusLost: () -> Unit,
 ) = Unit

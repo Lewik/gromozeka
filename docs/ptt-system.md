@@ -5,11 +5,11 @@
 Speech input has two independent choices:
 
 - the audio source is either the current client or one exact Worker audio input;
-- the transcription engine is OpenAI API or local Whisper.
+- the transcription backend is either the model assigned to `SPEECH_TO_TEXT` in the AI catalog or local Whisper.
 
 An offline Worker remains selected and is shown as unavailable. Gromozeka does
 not choose another Worker, retry on another machine, or silently change the
-transcription engine.
+transcription backend.
 
 The microphone control describes capture, not background recognition. Its visible
 state is one of `IDLE`, `PREPARING`, `RECORDING`, or `FINALIZING`. Once captured
@@ -60,9 +60,18 @@ Client PTT
   `-- Worker source -> Server -> exact Worker audio session -> captured WAV
 
 captured recording -> client transcription queue -> Server speech route
-                                             |-- OpenAI API
+                                             |-- configured AI model adapter
                                              `-- local Whisper on Server or exact Worker
 ```
+
+The configured-model route is provider-specific. OpenAI uploads the complete WAV
+through its transcription API. Soniox uploads the WAV through its Files API, submits
+an asynchronous transcription job, polls it to a terminal state, retrieves the final
+transcript, and immediately deletes both remote resources after that terminal result.
+Cancellation or timeout cleanup is best-effort: an in-flight transcription and its
+file may remain until Soniox's fixed 30-day retention removes them. Ordinary Soniox
+transcription does not enable diarization or native translation; the selected language
+is a hint and the optional speech prompt is sent as Soniox context text.
 
 The Server owns Worker capture sessions and binds each session to the
 authenticated user and client connection. Disconnecting that client cancels its
@@ -82,7 +91,7 @@ empty input list instead of preventing the Worker from starting.
 - `SpeechCaptureApplicationService` validates routes and owns client-bound
   Server capture sessions.
 - `WorkerAudioCaptureService` owns Worker microphone sessions.
-- `SttService` routes finite transcription to the configured execution target.
+- `SpeechTranscriptionService` routes finite transcription to the configured execution target.
 - Local Whisper services enforce the configured execution concurrency.
 
 Worker audio never bypasses the Server. Capture control, audio, transcription,

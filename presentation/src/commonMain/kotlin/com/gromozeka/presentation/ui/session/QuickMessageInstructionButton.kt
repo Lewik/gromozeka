@@ -1,17 +1,18 @@
 package com.gromozeka.presentation.ui.session
 
-import androidx.compose.material3.Text
+import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import androidx.compose.foundation.layout.size
-import com.gromozeka.presentation.ui.GromozekaTheme
-import androidx.compose.ui.text.style.TextOverflow
 import com.gromozeka.domain.model.MessageInstructionGroup
 import com.gromozeka.presentation.ui.LocalTranslation
-import com.gromozeka.presentation.ui.displayTitle
+import com.gromozeka.presentation.ui.NavigationAction
+import com.gromozeka.presentation.ui.NavigationActionDefaults
+import com.gromozeka.presentation.ui.NavigationActionLabel
+import com.gromozeka.presentation.ui.NavigationControlDefaults
+import com.gromozeka.presentation.ui.OptionalTooltip
 import com.gromozeka.presentation.ui.displayDescription
 import com.gromozeka.presentation.ui.displayShortLabel
-import com.gromozeka.presentation.ui.CompactButton
+import com.gromozeka.presentation.ui.displayTitle
 
 @Composable
 fun QuickMessageInstructionButton(
@@ -26,16 +27,17 @@ fun QuickMessageInstructionButton(
         ?: group.selectedByDefault
     val activeControl = group.controls[activeIndex]
     val nextIndex = (activeIndex + 1) % group.controls.size
+    val tooltip = "${group.displayTitle(translation)}: ${activeControl.data.displayTitle(translation)}\n" +
+        activeControl.data.displayDescription(translation)
 
-    CompactButton(
-        onClick = { onSelect(group, nextIndex) },
-        modifier = modifier.size(GromozekaTheme.controls.minHeight),
-        tooltip = "${group.displayTitle(translation)}: ${activeControl.data.displayTitle(translation)}\n${activeControl.data.displayDescription(translation)}",
-    ) {
-        Text(
-            text = activeControl.displayShortLabel(translation),
-            maxLines = 1,
-            overflow = TextOverflow.Clip,
-        )
+    OptionalTooltip(tooltip) {
+        NavigationAction(
+            onClick = { onSelect(group, nextIndex) },
+            selected = activeControl.data.id == "mode_writable",
+            colors = NavigationActionDefaults.surfaceColors(),
+            modifier = modifier.size(NavigationControlDefaults.size),
+        ) {
+            NavigationActionLabel(activeControl.displayShortLabel(translation))
+        }
     }
 }

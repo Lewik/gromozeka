@@ -1,6 +1,9 @@
 package com.gromozeka.presentation.ui
 
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.*
@@ -8,6 +11,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -16,9 +20,11 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
@@ -40,6 +46,11 @@ internal data class ConversationTabHeader(
     val displayName: String = title,
     val activity: ConversationActivityPresentation,
 )
+
+internal object NavigationControlDefaults {
+    val size = 48.dp
+    val iconSize = 24.dp
+}
 
 private val tabNavigationLog = KLoggers.logger("ConversationNavigationTabs")
 private val tabReorderStartDistance = 10.dp
@@ -143,20 +154,21 @@ internal fun ConversationNavigationTabs(
 
     BoxWithConstraints(modifier.fillMaxWidth().testTag(UiTestTag.TabRow.value)) {
         val compact = isCompactLayout || maxWidth < 600.dp
-        Row(Modifier.fillMaxWidth().height(48.dp).background(MaterialTheme.colorScheme.surface).selectableGroup()) {
+        Row(Modifier.fillMaxWidth().height(NavigationControlDefaults.size)
+            .background(MaterialTheme.colorScheme.surface).selectableGroup()) {
             val utilityToggleLabel = translation.text(
                 if (utilityTabsVisible) "chat.navigation.hideUtilities" else "chat.navigation.showUtilities"
             )
             OptionalTooltip(utilityToggleLabel) {
-                IconButton(
+                NavigationAction(
                     onClick = onToggleUtilityTabs,
                     enabled = dragState == null,
-                    modifier = Modifier.size(48.dp).testTag(UiTestTag.UtilityTabsToggle.value),
+                    modifier = Modifier.size(NavigationControlDefaults.size).testTag(UiTestTag.UtilityTabsToggle.value),
                 ) {
                     Icon(
                         Icons.AutoMirrored.Filled.KeyboardArrowRight,
                         contentDescription = utilityToggleLabel,
-                        modifier = Modifier.size(24.dp)
+                        modifier = Modifier.size(NavigationControlDefaults.iconSize)
                             .testTag(if (utilityTabsVisible) "utility-tabs-arrow-left" else "utility-tabs-arrow-right")
                             .graphicsLayer { rotationZ = if (utilityTabsVisible) 180f else 0f },
                     )
@@ -175,16 +187,16 @@ internal fun ConversationNavigationTabs(
                             selected = selectedTabIndex == index,
                             showTabsAtBottom = showTabsAtBottom,
                             onClick = { onTabSelect(if (index == 0) null else -index) },
-                            modifier = Modifier.size(48.dp).testTag(tag),
+                            modifier = Modifier.size(NavigationControlDefaults.size).testTag(tag),
                         ) {
                             if (index == 3 && liveListening) {
                                 BadgedBox(badge = {
                                     Badge(Modifier.testTag("live-microphone-active"), containerColor = MaterialTheme.colorScheme.error)
                                 }) {
-                                    Icon(icon, contentDescription = title + ": " + translation.text("interpreter.status.listening"), modifier = Modifier.size(24.dp))
+                                    Icon(icon, contentDescription = title + ": " + translation.text("interpreter.status.listening"), modifier = Modifier.size(NavigationControlDefaults.iconSize))
                                 }
                             } else {
-                                Icon(icon, contentDescription = title, modifier = Modifier.size(24.dp))
+                                Icon(icon, contentDescription = title, modifier = Modifier.size(NavigationControlDefaults.iconSize))
                             }
                         }
                     }
@@ -397,23 +409,156 @@ internal fun NavigationTab(
     showTabsAtBottom: Boolean,
     onClick: () -> Unit,
     modifier: Modifier,
+    enabled: Boolean = true,
     content: @Composable RowScope.() -> Unit,
 ) {
-    val indicator = MaterialTheme.colorScheme.primary
     Tab(
         selected = selected,
         onClick = onClick,
+        enabled = enabled,
         selectedContentColor = MaterialTheme.colorScheme.onSurface,
         unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = modifier.drawWithContent {
-            drawContent()
-            if (selected) {
-                val height = 3.dp.toPx()
-                drawRect(indicator, Offset(0f, if (showTabsAtBottom) 0f else size.height - height), Size(size.width, height))
-            }
-        },
+        modifier = modifier.navigationIndicator(selected, showTabsAtBottom),
+    ) { NavigationControlContent(content) }
+}
+
+@Immutable
+internal data class NavigationActionColors(
+    val containerColor: Color,
+    val contentColor: Color,
+    val selectedContainerColor: Color,
+    val selectedContentColor: Color,
+    val disabledContainerColor: Color,
+    val disabledContentColor: Color,
+)
+
+internal object NavigationActionDefaults {
+    @Composable
+    fun colors(
+        containerColor: Color = Color.Transparent,
+        contentColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+        selectedContainerColor: Color = containerColor,
+        selectedContentColor: Color = MaterialTheme.colorScheme.onSurface,
+        disabledContainerColor: Color = Color.Transparent,
+        disabledContentColor: Color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
+    ) = NavigationActionColors(
+        containerColor = containerColor,
+        contentColor = contentColor,
+        selectedContainerColor = selectedContainerColor,
+        selectedContentColor = selectedContentColor,
+        disabledContainerColor = disabledContainerColor,
+        disabledContentColor = disabledContentColor,
+    )
+
+    @Composable
+    fun tonalColors(
+        selectedContainerColor: Color = MaterialTheme.colorScheme.primaryContainer,
+        selectedContentColor: Color = MaterialTheme.colorScheme.onPrimaryContainer,
+    ) = colors(
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        selectedContainerColor = selectedContainerColor,
+        selectedContentColor = selectedContentColor,
+        disabledContainerColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f),
+    )
+
+    @Composable
+    fun surfaceColors() = colors(
+        containerColor = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        selectedContainerColor = MaterialTheme.colorScheme.surface,
+        selectedContentColor = MaterialTheme.colorScheme.onSurface,
+        disabledContainerColor = MaterialTheme.colorScheme.surface,
+    )
+
+    @Composable
+    fun filledColors(
+        containerColor: Color = MaterialTheme.colorScheme.primary,
+        contentColor: Color = MaterialTheme.colorScheme.onPrimary,
+    ) = colors(
+        containerColor = containerColor,
+        contentColor = contentColor,
+        selectedContainerColor = containerColor,
+        selectedContentColor = contentColor,
+        disabledContainerColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f),
+    )
+}
+
+@Composable
+internal fun NavigationAction(
+    onClick: () -> Unit,
+    modifier: Modifier,
+    selected: Boolean = false,
+    enabled: Boolean = true,
+    showIndication: Boolean = true,
+    colors: NavigationActionColors = NavigationActionDefaults.colors(),
+    content: @Composable RowScope.() -> Unit,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val containerColor = when {
+        !enabled -> colors.disabledContainerColor
+        selected -> colors.selectedContainerColor
+        else -> colors.containerColor
+    }
+    val contentColor = when {
+        !enabled -> colors.disabledContentColor
+        selected -> colors.selectedContentColor
+        else -> colors.contentColor
+    }
+    CompositionLocalProvider(LocalContentColor provides contentColor) {
+        Row(
+            modifier.background(containerColor)
+                .semantics { this.selected = selected }
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = if (showIndication) LocalIndication.current else null,
+                    enabled = enabled,
+                    role = Role.Button,
+                    onClick = onClick,
+                )
+                .padding(horizontal = 8.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+            content = content,
+        )
+    }
+}
+
+@Composable
+private fun NavigationControlContent(content: @Composable RowScope.() -> Unit) {
+    Row(
+        Modifier.fillMaxSize().padding(horizontal = 8.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+        content = content,
+    )
+}
+
+@Composable
+internal fun NavigationActionLabel(text: String, modifier: Modifier = Modifier) {
+    Box(
+        modifier.size(NavigationControlDefaults.iconSize),
+        contentAlignment = Alignment.Center,
     ) {
-        Row(Modifier.fillMaxSize().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically, content = content)
+        Text(
+            text = text,
+            modifier = Modifier.fillMaxWidth(),
+            textAlign = TextAlign.Center,
+            style = MaterialTheme.typography.labelLarge,
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
+}
+
+@Composable
+private fun Modifier.navigationIndicator(selected: Boolean, showTabsAtBottom: Boolean): Modifier {
+    val indicator = MaterialTheme.colorScheme.primary
+    return drawWithContent {
+        drawContent()
+        if (selected) {
+            val height = 3.dp.toPx()
+            drawRect(indicator, Offset(0f, if (showTabsAtBottom) 0f else size.height - height), Size(size.width, height))
+        }
     }
 }

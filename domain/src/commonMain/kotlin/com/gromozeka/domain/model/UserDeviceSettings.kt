@@ -61,6 +61,7 @@ sealed interface UserDeviceSettings {
         val languageCode: String = "en",
         val theme: ThemeSettings = ThemeSettings(),
         val showTabsAtBottom: Boolean = false,
+        val cornerControlsPlacement: CornerControlsPlacement = CornerControlsPlacement.OFF,
         val uiScale: Float = 1.0f,
         val fontScale: Float = 1.0f,
     ) {
@@ -69,6 +70,17 @@ sealed interface UserDeviceSettings {
             require(uiScale > 0.0f) { "UI scale must be positive" }
             require(fontScale > 0.0f) { "Font scale must be positive" }
         }
+    }
+
+    @Serializable
+    enum class CornerControlsPlacement {
+        OFF,
+        LEFT,
+        RIGHT,
+        BOTH;
+
+        val showsLeft: Boolean get() = this == LEFT || this == BOTH
+        val showsRight: Boolean get() = this == RIGHT || this == BOTH
     }
 
     @Serializable
