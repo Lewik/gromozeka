@@ -326,6 +326,8 @@ internal object Artifacts : Table("artifacts") {
     val fileName = varchar("file_name", 255)
     val mediaType = varchar("media_type", 255)
     val sizeBytes = long("size_bytes").nullable()
+    val imagePixelWidth = integer("image_pixel_width").nullable()
+    val imagePixelHeight = integer("image_pixel_height").nullable()
     val contentSource = text("content_source")
     val purpose = varchar("purpose", 64)
     val state = varchar("state", 32)

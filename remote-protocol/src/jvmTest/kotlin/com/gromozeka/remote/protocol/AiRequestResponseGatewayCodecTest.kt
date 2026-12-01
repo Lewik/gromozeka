@@ -13,6 +13,7 @@ import kotlin.test.assertIs
 import com.gromozeka.domain.model.ai.AiStepOutcome
 
 import com.gromozeka.domain.model.AiProvider
+import com.gromozeka.domain.model.Artifact
 import com.gromozeka.domain.model.Conversation
 import com.gromozeka.domain.model.SpeechAudioFormat
 import com.gromozeka.domain.model.UserProfile
@@ -106,6 +107,25 @@ class AiRequestResponseGatewayCodecTest {
             Conversation.Message.ContentItem.ImageItem(Conversation.Message.ImageSource.FileImageSource("image-file")),
             Conversation.Message.ContentItem.DocumentItem(
                 Conversation.Message.DocumentSource.Base64DocumentSource("cGRm", "application/pdf", "document.pdf")),
+            Conversation.Message.ContentItem.ArtifactItem(Artifact.Reference(
+                id = Artifact.Id("image-artifact"),
+                fileName = "artifact.png",
+                mediaType = "image/png",
+                sizeBytes = 123,
+                purpose = Artifact.Purpose.USER_SCREENSHOT,
+                kind = Artifact.Kind.IMAGE,
+                imageDimensions = Conversation.Message.ImageDimensions(pixelWidth = 640, pixelHeight = 480),
+            )),
+            Conversation.Message.ContentItem.ToolResult(
+                toolUseId = Conversation.Message.ContentItem.ToolCall.Id("image-tool-call"),
+                toolName = "image_tool",
+                result = listOf(Conversation.Message.ContentItem.ToolResult.Data.Base64Data(
+                    data = "aW1hZ2U=",
+                    mediaType = Conversation.Message.MediaType.IMAGE_PNG,
+                    fileName = "tool-image.png",
+                    imageDimensions = Conversation.Message.ImageDimensions(pixelWidth = 320, pixelHeight = 240),
+                )),
+            ),
         )
         val message = Conversation.Message(Conversation.Message.Id("image-message"), Conversation.Id("conversation"),
             role = Conversation.Message.Role.USER, content = content, createdAt = Instant.fromEpochMilliseconds(0))

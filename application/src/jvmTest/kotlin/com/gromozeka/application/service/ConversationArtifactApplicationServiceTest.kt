@@ -14,7 +14,10 @@ import com.gromozeka.domain.service.ArtifactContentStore
 import kotlinx.coroutines.runBlocking
 import kotlin.time.Instant
 import kotlin.time.Clock
+import java.awt.image.BufferedImage
+import java.io.ByteArrayOutputStream
 import java.util.Base64
+import javax.imageio.ImageIO
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -182,7 +185,7 @@ class ConversationArtifactApplicationServiceTest {
 
     @Test
     fun `upload stores immutable bytes and materializes an image for the runtime`() = runBlocking {
-        val bytes = byteArrayOf(1, 2, 3, 4)
+        val bytes = png(width = 1920, height = 1080)
         val artifact = service.upload(
             conversation = conversation,
             createdByUserId = User.Id("user-1"),
@@ -198,6 +201,8 @@ class ConversationArtifactApplicationServiceTest {
         assertEquals("image/png", artifact.mediaType)
         assertEquals(Artifact.Purpose.USER_SCREENSHOT, artifact.purpose)
         assertEquals(Artifact.State.DRAFT, artifact.state)
+        assertEquals(Conversation.Message.ImageDimensions(1920, 1080), artifact.imageDimensions)
+        assertEquals(artifact.imageDimensions, artifact.reference().imageDimensions)
         assertContentEquals(bytes, contentStore.read(artifact.id))
 
         val message = userMessage(
@@ -214,12 +219,26 @@ class ConversationArtifactApplicationServiceTest {
         val source = assertIs<Conversation.Message.ImageSource.Base64ImageSource>(image.source)
 
         assertEquals("image/png", source.mediaType)
+        assertEquals(artifact.imageDimensions, image.imageDimensions)
         assertContentEquals(bytes, Base64.getDecoder().decode(source.data))
     }
 
     @Test
+    fun `invalid declared image is rejected before persistence`() = runBlocking {
+        assertFailsWith<IllegalArgumentException> {
+            service.upload(
+                conversation,
+                null,
+                ArtifactUpload("broken.png", "image/png", byteArrayOf(1, 2, 3), Artifact.Purpose.USER_ATTACHMENT),
+            )
+        }
+        assertTrue(repository.findByConversation(conversation.id).isEmpty())
+        assertTrue(contentStore.listIds().isEmpty())
+    }
+
+    @Test
     fun `tool screenshot is persisted as an artifact and materialized as binary tool content`() = runBlocking {
-        val bytes = byteArrayOf(9, 8, 7)
+        val bytes = png(width = 800, height = 600)
         val result = Conversation.Message.ContentItem.ToolResult(
             toolUseId = Conversation.Message.ContentItem.ToolCall.Id("call-1"),
             toolName = "grz_capture_screenshot",
@@ -239,6 +258,7 @@ class ConversationArtifactApplicationServiceTest {
         ).artifact
 
         assertEquals(Artifact.Purpose.TOOL_SCREENSHOT, reference.purpose)
+        assertEquals(Conversation.Message.ImageDimensions(800, 600), reference.imageDimensions)
         assertEquals(Artifact.State.COMMITTED, repository.findById(reference.id)?.state)
         assertContentEquals(bytes, contentStore.read(reference.id))
 
@@ -248,6 +268,7 @@ class ConversationArtifactApplicationServiceTest {
             assertIs<Conversation.Message.ContentItem.ToolResult>(materialized.content.single()).result.filterIsInstance<Conversation.Message.ContentItem.ToolResult.Data.Base64Data>().single()
         )
         assertEquals("worker-screen.png", binary.fileName)
+        assertEquals(Conversation.Message.ImageDimensions(800, 600), binary.imageDimensions)
         assertContentEquals(bytes, Base64.getDecoder().decode(binary.data))
     }
 
@@ -262,7 +283,7 @@ class ConversationArtifactApplicationServiceTest {
                         "{\"observation_ref\":\"ref-$index\"}"
                     ),
                     Conversation.Message.ContentItem.ToolResult.Data.Base64Data(
-                        data = Base64.getEncoder().encodeToString(byteArrayOf(index.toByte())),
+                        data = Base64.getEncoder().encodeToString(png(width = 100 + index, height = 200 + index)),
                         mediaType = Conversation.Message.MediaType.parse("image/png"),
                         fileName = "computer-$index.png",
                     )
@@ -603,6 +624,11 @@ class ConversationArtifactApplicationServiceTest {
         assertEquals(1, result.deletedOrphanedContent)
         assertNull(repository.findById(draft.id))
         assertTrue(contentStore.listIds().isEmpty())
+    }
+
+    private fun png(width: Int, height: Int): ByteArray = ByteArrayOutputStream().use { output ->
+        check(ImageIO.write(BufferedImage(width, height, BufferedImage.TYPE_INT_RGB), "png", output))
+        output.toByteArray()
     }
 
     private fun conversation(id: String, projectId: String): Conversation = Conversation(

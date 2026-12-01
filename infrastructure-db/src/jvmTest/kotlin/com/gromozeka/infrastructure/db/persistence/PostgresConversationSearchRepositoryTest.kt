@@ -42,11 +42,28 @@ class PostgresConversationSearchRepositoryTest {
             ))
             ExposedThreadRepository().save(Conversation.Thread(conversation.currentThread, conversation.id, createdAt = now, updatedAt = now))
             val fullText = "x".repeat(70_000) + " searchable-after-preview"
-            val artifact = ExposedArtifactRepository().save(Artifact(
+            val artifacts = ExposedArtifactRepository()
+            val artifact = artifacts.save(Artifact(
                 Artifact.Id("output"), project.id, conversation.id, owner.id, "stdout.bin", "application/octet-stream",
                 fullText.length.toLong(), Artifact.ContentSource.Managed("a".repeat(64)), Artifact.Purpose.TOOL_OUTPUT,
                 Artifact.State.COMMITTED, now, now,
             ), fullText)
+            val image = artifacts.save(Artifact(
+                id = Artifact.Id("image"),
+                projectId = project.id,
+                conversationId = conversation.id,
+                createdByUserId = owner.id,
+                fileName = "screenshot.png",
+                mediaType = "image/png",
+                sizeBytes = 123,
+                source = Artifact.ContentSource.Managed("b".repeat(64)),
+                purpose = Artifact.Purpose.USER_SCREENSHOT,
+                state = Artifact.State.COMMITTED,
+                createdAt = now,
+                committedAt = now,
+                imageDimensions = Conversation.Message.ImageDimensions(1920, 1080),
+            ), null)
+            assertEquals(image, artifacts.findById(image.id))
             val message = Conversation.Message(
                 Conversation.Message.Id("m"), conversation.id, role = Conversation.Message.Role.USER,
                 content = listOf(Conversation.Message.ContentItem.ToolResult(

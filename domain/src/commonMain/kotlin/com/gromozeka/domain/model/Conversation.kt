@@ -418,13 +418,21 @@ data class Conversation(
                      *
                      * @property data base64-encoded content
                      * @property mediaType MIME type (e.g., image/png)
+                     * @property imageDimensions pixel dimensions when this data is an image and they are known
                      */
                     @Serializable
                     data class Base64Data(
                         val data: String,
                         val mediaType: MediaType,
                         val fileName: String? = null,
-                    ) : Data()
+                        val imageDimensions: ImageDimensions? = null,
+                    ) : Data() {
+                        init {
+                            require(imageDimensions == null || mediaType.type == "image") {
+                                "Image dimensions require image media type, got ${mediaType.value}"
+                            }
+                        }
+                    }
 
                     /**
                      * URL reference.

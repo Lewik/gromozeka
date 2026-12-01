@@ -47,6 +47,8 @@ class ConversationArtifactApplicationService(
         require(fileName.isNotBlank()) { "Artifact file name must not be blank" }
         val mediaType = upload.mediaType.substringBefore(';').trim().lowercase()
         require(mediaType.matches(MEDIA_TYPE_PATTERN)) { "Invalid artifact media type" }
+        val imageDimensions = mediaType.takeIf { it.startsWith("image/") }
+            ?.let { ImageDimensionsReader.read(content, it) }
 
         val artifact = Artifact(
             id = artifactId,
@@ -59,6 +61,7 @@ class ConversationArtifactApplicationService(
             source = Artifact.ContentSource.Managed(content.sha256()),
             purpose = upload.purpose,
             createdAt = Clock.System.now(),
+            imageDimensions = imageDimensions,
         )
 
         val searchableText = if (upload.purpose == Artifact.Purpose.TOOL_OUTPUT) {
@@ -528,10 +531,11 @@ class ConversationArtifactApplicationService(
                 Conversation.Message.ContentItem.UserMessage("[Attachment ${artifact.fileName}: $unavailableReason]")
             } else if (artifact.mediaType.startsWith("image/")) {
                 Conversation.Message.ContentItem.ImageItem(
-                    Conversation.Message.ImageSource.Base64ImageSource(
+                    source = Conversation.Message.ImageSource.Base64ImageSource(
                         data = encoded,
                         mediaType = artifact.mediaType,
-                    )
+                    ),
+                    imageDimensions = artifact.imageDimensions,
                 )
             } else {
                 Conversation.Message.ContentItem.DocumentItem(
@@ -551,6 +555,7 @@ class ConversationArtifactApplicationService(
                     data = encoded,
                     mediaType = Conversation.Message.MediaType.parse(artifact.mediaType),
                     fileName = artifact.fileName,
+                    imageDimensions = artifact.imageDimensions,
                 ))
                 add(Conversation.Message.ContentItem.ToolResult.Data.Text(
                     "[Saved output: artifact_id=${artifact.id.value}, file=${artifact.fileName}, bytes=${artifact.sizeBytes}. " +
