@@ -1142,6 +1142,19 @@ fun SettingsPanel(
                             }
                         )
 
+                        DropdownSettingItem(
+                            label = translation.text("settingsUi.cornerControls"),
+                            description = translation.text("settingsUi.cornerControlsDescription"),
+                            value = uiSettings.cornerControlsPlacement,
+                            options = UserDeviceSettings.CornerControlsPlacement.entries,
+                            optionLabel = {
+                                translation.text("settingsUi.cornerControls.${it.name.lowercase()}")
+                            },
+                            onValueChange = { placement ->
+                                onSettingsChange(settings.updateUiSettings { copy(cornerControlsPlacement = placement) })
+                            },
+                        )
+
                         SliderSettingItem(
                             label = translation.text("settingsUi.uiScale"),
                             description = translation.text("settingsUi.adjustInterfaceSize05Tiny10"),

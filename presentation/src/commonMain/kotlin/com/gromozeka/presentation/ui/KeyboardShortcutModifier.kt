@@ -42,7 +42,26 @@ fun Modifier.focusedKeyboardShortcuts(
             .mapTo(mutableSetOf()) { it.action }
     }
     val pressedActions = remember { mutableMapOf<KeyboardShortcutKey, KeyboardShortcutBinding>() }
-    ObservePlatformKeyReleases(
+    fun handlePress(key: KeyboardShortcutKey, modifiers: Set<KeyboardShortcutModifier>): Boolean? {
+        if (!enabled) return null
+        val binding = normalized.bindings.firstOrNull { candidate ->
+            candidate.enabled &&
+                (candidate.scope == KeyboardShortcutScope.FOCUSED || globalShortcutsAreLocal) &&
+                candidate.action != KeyboardShortcutAction.EDIT_LAST_USER_MESSAGE &&
+                candidate.action !in invalidActions &&
+                candidate.key == key && candidate.modifiers == modifiers
+        } ?: return null
+        if (pressedActions.put(key, binding) == null) {
+            when (binding.action.activation) {
+                KeyboardShortcutActivation.HOLD -> pttGestureDetector.onGestureDown()
+                KeyboardShortcutActivation.ACTIVATE -> onActivate(binding.action)
+            }
+        }
+        return binding.consumeEvent
+    }
+    ObservePlatformShortcutEvents(
+        observePresses = globalShortcutsAreLocal,
+        onPress = ::handlePress,
         onRelease = { key ->
             val released = pressedActions.remove(key)
             if (released?.action?.activation == KeyboardShortcutActivation.HOLD) {
@@ -86,21 +105,8 @@ fun Modifier.focusedKeyboardShortcuts(
             }
             return@onPreviewKeyEvent released.consumeEvent
         }
-        val binding = normalized.bindings.firstOrNull { candidate ->
-            candidate.enabled &&
-                (candidate.scope == KeyboardShortcutScope.FOCUSED || globalShortcutsAreLocal) &&
-                candidate.action != KeyboardShortcutAction.EDIT_LAST_USER_MESSAGE &&
-                candidate.action !in invalidActions &&
-                event.matches(candidate)
-        } ?: return@onPreviewKeyEvent false
-
-        if (event.type == KeyEventType.KeyDown && pressedActions.put(key, binding) == null) {
-            when (binding.action.activation) {
-                KeyboardShortcutActivation.HOLD -> pttGestureDetector.onGestureDown()
-                KeyboardShortcutActivation.ACTIVATE -> onActivate(binding.action)
-            }
-        }
-        binding.consumeEvent
+        if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+        handlePress(key, event.keyboardShortcutModifiers()) ?: false
     }
 }
 
@@ -186,7 +192,9 @@ fun Key.toKeyboardShortcutKey(): KeyboardShortcutKey? = when (this) {
 }
 
 @Composable
-internal expect fun ObservePlatformKeyReleases(
+internal expect fun ObservePlatformShortcutEvents(
+    observePresses: Boolean,
+    onPress: (KeyboardShortcutKey, Set<KeyboardShortcutModifier>) -> Boolean?,
     onRelease: (KeyboardShortcutKey) -> Unit,
     onFocusLost: () -> Unit,
 )

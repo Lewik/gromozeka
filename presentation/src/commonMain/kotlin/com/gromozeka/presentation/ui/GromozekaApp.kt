@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -36,6 +37,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -65,6 +67,7 @@ import com.gromozeka.domain.model.Project
 import com.gromozeka.domain.model.QuickTextAction
 import com.gromozeka.domain.model.Settings
 import com.gromozeka.domain.model.User
+import com.gromozeka.domain.model.UserDeviceSettings
 import com.gromozeka.presentation.AppComponents
 import com.gromozeka.presentation.services.LiveInterpreterController
 import com.gromozeka.presentation.services.LiveInterpreterPhase
@@ -75,6 +78,9 @@ import com.gromozeka.presentation.ui.agents.AgentConstructorScreen
 import com.gromozeka.presentation.ui.notifications.UserNotificationsDialog
 import com.gromozeka.presentation.ui.notifications.UserNotificationsState
 import com.gromozeka.presentation.ui.session.ConversationParticipantsPanel
+import com.gromozeka.presentation.ui.session.ConversationCornerControlRail
+import com.gromozeka.presentation.ui.session.ConversationCornerControlSide
+import com.gromozeka.presentation.ui.session.ConversationCornerTabArm
 import com.gromozeka.presentation.ui.session.ConversationPinsPanel
 import com.gromozeka.presentation.ui.session.ConversationPinsPanelState
 import com.gromozeka.presentation.ui.session.ConversationRuntimePanel
@@ -201,6 +207,7 @@ fun GromozekaAppContent(
     val tabs = appTabsState.tabs
     val currentTabIndex = appTabsState.currentTabIndex
     val currentTab = appTabsState.currentTab
+    val latestCurrentTab = rememberUpdatedState(currentTab)
     val conversations by appComponents.appViewModel.conversations.collectAsState()
     val unreadConversationIds by appComponents.appViewModel.unreadConversationIds.collectAsState()
     LaunchedEffect(currentTab?.conversationId, appComponents.visualService) {
@@ -298,7 +305,7 @@ fun GromozekaAppContent(
     }
 
     val createNewSessionInCurrentProject: () -> Unit = {
-        val tab = currentTab
+        val tab = latestCurrentTab.value
         if (tab == null) {
             log.warn { "Cannot create a session without an explicitly selected project" }
         } else {
@@ -307,7 +314,7 @@ fun GromozekaAppContent(
     }
 
     val createNewSessionWithMessage: (String) -> Unit = { initialMessage ->
-        val tab = currentTab
+        val tab = latestCurrentTab.value
         if (tab == null) {
             log.warn { "Cannot create a session without an explicitly selected project" }
         } else {
@@ -330,6 +337,7 @@ fun GromozekaAppContent(
             density = platformDensity.density * effectiveUiScale,
             fontScale = platformDensity.fontScale * currentUiSettings.fontScale,
         ),
+        LocalPttGestureDetector provides keyboardPttController,
     ) {
         Box(
             modifier = Modifier
@@ -396,6 +404,22 @@ fun GromozekaAppContent(
                         }
                         val isCompactLayout = forceCompactLayout || unscaledMaxWidth < 700.dp
                         val conversationId = currentTab?.conversationId
+                        val cornerPlacement = currentUiSettings.cornerControlsPlacement
+                        val cornerControlsActive = currentTab != null && !isCompactLayout &&
+                            !currentUiSettings.showTabsAtBottom && cornerPlacement != UserDeviceSettings.CornerControlsPlacement.OFF
+                        val cornerTabUiState = currentTab?.uiState?.collectAsState()?.value
+                        val cornerSubmitting = currentTab?.isSubmittingMessage?.collectAsState()?.value ?: false
+                        val cornerPendingMessages = currentTab?.pendingMessages?.collectAsState()?.value.orEmpty()
+                        val cornerMessageDelivery = currentTab?.messageDeliveryMode?.collectAsState()?.value
+                        val cornerPermissionGroup = currentTab?.messageInstructionGroups?.firstOrNull { group ->
+                            val ids = group.controls.mapTo(mutableSetOf()) { it.data.id }
+                            "mode_readonly" in ids && "mode_writable" in ids
+                        }
+                        val cornerPttAvailable = currentSettings.userProfile.speechSettings.speechToText.enabled &&
+                            pttUnavailableReason == null
+                        val cornerLiveActive = liveVoiceInputState != com.gromozeka.presentation.services.LiveVoiceInputState.IDLE
+                        val cornerShowLive = cornerLiveActive ||
+                            currentSettings.userDeviceSettings.voiceInputSettings.liveVoiceInputEnabled
                         val sidePanel = conversationId?.let { sidePanels.panel(it, isCompactLayout) }
                             ?: sidePanels.settings(isCompactLayout)
                         val sidePanelVisible = sidePanel.visible
@@ -605,6 +629,57 @@ fun GromozekaAppContent(
                             }
                         }
 
+                        val selectAdjacentConversation: (Int) -> Unit = { direction ->
+                            val index = currentTabIndex
+                            if (cornerControlsActive && index != null && index >= 0 && tabs.size > 1 &&
+                                pttState == com.gromozeka.presentation.services.PttState.IDLE) {
+                                val target = ((index + direction) % tabs.size + tabs.size) % tabs.size
+                                coroutineScope.launch { appComponents.appViewModel.selectTab(target) }
+                            }
+                        }
+                        val cornerTabArm: @Composable (ConversationCornerControlSide) -> Unit = { side ->
+                            if (cornerControlsActive) {
+                                ConversationCornerTabArm(
+                                    side = side,
+                                    canNavigateTabs = tabs.size > 1 &&
+                                        pttState == com.gromozeka.presentation.services.PttState.IDLE,
+                                    onPreviousTab = { selectAdjacentConversation(-1) },
+                                    onNextTab = { selectAdjacentConversation(1) },
+                                )
+                            }
+                        }
+                        val cornerRail: @Composable (ConversationCornerControlSide) -> Unit = { side ->
+                            val uiState = cornerTabUiState
+                            val delivery = cornerMessageDelivery
+                            if (cornerControlsActive && uiState != null && delivery != null) {
+                                val tab = checkNotNull(currentTab)
+                                ConversationCornerControlRail(
+                                    side = side,
+                                    pttEventHandler = appComponents.pttEventRouter,
+                                    coroutineScope = coroutineScope,
+                                    pttState = pttState,
+                                    pttAvailable = cornerPttAvailable,
+                                    pttUnavailableReason = pttUnavailableReason?.resolve(localization),
+                                    voiceAutoSend = uiState.voiceAutoSend
+                                        ?: currentSettings.userDeviceSettings.voiceInputSettings.autoSend,
+                                    onVoiceAutoSendChange = tab::setVoiceAutoSend,
+                                    permissionGroup = cornerPermissionGroup,
+                                    activeInstructionIds = uiState.activeMessageInstructionIds,
+                                    onSelectInstruction = tab::selectMessageInstruction,
+                                    canSubmit = (uiState.userInput.isNotBlank() || uiState.composerArtifacts.isNotEmpty()) &&
+                                        !uiState.composerArtifactUploadInProgress,
+                                    isSubmittingMessage = cornerSubmitting,
+                                    pendingMessagesCount = cornerPendingMessages.size,
+                                    messageDeliveryMode = delivery,
+                                    onSendMessage = tab::submitUserInputToSession,
+                                    showLiveControl = cornerShowLive,
+                                    liveVoiceInputService = appComponents.liveVoiceInputService,
+                                    liveVoiceInputState = liveVoiceInputState,
+                                    liveVoiceInputUnavailableReason = liveVoiceInputUnavailableReason?.resolve(localization),
+                                )
+                            }
+                        }
+
                         Row(modifier = Modifier.fillMaxSize()) {
                             Column(modifier = Modifier.weight(1f)) {
                                 val selectedTabIndex = when (val currentIndex = currentTabIndex) {
@@ -645,13 +720,14 @@ fun GromozekaAppContent(
                                                     Text(if (notificationState.summaryFailed) "!" else if (unread > 99) "99+" else unread.toString())
                                                 }
                                             }) {
-                                                androidx.compose.material3.IconButton(
+                                                NavigationAction(
                                                     onClick = { coroutineScope.launch { notificationState.open(appComponents.userNotificationService) } },
-                                                    modifier = Modifier.size(48.dp).testTag("notifications-open"),
+                                                    modifier = Modifier.size(NavigationControlDefaults.size).testTag("notifications-open"),
                                                 ) {
                                                     com.gromozeka.presentation.ui.icons.Icon(
                                                         com.gromozeka.presentation.ui.icons.Icons.Default.Inventory2,
                                                         localization.text("notifications.title"),
+                                                        Modifier.size(NavigationControlDefaults.iconSize),
                                                     )
                                                 }
                                             }
@@ -659,8 +735,20 @@ fun GromozekaAppContent(
                                     )
                                 }
 
+                                val tabRowWithCorners: @Composable () -> Unit = {
+                                    Row(Modifier.fillMaxWidth()) {
+                                        if (cornerPlacement.showsLeft && cornerControlsActive) {
+                                            cornerTabArm(ConversationCornerControlSide.LEFT)
+                                        }
+                                        Box(Modifier.weight(1f)) { tabRowComponent() }
+                                        if (cornerPlacement.showsRight && cornerControlsActive) {
+                                            cornerTabArm(ConversationCornerControlSide.RIGHT)
+                                        }
+                                    }
+                                }
+
                                 if (!currentUiSettings.showTabsAtBottom) {
-                                    tabRowComponent()
+                                    tabRowWithCorners()
                                 }
 
                                 Column(modifier = Modifier.weight(1f)) {
@@ -701,8 +789,6 @@ fun GromozekaAppContent(
                                                         voiceTranscriptions = voiceTranscriptions,
                                                         remoteConnectionState = remoteConnectionState,
                                                         settings = currentSettings,
-
-
                                                         onInspectRuntime = { section ->
                                                             runtimeInspectionRequest = RuntimeInspectionRequest(
                                                                 tabViewModel.conversationId, section, (runtimeInspectionRequest?.sequence ?: 0) + 1,
@@ -798,13 +884,11 @@ fun GromozekaAppContent(
                                                 }
                                             }
                                         }
-
-
                                     }
                                 }
 
                                 if (currentUiSettings.showTabsAtBottom) {
-                                    tabRowComponent()
+                                    tabRowWithCorners()
                                 }
                             }
 
@@ -821,11 +905,25 @@ fun GromozekaAppContent(
                             }
                         }
 
+                        if (cornerControlsActive && cornerPlacement.showsLeft) {
+                            Box(
+                                Modifier.align(Alignment.TopStart).padding(top = NavigationControlDefaults.size).zIndex(5f),
+                            ) { cornerRail(ConversationCornerControlSide.LEFT) }
+                        }
+                        if (cornerControlsActive && cornerPlacement.showsRight) {
+                            Box(
+                                Modifier.align(Alignment.TopEnd).padding(top = NavigationControlDefaults.size).zIndex(5f),
+                            ) { cornerRail(ConversationCornerControlSide.RIGHT) }
+                        }
+
                         if (currentTab != null || (sidePanelVisible && currentTabIndex != -2)) {
                             Box(
                                 Modifier.align(Alignment.TopEnd)
-                                    .padding(top = if (currentUiSettings.showTabsAtBottom) 0.dp else 48.dp)
-                                    .size(48.dp)
+                                    .padding(
+                                        top = if (currentUiSettings.showTabsAtBottom) 0.dp else NavigationControlDefaults.size,
+                                        end = if (cornerControlsActive && cornerPlacement.showsRight) NavigationControlDefaults.size else 0.dp,
+                                    )
+                                    .size(NavigationControlDefaults.size)
                                     .zIndex(4f)
                                     .testTag("side-panel-toggle-floating"),
                                 contentAlignment = Alignment.Center,
@@ -837,8 +935,8 @@ fun GromozekaAppContent(
                         if (isCompactLayout && sidePanelVisible &&
                             (currentTab != null || (sidePanelTab == SidebarSection.SETTINGS && currentTabIndex != -2))) {
                             Box(Modifier.fillMaxSize().padding(
-                                top = if (currentUiSettings.showTabsAtBottom) 0.dp else 48.dp,
-                                bottom = if (currentUiSettings.showTabsAtBottom) 48.dp else 0.dp,
+                                top = if (currentUiSettings.showTabsAtBottom) 0.dp else NavigationControlDefaults.size,
+                                bottom = if (currentUiSettings.showTabsAtBottom) NavigationControlDefaults.size else 0.dp,
                             ).zIndex(3f)) { sidePanelContent() }
                         }
                     }

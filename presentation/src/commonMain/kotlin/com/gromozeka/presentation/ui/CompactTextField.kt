@@ -2,8 +2,10 @@ package com.gromozeka.presentation.ui
 
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -43,6 +45,9 @@ fun CompactTextField(
     keyboardActions: KeyboardActions = KeyboardActions.Default,
     shape: Shape = MaterialTheme.shapes.small,
     textStyle: TextStyle = MaterialTheme.typography.bodyLarge,
+    contentPadding: PaddingValues? = null,
+    enforceDefaultMinHeight: Boolean = true,
+    showOutline: Boolean = true,
 ) {
     val controls = GromozekaTheme.controls
     val minHeight = if (!singleLine && minLines > 1) {
@@ -71,7 +76,8 @@ fun CompactTextField(
         BasicTextField(
             value = value,
             onValueChange = onValueChange,
-            modifier = modifier.defaultMinSize(minHeight = minHeight)
+            modifier = modifier
+                .then(if (enforceDefaultMinHeight) Modifier.defaultMinSize(minHeight = minHeight) else Modifier)
                 .semantics { errorMessage?.let { error(it) } },
             enabled = enabled,
             readOnly = readOnly,
@@ -94,17 +100,24 @@ fun CompactTextField(
                     isError = isError,
                     placeholder = placeholder,
                     colors = colors,
-                    contentPadding = PaddingValues(horizontal = controls.horizontalPadding, vertical = controls.verticalPadding),
+                    contentPadding = contentPadding ?: PaddingValues(
+                        horizontal = controls.horizontalPadding,
+                        vertical = controls.verticalPadding,
+                    ),
                     container = {
-                        OutlinedTextFieldDefaults.Container(
-                            enabled = enabled,
-                            isError = isError,
-                            interactionSource = interactionSource,
-                            colors = colors,
-                            shape = shape,
-                            focusedBorderThickness = OutlinedTextFieldDefaults.UnfocusedBorderThickness,
-                            unfocusedBorderThickness = OutlinedTextFieldDefaults.UnfocusedBorderThickness,
-                        )
+                        if (showOutline) {
+                            OutlinedTextFieldDefaults.Container(
+                                enabled = enabled,
+                                isError = isError,
+                                interactionSource = interactionSource,
+                                colors = colors,
+                                shape = shape,
+                                focusedBorderThickness = OutlinedTextFieldDefaults.UnfocusedBorderThickness,
+                                unfocusedBorderThickness = OutlinedTextFieldDefaults.UnfocusedBorderThickness,
+                            )
+                        } else {
+                            Box(Modifier.fillMaxSize())
+                        }
                     },
                 )
             },

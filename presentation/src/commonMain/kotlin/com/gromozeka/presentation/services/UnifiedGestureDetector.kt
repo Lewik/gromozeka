@@ -15,21 +15,28 @@ class UnifiedGestureDetector(
 ) {
     private val holdThreshold = 150.milliseconds
     private val doubleClickWindow = 400.milliseconds
+    private val defaultOwner = Any()
+    private var activeOwner: Any? = null
     private var pressedAt: Long? = null
     private var lastClickAt: Long? = null
+    private var lastClickOwner: Any? = null
     private var holdTimer: Job? = null
     private var captureStart: Job? = null
 
-    fun onGestureDown() {
-        if (pressedAt != null) return // Key-repeat is not another press.
+    fun onGestureDown(owner: Any = defaultOwner): Boolean {
+        if (pressedAt != null) return false // Key-repeat or another control is not another press.
+        activeOwner = owner
         pressedAt = currentTimeMillis()
         holdTimer = scope.launch {
             delay(holdThreshold)
             startHold()
         }
+        return true
     }
 
-    fun onGestureUp() {
+    fun onGestureUp(owner: Any = defaultOwner) {
+        if (activeOwner !== owner) return
+        activeOwner = null
         val startedAt = pressedAt ?: return
         val now = currentTimeMillis()
         pressedAt = null
@@ -39,19 +46,25 @@ class UnifiedGestureDetector(
             startHold()
             finishHold(cancel = false)
             lastClickAt = null
+            lastClickOwner = null
             return
         }
 
-        val doubleClick = lastClickAt?.let { now - it <= doubleClickWindow.inWholeMilliseconds } == true
+        val doubleClick = lastClickOwner === owner &&
+            lastClickAt?.let { now - it <= doubleClickWindow.inWholeMilliseconds } == true
         lastClickAt = if (doubleClick) null else now
+        lastClickOwner = if (doubleClick) null else owner
         scope.launch {
             handler.handlePTTEvent(if (doubleClick) PTTEvent.DOUBLE_CLICK else PTTEvent.SINGLE_CLICK)
         }
     }
 
-    fun cancelGesture() {
+    fun cancelGesture(owner: Any = defaultOwner) {
+        if (activeOwner !== owner) return
+        activeOwner = null
         pressedAt = null
         lastClickAt = null
+        lastClickOwner = null
         holdTimer?.cancel()
         holdTimer = null
         finishHold(cancel = true)

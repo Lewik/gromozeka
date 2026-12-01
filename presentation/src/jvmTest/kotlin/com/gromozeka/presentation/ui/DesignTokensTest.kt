@@ -53,9 +53,10 @@ class DesignTokensTest {
         onNodeWithTag("icon-button").assertWidthIsEqualTo(expectedSize)
         val panel = onNodeWithTag("conversation-composer-panel").fetchSemanticsNode().boundsInRoot
         val content = onNodeWithTag("panel-content").fetchSemanticsNode().boundsInRoot
-        assertEquals(8f, content.left - panel.left)
-        assertEquals(8f, panel.right - content.right)
-        assertEquals(8f, panel.bottom - content.bottom)
+        assertEquals(0f, content.left - panel.left)
+        assertEquals(0f, panel.right - content.right)
+        assertEquals(1f, content.top - panel.top)
+        assertEquals(0f, panel.bottom - content.bottom)
     }
 
     @Test
@@ -112,6 +113,46 @@ class DesignTokensTest {
     }
 
     @Test
+    fun navigationActionLabelUsesTheCenteredIconSlot() = runComposeUiTest {
+        setContent {
+            GromozekaTheme {
+                NavigationAction(
+                    onClick = {},
+                    modifier = Modifier.size(NavigationControlDefaults.size).testTag("action"),
+                ) {
+                    NavigationActionLabel("R", Modifier.testTag("label"))
+                }
+            }
+        }
+        onNodeWithTag("action").assertWidthIsEqualTo(48.dp).assertHeightIsEqualTo(48.dp)
+        onNodeWithTag("label", useUnmergedTree = true).assertWidthIsEqualTo(24.dp).assertHeightIsEqualTo(24.dp)
+        val action = onNodeWithTag("action").fetchSemanticsNode().boundsInRoot
+        val label = onNodeWithTag("label", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        assertEquals((action.left + action.right) / 2f, (label.left + label.right) / 2f)
+        assertEquals((action.top + action.bottom) / 2f, (label.top + label.bottom) / 2f)
+    }
+
+    @Test
+    fun surfaceNavigationActionKeepsTheBarColorInEveryState() = runComposeUiTest {
+        var colors: NavigationActionColors? = null
+        var surface = Color.Unspecified
+        setContent {
+            GromozekaTheme {
+                val value = NavigationActionDefaults.surfaceColors()
+                val expected = MaterialTheme.colorScheme.surface
+                SideEffect { colors = value; surface = expected }
+            }
+        }
+        runOnIdle {
+            val value = checkNotNull(colors)
+            assertEquals(surface, value.containerColor)
+            assertEquals(surface, value.selectedContainerColor)
+            assertEquals(surface, value.disabledContainerColor)
+            assertEquals(value.contentColor, value.selectedContentColor)
+        }
+    }
+
+    @Test
     fun focusKeepsTheInputBorderNeutralAndTheSameThickness() = runComposeUiTest {
         mainClock.autoAdvance = false
         setContent {
@@ -136,7 +177,7 @@ class DesignTokensTest {
     }
 
     @Test
-    fun topDockedPanelUsesTheSameInsetsAndRowGapAsComposer() = runComposeUiTest {
+    fun dockedPanelUsesNoOuterInsetsAndPreservesRowGap() = runComposeUiTest {
         var density by mutableStateOf(UiDensity.COMPACT)
         setContent {
             GromozekaTheme(density = density) {
@@ -158,11 +199,11 @@ class DesignTokensTest {
             val second = onNodeWithTag("second-row").fetchSemanticsNode().boundsInRoot
             onNodeWithContentDescription("Add").assertWidthIsEqualTo(expected).assertHeightIsEqualTo(expected)
             onNodeWithContentDescription("People").assertWidthIsEqualTo(expected).assertHeightIsEqualTo(expected)
-            assertEquals(8f, first.left - panel.left)
-            assertEquals(8f, panel.right - first.right)
-            assertEquals(8f, first.top - panel.top)
+            assertEquals(0f, first.left - panel.left)
+            assertEquals(0f, panel.right - first.right)
+            assertEquals(0f, first.top - panel.top)
             assertEquals(8f, second.top - first.bottom)
-            assertEquals(8f, panel.bottom - second.bottom - 1f)
+            assertEquals(1f, panel.bottom - second.bottom)
         }
     }
 

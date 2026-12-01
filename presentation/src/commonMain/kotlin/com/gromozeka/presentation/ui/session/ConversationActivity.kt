@@ -22,6 +22,8 @@ import com.gromozeka.presentation.services.translation.data.Translation
 import com.gromozeka.presentation.ui.ControlMetrics
 import com.gromozeka.presentation.ui.GromozekaTheme
 import com.gromozeka.presentation.ui.LocalTranslation
+import com.gromozeka.presentation.ui.NavigationAction
+import com.gromozeka.presentation.ui.NavigationControlDefaults
 import com.gromozeka.presentation.ui.OptionalTooltip
 import com.gromozeka.presentation.ui.icons.Icon
 import com.gromozeka.presentation.ui.icons.Icons
@@ -89,20 +91,34 @@ internal fun ConversationExecutionControls(
     onPause: () -> Unit, onResume: () -> Unit, onStop: () -> Unit,
 ) {
     val translation = LocalTranslation.current
-    val controls = GromozekaTheme.controls
-    Row(horizontalArrangement = Arrangement.spacedBy(GromozekaTheme.spacing.controlGap), verticalAlignment = Alignment.CenterVertically) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
         // Keep both control slots in the layout, including while idle or stopping.
         val pauseLabel = if (paused) translation.runtime.resumeButton else translation.runtime.pauseButton
         OptionalTooltip(pauseLabel) {
-            IconButton(onClick = if (paused) onResume else onPause, enabled = canControl && !stopping,
-                modifier = Modifier.size(controls.minHeight).testTag("composer-pause-execution")) {
-                Icon(if (paused) Icons.Default.Play else Icons.Default.Pause, pauseLabel, Modifier.size(controls.iconSize))
+            NavigationAction(
+                onClick = if (paused) onResume else onPause,
+                selected = paused,
+                enabled = canControl && !stopping,
+                modifier = Modifier.size(NavigationControlDefaults.size).testTag("composer-pause-execution"),
+            ) {
+                Icon(
+                    if (paused) Icons.Default.Play else Icons.Default.Pause,
+                    pauseLabel,
+                    Modifier.size(NavigationControlDefaults.iconSize),
+                )
             }
         }
         OptionalTooltip(translation.runtime.stopButton) {
-            IconButton(onClick = onStop, enabled = canControl && !stopping,
-                modifier = Modifier.size(controls.minHeight).testTag("composer-stop-execution")) {
-                Icon(Icons.Default.Stop, translation.runtime.stopButton, Modifier.size(controls.iconSize))
+            NavigationAction(
+                onClick = onStop,
+                enabled = canControl && !stopping,
+                modifier = Modifier.size(NavigationControlDefaults.size).testTag("composer-stop-execution"),
+            ) {
+                Icon(
+                    Icons.Default.Stop,
+                    translation.runtime.stopButton,
+                    Modifier.size(NavigationControlDefaults.iconSize),
+                )
             }
         }
     }

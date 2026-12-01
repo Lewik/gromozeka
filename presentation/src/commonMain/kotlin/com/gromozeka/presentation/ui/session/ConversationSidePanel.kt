@@ -1,8 +1,7 @@
 package com.gromozeka.presentation.ui.session
 
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.selected
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -28,6 +27,9 @@ import androidx.compose.ui.unit.dp
 import com.gromozeka.domain.visual.Visual
 import com.gromozeka.presentation.ui.GromozekaTheme
 import com.gromozeka.presentation.ui.LocalTranslation
+import com.gromozeka.presentation.ui.NavigationAction
+import com.gromozeka.presentation.ui.NavigationActionDefaults
+import com.gromozeka.presentation.ui.NavigationControlDefaults
 import com.gromozeka.presentation.ui.NavigationTab
 import com.gromozeka.presentation.ui.OptionalTooltip
 import com.gromozeka.presentation.ui.icons.Icon
@@ -51,20 +53,26 @@ internal sealed interface ConversationSidePanelTab {
 @Composable
 internal fun SidePanelToggle(panelVisible: Boolean, onTogglePanel: () -> Unit) {
     val translation = LocalTranslation.current
-    val controls = GromozekaTheme.controls
     val panelLabel = translation.text(if (panelVisible) "session.sidebar.hide" else "session.sidebar.show")
-    val modifier = Modifier.size(controls.minHeight).testTag("side-panel-toggle").semantics { selected = panelVisible }
-    val icon = @Composable {
-        Icon(
-            Icons.Default.KeyboardArrowRight,
-            panelLabel,
-            Modifier.size(controls.iconSize)
-                .testTag(if (panelVisible) "side-panel-arrow-right" else "side-panel-arrow-left")
-                .graphicsLayer { rotationZ = if (panelVisible) 0f else 180f },
-        )
-    }
     OptionalTooltip(panelLabel) {
-        FilledTonalIconButton(onClick = onTogglePanel, modifier = modifier, content = icon)
+        NavigationAction(
+            onClick = onTogglePanel,
+            selected = panelVisible,
+            showIndication = false,
+            colors = NavigationActionDefaults.colors(
+                contentColor = Color.White,
+                selectedContentColor = Color.White,
+            ),
+            modifier = Modifier.size(NavigationControlDefaults.size).testTag("side-panel-toggle"),
+        ) {
+            Icon(
+                Icons.Default.KeyboardArrowRight,
+                panelLabel,
+                Modifier.size(NavigationControlDefaults.iconSize)
+                    .testTag(if (panelVisible) "side-panel-arrow-right" else "side-panel-arrow-left")
+                    .graphicsLayer { rotationZ = if (panelVisible) 0f else 180f },
+            )
+        }
     }
 }
 
