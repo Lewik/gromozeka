@@ -61,6 +61,8 @@ class OpenAiResponsesCompactionTest {
         assertNull(response.contextUsage, "Pre-compaction billing is not the retained context size")
         val generated = persist(response)
         val checkpoint = assertIs<Compaction>(generated.first().content.single())
+        val checkpointState = (checkpoint.payload as Compaction.Payload.OpaqueProviderState).state
+        assertEquals(40, OpenAiProviderStateTokenEstimate.state(checkpointState))
         assertEquals(Compaction.Coverage.ALL_PREVIOUS, checkpoint.coverage)
         assertEquals(Compaction.Origin.PROVIDER_AUTO, checkpoint.origin)
         assertEquals("OPENAI_API", checkpoint.providerScope?.provider)
@@ -155,7 +157,12 @@ class OpenAiResponsesCompactionTest {
     fun `explicit counter and compactor use separate endpoints and replay the complete returned window`() = runBlocking {
         val retained = """{"type":"message","id":"retained","role":"assistant","status":"completed","content":[{"type":"output_text","text":"Retained detail","annotations":[]}]}"""
         val compactedBody = compactedResponse(retained, COMPACT)
-        SdkHttpTestServer("""{"object":"response.input_tokens","input_tokens":9000}""", compactedBody, response(ANSWER)).use { server ->
+        SdkHttpTestServer(
+            """{"object":"response.input_tokens","input_tokens":9000}""",
+            compactedBody,
+            """{"object":"response.input_tokens","input_tokens":321}""",
+            response(ANSWER),
+        ).use { server ->
             val provider = RoutingAiRuntimeProvider(listOf(OpenAiSdkRuntimeBackend(OpenAiSdkClientFactory(Sources, httpClients), admission = TestAiAdmission(), responsesContinuations = com.gromozeka.infrastructure.ai.openai.OpenAiResponsesContinuations())))
             val runtime = provider.getRuntime(resolved(connection("${server.origin}/api/llm")), null)
             val archive = listOf(text("old", "ARCHIVE_MARKER"))
@@ -173,20 +180,29 @@ class OpenAiResponsesCompactionTest {
             assertNull(compact.contextUsage)
             val stored = persist(compact)
             val checkpoint = stored.single().content.single() as Compaction
+            val checkpointState = (checkpoint.payload as Compaction.Payload.OpaqueProviderState).state
+            assertEquals(321, OpenAiProviderStateTokenEstimate.state(checkpointState))
             assertTrue(checkpoint.sourceMessageIds.isEmpty())
             assertEquals(archive.last().id, checkpoint.sourceBoundaryMessageId)
             val result = runtime.call(request(archive + stored + text("continue")))
             assertEquals(AiStepOutcome.COMPLETE, result.outcome)
-            assertEquals(listOf("/api/llm/responses/input_tokens", "/api/llm/responses/compact", "/api/llm/responses"), server.requests.map { it.target })
+            assertEquals(listOf(
+                "/api/llm/responses/input_tokens",
+                "/api/llm/responses/compact",
+                "/api/llm/responses/input_tokens",
+                "/api/llm/responses",
+            ), server.requests.map { it.target })
             val compactInput = Json.parseToJsonElement(server.requests[1].body).jsonObject
             assertNull(compactInput["instructions"], "Compaction instructions invalidate preserved reasoning on newer models")
             val counted = Json.parseToJsonElement(server.requests[0].body).jsonObject
-            val continued = Json.parseToJsonElement(server.requests[2].body).jsonObject
+            val compactedWindowCount = Json.parseToJsonElement(server.requests[2].body).jsonObject
+            val continued = Json.parseToJsonElement(server.requests[3].body).jsonObject
             assertEquals(JsonPrimitive("Continue the task."), counted["instructions"])
+            assertEquals(JsonArray(listOf(Json.parseToJsonElement(retained), Json.parseToJsonElement(COMPACT))), compactedWindowCount["input"])
             assertEquals(counted["instructions"], continued["instructions"])
             assertNull(compactInput["max_output_tokens"])
             assertNull(compactInput["context_management"])
-            val next = Json.parseToJsonElement(server.requests[2].body).jsonObject.getValue("input").jsonArray
+            val next = Json.parseToJsonElement(server.requests[3].body).jsonObject.getValue("input").jsonArray
             assertEquals(Json.parseToJsonElement(retained), next[0])
             assertEquals(Json.parseToJsonElement(COMPACT), next[1])
             assertFalse(server.requests[2].body.contains("ARCHIVE_MARKER"))
@@ -199,7 +215,8 @@ class OpenAiResponsesCompactionTest {
         val first = reasoning("rs_first")
         val tail = reasoning("rs_tail")
         val firstWindow = compactedResponse(COMPACT)
-        SdkHttpTestServer(firstWindow, response(ANSWER), firstWindow).use { server ->
+        val countedWindow = """{"object":"response.input_tokens","input_tokens":100}"""
+        SdkHttpTestServer(firstWindow, countedWindow, response(ANSWER), firstWindow, countedWindow).use { server ->
             val backend = OpenAiSdkRuntimeBackend(OpenAiSdkClientFactory(Sources, httpClients),
                 admission = TestAiAdmission(), responsesContinuations = OpenAiResponsesContinuations())
             val runtime = RoutingAiRuntimeProvider(listOf(backend)).getRuntime(resolved(connection("${server.origin}/api/llm")), null)
@@ -216,9 +233,15 @@ class OpenAiResponsesCompactionTest {
             runtime.call(next)
             compact(next)
 
-            assertEquals(listOf("/api/llm/responses/compact", "/api/llm/responses", "/api/llm/responses/compact"),
-                server.requests.map { it.target })
-            val inputs = server.requests.map { Json.parseToJsonElement(it.body).jsonObject.getValue("input").jsonArray }
+            assertEquals(listOf(
+                "/api/llm/responses/compact",
+                "/api/llm/responses/input_tokens",
+                "/api/llm/responses",
+                "/api/llm/responses/compact",
+                "/api/llm/responses/input_tokens",
+            ), server.requests.map { it.target })
+            val inputs = server.requests.filterNot { it.target.endsWith("/input_tokens") }
+                .map { Json.parseToJsonElement(it.body).jsonObject.getValue("input").jsonArray }
             assertEquals(listOf(first, tail, tail).map { Json.parseToJsonElement(it) }, inputs.map { items ->
                 items.single { it.jsonObject["type"] == JsonPrimitive("reasoning") }
             })
@@ -233,7 +256,10 @@ class OpenAiResponsesCompactionTest {
             """{"type":"input_image","image_url":"data:image/png;base64,$encoded","detail":"auto"}"""
         }
         val retained = """{"type":"message","id":"retained-images","role":"user","status":"completed","content":[{"type":"input_text","text":"Describe the screenshots"},$images]}"""
-        SdkHttpTestServer(compactedResponse(retained, COMPACT)).use { server ->
+        SdkHttpTestServer(
+            compactedResponse(retained, COMPACT),
+            """{"object":"response.input_tokens","input_tokens":102400}""",
+        ).use { server ->
             val backend = OpenAiSdkRuntimeBackend(OpenAiSdkClientFactory(Sources, httpClients),
                 admission = TestAiAdmission(), responsesContinuations = OpenAiResponsesContinuations())
             val provider = RoutingAiRuntimeProvider(listOf(backend))
@@ -263,6 +289,7 @@ class OpenAiResponsesCompactionTest {
             val replay = jsonMapper().writeValueAsString(mapper.toCreateParams(MODEL, false, continued).input().get().asResponse())
             assertTrue(replay.contains("data:image/png;base64,$encoded"), "Token estimation must not rewrite retained replay")
             assertFalse(replay.contains("image_dimensions_by_source"), "Local image metadata must not be sent to OpenAI")
+            assertFalse(replay.contains("input_token_measurement"), "Local token measurements must not be sent to OpenAI")
         }
     }
 

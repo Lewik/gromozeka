@@ -17,6 +17,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -47,19 +48,37 @@ class OpenAiProviderStateTokenEstimator(
     }
 }
 
-/** Local estimate for replayable OpenAI Responses state when provider counting is unavailable. */
+/** Provider measurement first, with a legacy local fallback for replayable OpenAI Responses state. */
 object OpenAiProviderStateTokenEstimate {
-    const val ID: String = "openai-provider-state-v2"
+    const val ID: String = "openai-provider-state-v3"
     private const val IMAGE_DIMENSIONS_KEY = "image_dimensions_by_source"
+    private const val INPUT_TOKEN_MEASUREMENT_KEY = "input_token_measurement"
     private val json = Json
+
+    enum class OpaqueCiphertextPolicy {
+        EXCLUDE,
+        LEGACY_HEURISTIC,
+    }
+
+    enum class MeasurementPrecision(val wireName: String) {
+        PROVIDER_COUNT("provider_count"),
+        USAGE_UPPER_BOUND("usage_upper_bound"),
+    }
 
     fun state(
         state: JsonObject,
         imageTokens: (Conversation.Message.ImageDimensions?) -> Int = AiRequestTokenEstimate::imageTokens,
     ): Int {
+        val items = replayItems(state)
         val dimensionsBySource = imageDimensionsBySource(state)
-        return checked(replayItems(state).sumOf { item ->
-            itemTokens(item, imageTokens, dimensionsBySource).toLong()
+        inputTokenMeasurement(state)?.let { return it }
+        return checked(items.sumOf { item ->
+            itemTokens(
+                item,
+                imageTokens,
+                dimensionsBySource,
+                OpaqueCiphertextPolicy.LEGACY_HEURISTIC,
+            ).toLong()
         })
     }
 
@@ -67,7 +86,8 @@ object OpenAiProviderStateTokenEstimate {
         item: JsonObject,
         imageTokens: (Conversation.Message.ImageDimensions?) -> Int = AiRequestTokenEstimate::imageTokens,
         imageDimensionsBySource: Map<String, Conversation.Message.ImageDimensions> = emptyMap(),
-    ): Int = checked(elementTokens(item, fieldName = null, imageTokens) { image ->
+        opaqueCiphertextPolicy: OpaqueCiphertextPolicy = OpaqueCiphertextPolicy.LEGACY_HEURISTIC,
+    ): Int = checked(elementTokens(item, fieldName = null, imageTokens, opaqueCiphertextPolicy) { image ->
         image.imageSourceKey()?.let(imageDimensionsBySource::get)
     })
 
@@ -85,6 +105,21 @@ object OpenAiProviderStateTokenEstimate {
             }
         }.toMap())
         return if (sidecar.isEmpty()) state else JsonObject(state + (IMAGE_DIMENSIONS_KEY to sidecar))
+    }
+
+    fun attachInputTokenMeasurement(
+        state: JsonObject,
+        tokens: Int,
+        precision: MeasurementPrecision,
+    ): JsonObject {
+        require(tokens >= 0) { "OpenAI provider-state input tokens must not be negative" }
+        require(INPUT_TOKEN_MEASUREMENT_KEY !in state) {
+            "OpenAI provider state already contains an input-token measurement"
+        }
+        return JsonObject(state + (INPUT_TOKEN_MEASUREMENT_KEY to JsonObject(mapOf(
+            "tokens" to JsonPrimitive(tokens),
+            "precision" to JsonPrimitive(precision.wireName),
+        ))))
     }
 
     fun requestImageDimensions(request: AiRuntimeRequest): Map<String, Conversation.Message.ImageDimensions> {
@@ -127,24 +162,39 @@ object OpenAiProviderStateTokenEstimate {
         value: JsonElement,
         fieldName: String?,
         imageTokens: (Conversation.Message.ImageDimensions?) -> Int,
+        opaqueCiphertextPolicy: OpaqueCiphertextPolicy,
         imageDimensions: (JsonObject) -> Conversation.Message.ImageDimensions?,
     ): Long = when (value) {
         JsonNull -> 0L
-        is JsonArray -> value.sumOf { elementTokens(it, fieldName = null, imageTokens, imageDimensions) }
+        is JsonArray -> value.sumOf {
+            elementTokens(it, fieldName = null, imageTokens, opaqueCiphertextPolicy, imageDimensions)
+        }
         is JsonPrimitive -> primitiveTokens(value, fieldName)
-        is JsonObject -> objectTokens(value, imageTokens, imageDimensions)
+        is JsonObject -> objectTokens(value, imageTokens, opaqueCiphertextPolicy, imageDimensions)
     }
 
     private fun objectTokens(
         value: JsonObject,
         imageTokens: (Conversation.Message.ImageDimensions?) -> Int,
+        opaqueCiphertextPolicy: OpaqueCiphertextPolicy,
         imageDimensions: (JsonObject) -> Conversation.Message.ImageDimensions?,
     ): Long = when (val type = value["type"]?.jsonPrimitive?.contentOrNull) {
-        "compaction", "compaction_summary" -> compactionTokens(value.encryptedContent(type)).toLong()
-        "reasoning" -> value["encrypted_content"]?.jsonPrimitive?.contentOrNull?.takeIf(String::isNotBlank)
-            ?.let { reasoningTokens(it).toLong() }
-            ?: 0L
-        "encrypted_content" -> encryptedFunctionOutputTokens(value.encryptedContent(type)).toLong()
+        "compaction", "compaction_summary" -> when (opaqueCiphertextPolicy) {
+            OpaqueCiphertextPolicy.EXCLUDE -> 0L
+            OpaqueCiphertextPolicy.LEGACY_HEURISTIC -> compactionTokens(value.encryptedContent(type)).toLong()
+        }
+        "reasoning" -> when (opaqueCiphertextPolicy) {
+            OpaqueCiphertextPolicy.EXCLUDE -> 0L
+            OpaqueCiphertextPolicy.LEGACY_HEURISTIC ->
+                value["encrypted_content"]?.jsonPrimitive?.contentOrNull?.takeIf(String::isNotBlank)
+                    ?.let { reasoningTokens(it).toLong() }
+                    ?: 0L
+        }
+        "encrypted_content" -> when (opaqueCiphertextPolicy) {
+            OpaqueCiphertextPolicy.EXCLUDE -> 0L
+            OpaqueCiphertextPolicy.LEGACY_HEURISTIC ->
+                encryptedFunctionOutputTokens(value.encryptedContent(type)).toLong()
+        }
         "input_image", "image", "computer_screenshot" -> {
             val detail = value["detail"]?.jsonPrimitive?.contentOrNull ?: "auto"
             if (detail != "auto") unavailable("Local OpenAI image estimation supports only detail=auto, got $detail")
@@ -154,12 +204,16 @@ object OpenAiProviderStateTokenEstimate {
             val generated = value["result"]?.jsonPrimitive?.contentOrNull
             val image = if (generated.isNullOrBlank()) 0L else imageTokens(null).toLong()
             image + value.entries.filterNot { it.key in METADATA_KEYS || it.key == "result" }
-                .sumOf { (key, child) -> elementTokens(child, key, imageTokens, imageDimensions) }
+                .sumOf { (key, child) ->
+                    elementTokens(child, key, imageTokens, opaqueCiphertextPolicy, imageDimensions)
+                }
         }
         "input_file" -> unavailable("Local OpenAI provider-state estimation does not support retained input files")
         "input_audio", "audio" -> unavailable("Local OpenAI provider-state estimation does not support retained audio")
         else -> value.entries.filterNot { it.key in METADATA_KEYS }
-            .sumOf { (key, child) -> elementTokens(child, key, imageTokens, imageDimensions) }
+            .sumOf { (key, child) ->
+                elementTokens(child, key, imageTokens, opaqueCiphertextPolicy, imageDimensions)
+            }
     }
 
     private fun primitiveTokens(value: JsonPrimitive, fieldName: String?): Long {
@@ -169,6 +223,19 @@ object OpenAiProviderStateTokenEstimate {
             unavailable("Unrecognized binary payload in retained OpenAI provider state: $fieldName")
         }
         return AiRequestTokenEstimate.text(content).toLong()
+    }
+
+    private fun inputTokenMeasurement(state: JsonObject): Int? {
+        val encoded = state[INPUT_TOKEN_MEASUREMENT_KEY] ?: return null
+        require(encoded is JsonObject && encoded.keys == setOf("tokens", "precision")) {
+            "OpenAI provider-state input-token measurement is malformed"
+        }
+        val tokens = encoded["tokens"]?.jsonPrimitive?.intOrNull
+        val precision = encoded["precision"]?.jsonPrimitive?.contentOrNull
+        require(tokens != null && tokens >= 0 && MeasurementPrecision.entries.any { it.wireName == precision }) {
+            "OpenAI provider-state input-token measurement is invalid"
+        }
+        return tokens
     }
 
     private fun imageDimensionsBySource(state: JsonObject): Map<String, Conversation.Message.ImageDimensions> {
@@ -233,9 +300,11 @@ object OpenAiProviderStateTokenEstimate {
             ?: error("OpenAI $type item has no encrypted content")
 
     /*
-     * These ciphertext ratios are empirical local scheduling heuristics, not OpenAI tokenizer semantics.
-     * Provider counts remain authoritative whenever the route exposes them. Change [ID] before changing
-     * the coefficients so stored calibrations cannot silently cross estimator revisions.
+     * Legacy fallback only. The reasoning envelope and compaction /12 scale mirror OpenAI Codex's
+     * client-side budgeting heuristics. Codex documents /12 as observed roughly threefold replay-cache
+     * payload growth followed by the ordinary four-bytes-per-token approximation; it is explicitly not
+     * a tokenizer measurement and can underestimate older checkpoints. Fresh state carries a provider
+     * count or a usage upper bound instead. Change [ID] before changing these coefficients.
      */
     private fun reasoningTokens(encodedContent: String): Int {
         val decodedBytes = encodedContent.length.toLong() * 3 / 4

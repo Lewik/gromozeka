@@ -14,6 +14,7 @@ import com.gromozeka.domain.model.ai.AiRuntimeOptions
 import com.gromozeka.domain.model.ai.AiRuntimeRequest
 import com.gromozeka.domain.model.ai.AiRuntimeResponse
 import com.gromozeka.domain.model.ai.AiStepOutcome
+import com.gromozeka.infrastructure.ai.openai.OpenAiProviderStateTokenEstimate
 import com.gromozeka.infrastructure.ai.openai.OpenAiProviderStateTokenEstimator
 import com.gromozeka.domain.tool.AiToolCallback
 import com.gromozeka.domain.tool.AiToolDefinition
@@ -79,6 +80,14 @@ class OpenAiSubscriptionCompactionTest {
             assertNull(response.contextUsage, "A byte estimate is not measured context usage")
             val checkpoint = persisted(response).single()
             val compacted = checkpoint.content.single() as Checkpoint
+            val state = (compacted.payload as Checkpoint.Payload.OpaqueProviderState).state
+            val retainedTokens = state.getValue("retained_input").jsonArray.sumOf {
+                OpenAiProviderStateTokenEstimate.itemTokens(
+                    it.jsonObject,
+                    opaqueCiphertextPolicy = OpenAiProviderStateTokenEstimate.OpaqueCiphertextPolicy.EXCLUDE,
+                )
+            }
+            assertEquals(retainedTokens + 100, fixture.tokenEstimator.providerStateTokens(compacted))
             assertTrue(compacted.sourceMessageIds.isEmpty())
             assertEquals(request.messages.last().id, compacted.sourceBoundaryMessageId)
             val restored = Json.decodeFromString(Conversation.Message.serializer(),
@@ -90,6 +99,7 @@ class OpenAiSubscriptionCompactionTest {
             assertEquals(JsonPrimitive("Continue the implementation."), replay.input[1].getValue("content")
                 .jsonArray.first().jsonObject.getValue("text"))
             assertEquals(JsonPrimitive("opaque-checkpoint"), replay.input.last()["encrypted_content"])
+            assertTrue("input_token_measurement" !in replay.input.last())
             assertEquals(replay, freshMapper.toRequest(resumed, profile, "conversation", connectionId = "connection"))
 
         }
@@ -267,6 +277,51 @@ class OpenAiSubscriptionCompactionTest {
             val replay = mapped.copy(input = mapped.input + fixture.mapper.toReplayItems(parsed.outputItems,
                 AiModelConfiguration.AssistantResponseFormat.TEXT, profile))
             assertEquals(1100, inspect(fixture, persisted(recorded), replay, "connection"))
+        }
+    }
+
+    @Test
+    fun `measured usage does not subtract guessed ciphertext when opaque reasoning disappears`() {
+        Fixture().use { fixture ->
+            val request = AiRuntimeRequest(emptyList(), listOf(user("hello", "Hello")))
+            val mapped = OpenAiSubscriptionResponsesRequest(model = profile.slug, input = listOf(userItem("Hello")))
+            val reasoning = buildJsonObject {
+                put("type", "reasoning")
+                put("id", "reasoning")
+                put("summary", JsonArray(emptyList()))
+                put("encrypted_content", "a".repeat(100_000))
+            }
+            val parsed = OpenAiSubscriptionParsedResponse(
+                outputItems = listOf(reasoning),
+                completed = OpenAiSubscriptionCompletedResponse(
+                    "response",
+                    "completed",
+                    OpenAiSubscriptionUsage(inputTokens = 1000, outputTokens = 100),
+                ),
+            )
+            val response = fixture.responseMapper.toRuntimeResponse(
+                parsed.outputItems,
+                parsed.completed,
+                "conversation",
+                "connection",
+                "configuration",
+                profile.slug,
+                AiModelConfiguration.AssistantResponseFormat.TEXT,
+            )
+            val recorded = fixture.compaction.recordContextUsage(
+                request,
+                mapped,
+                parsed,
+                response,
+                AiModelConfiguration.AssistantResponseFormat.TEXT,
+                profile,
+                fixture.tokenEstimator,
+            )
+            val messages = persisted(recorded)
+            val replay = mapped.copy(input = mapped.input + reasoning)
+
+            assertEquals(1100, inspect(fixture, messages, replay, "connection"))
+            assertEquals(1100, inspect(fixture, messages, mapped, "connection"))
         }
     }
 

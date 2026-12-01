@@ -56,7 +56,7 @@ class OpenAiProviderStateTokenEstimateTest {
     }
 
     @Test
-    fun `reasoning and compaction use distinct encrypted payload estimates`() {
+    fun `legacy fallback keeps distinct encrypted payload estimates while measured accounting excludes them`() {
         val encoded = "a".repeat(4_000)
 
         val reasoning = OpenAiProviderStateTokenEstimate.itemTokens(encrypted("reasoning", encoded))
@@ -66,10 +66,35 @@ class OpenAiProviderStateTokenEstimateTest {
         assertEquals(588, reasoning)
         assertEquals(334, compaction)
         assertEquals(compaction, legacyCompaction)
+        for (type in listOf("reasoning", "compaction", "compaction_summary", "encrypted_content")) {
+            assertEquals(0, OpenAiProviderStateTokenEstimate.itemTokens(
+                encrypted(type, encoded),
+                opaqueCiphertextPolicy = OpenAiProviderStateTokenEstimate.OpaqueCiphertextPolicy.EXCLUDE,
+            ))
+        }
         assertEquals(0, OpenAiProviderStateTokenEstimate.itemTokens(buildJsonObject {
             put("type", "reasoning")
             put("summary", JsonArray(emptyList()))
         }))
+    }
+
+    @Test
+    fun `provider-state measurement overrides ciphertext and image heuristics`() {
+        val state = replayWindow(imageMessage(listOf(image("https://example.test/image.png"))))
+        val measured = OpenAiProviderStateTokenEstimate.attachInputTokenMeasurement(
+            state,
+            321,
+            OpenAiProviderStateTokenEstimate.MeasurementPrecision.PROVIDER_COUNT,
+        )
+
+        assertEquals(321, OpenAiProviderStateTokenEstimate.state(measured))
+        assertFailsWith<IllegalArgumentException> {
+            OpenAiProviderStateTokenEstimate.attachInputTokenMeasurement(
+                measured,
+                123,
+                OpenAiProviderStateTokenEstimate.MeasurementPrecision.USAGE_UPPER_BOUND,
+            )
+        }
     }
 
     @Test

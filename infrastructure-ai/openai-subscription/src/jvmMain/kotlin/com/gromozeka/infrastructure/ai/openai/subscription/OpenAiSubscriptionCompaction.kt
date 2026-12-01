@@ -72,22 +72,31 @@ class OpenAiSubscriptionCompaction(
             conversationKey = conversationKey, connectionId = connectionId,
             modelConfigurationId = configuration.id.value, modelName = modelProfile.slug,
             assistantResponseFormat = AiModelConfiguration.AssistantResponseFormat.TEXT,
+            measureCompactionOutput = false,
         )
         val message = response.messages.single()
         val checkpoint = message.content.single() as ContextCompactionResult
         val payload = checkpoint.payload as ContextCompactionResult.Payload.OpaqueProviderState
-        val replayItem = payload.state.getValue("replay_item").jsonObject
-        val nextTokens = estimateRequestTokens(
-            requestBody.copy(input = retainedInput + replayItem),
-            request,
-            tokenEstimator::imageTokens,
-        )
+        var state = JsonObject(payload.state + ("retained_input" to JsonArray(retainedInput)))
+        parsed.completed.usage?.let { usage ->
+            val retainedTokens = retainedInput.sumOf { item ->
+                OpenAiProviderStateTokenEstimate.itemTokens(
+                    item,
+                    opaqueCiphertextPolicy = OpenAiProviderStateTokenEstimate.OpaqueCiphertextPolicy.EXCLUDE,
+                ).toLong()
+            }
+            state = OpenAiProviderStateTokenEstimate.attachInputTokenMeasurement(
+                state,
+                Math.toIntExact(Math.addExact(retainedTokens, usage.outputTokens)),
+                OpenAiProviderStateTokenEstimate.MeasurementPrecision.USAGE_UPPER_BOUND,
+            )
+        }
+        val nextTokens = OpenAiProviderStateTokenEstimate.state(state, tokenEstimator::imageTokens)
         log.info("OpenAI subscription compaction completed: conversationKey=$conversationKey, " +
             "retainedUserItems=${retainedInput.size}, estimatedTokens=$nextTokens")
         return response.copy(
             messages = listOf(message.copy(content = listOf(checkpoint.copy(
-                payload = payload.copy(state = JsonObject(payload.state +
-                    ("retained_input" to JsonArray(retainedInput)))),
+                payload = payload.copy(state = state),
                 sourceMessageIds = emptyList(),
                 sourceBoundaryMessageId = request.messages.last().id,
                 origin = ContextCompactionResult.Origin.GROMOZEKA_POLICY,
@@ -117,6 +126,7 @@ class OpenAiSubscriptionCompaction(
                 requestBody.copy(input = requestBody.input + output),
                 request,
                 tokenEstimator::imageTokens,
+                OpenAiProviderStateTokenEstimate.OpaqueCiphertextPolicy.EXCLUDE,
             )
         } catch (error: AiRequestTokenEstimationUnavailableException) {
             log.debug { "Skipping OpenAI Subscription context calibration: ${error.message}" }
@@ -138,7 +148,6 @@ class OpenAiSubscriptionCompaction(
         threadId: String?,
         tokenEstimator: AiRequestTokenEstimator,
     ): AiContextInspection {
-        val estimate = estimateRequestTokens(requestBody, request, tokenEstimator::imageTokens)
         val measured = messages.lastOrNull { message ->
             val metadata = message.providerMetadata
             metadata["provider"] == JsonPrimitive(AiConnection.Kind.OPENAI_SUBSCRIPTION.name) &&
@@ -150,6 +159,13 @@ class OpenAiSubscriptionCompaction(
                 metadata[CONTEXT_TOKENS_KEY]?.jsonPrimitive?.longOrNull != null &&
                 metadata[CONTEXT_ESTIMATE_KEY]?.jsonPrimitive?.longOrNull != null
         }?.providerMetadata
+        val estimate = estimateRequestTokens(
+            requestBody,
+            request,
+            tokenEstimator::imageTokens,
+            if (measured == null) OpenAiProviderStateTokenEstimate.OpaqueCiphertextPolicy.LEGACY_HEURISTIC
+            else OpenAiProviderStateTokenEstimate.OpaqueCiphertextPolicy.EXCLUDE,
+        )
         if (measured == null) return AiContextInspection(Math.toIntExact(estimate), AiContextInspection.Precision.ESTIMATE)
         val measuredTokens = requireNotNull(measured.getValue(CONTEXT_TOKENS_KEY).jsonPrimitive.longOrNull)
         val measuredEstimate = requireNotNull(measured.getValue(CONTEXT_ESTIMATE_KEY).jsonPrimitive.longOrNull)
@@ -181,10 +197,17 @@ class OpenAiSubscriptionCompaction(
         requestBody: OpenAiSubscriptionResponsesRequest,
         request: AiRuntimeRequest? = null,
         imageTokens: (Conversation.Message.ImageDimensions?) -> Int = AiRequestTokenEstimate::imageTokens,
+        opaqueCiphertextPolicy: OpenAiProviderStateTokenEstimate.OpaqueCiphertextPolicy =
+            OpenAiProviderStateTokenEstimate.OpaqueCiphertextPolicy.LEGACY_HEURISTIC,
     ): Long {
         val dimensionsBySource = request?.let(OpenAiProviderStateTokenEstimate::requestImageDimensions).orEmpty()
         return requestBody.input.sumOf { item ->
-            OpenAiProviderStateTokenEstimate.itemTokens(item, imageTokens, dimensionsBySource).toLong()
+            OpenAiProviderStateTokenEstimate.itemTokens(
+                item,
+                imageTokens,
+                dimensionsBySource,
+                opaqueCiphertextPolicy,
+            ).toLong()
         } + textTokens(requestBody.instructions.orEmpty()) +
             textTokens(requestBody.tools.orEmpty().joinToString("\n")) +
             textTokens(requestBody.text?.toString().orEmpty())
@@ -200,6 +223,6 @@ class OpenAiSubscriptionCompaction(
         internal const val CONTEXT_ESTIMATE_KEY = "openaiSubscriptionContextEstimate"
         internal const val CONTEXT_ESTIMATOR_KEY = "openaiSubscriptionContextEstimator"
         internal fun contextEstimatorId(tokenEstimator: AiRequestTokenEstimator): String =
-            "openai-subscription-context-v3+${tokenEstimator.id}"
+            "openai-subscription-context-v4+${tokenEstimator.id}"
     }
 }
