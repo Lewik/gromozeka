@@ -655,6 +655,20 @@ class AgentCollaborationServiceTest {
         assertEquals(target, repo.deliveries.values.single().target)
     }
 
+    @Test fun `source without a message anchor still preserves the current read only session state`(): Unit = runBlocking {
+        setup()
+        Mockito.`when`(messageHistory.latestUserInstructionId(
+            source.threadId,
+            setOf("mode_readonly", "mode_writable"),
+        )).thenReturn("mode_readonly")
+
+        val id = service.send(source, actor.id, "b", null, "External inspection", "external-call",
+            AgentSendMode.REQUEST, null)
+
+        assertTrue(repo.items.getValue(id).readOnly)
+        assertTrue(repo.deliveries.getValue("$id:input").readOnly)
+    }
+
     @Test fun `history changes cannot hide a cycle or inherited read only obligation`(): Unit = runBlocking {
         setup()
         val id = service.send(source, actor.id, "b", null, "Read only task", "original", AgentSendMode.REQUEST, Conversation.Message.Id("source-message"))

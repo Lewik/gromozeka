@@ -14,6 +14,7 @@ import com.gromozeka.domain.tool.AiToolAccessPolicy
 import com.gromozeka.domain.tool.AiToolCallback
 import com.gromozeka.domain.tool.AiToolCallbackContributor
 import com.gromozeka.domain.tool.AiToolExecutionScope
+import com.gromozeka.domain.tool.AiToolInvocationSurface
 import com.gromozeka.domain.tool.TOOL_CONTEXT_USER_ID
 import com.gromozeka.domain.tool.ToolExecutionContext
 import io.modelcontextprotocol.kotlin.sdk.types.CallToolRequest
@@ -47,6 +48,7 @@ import kotlin.test.assertTrue
 class ServerJsonToolFactoryTest {
     private val owner = testControlMcpCaller().user
     private val context = ServerToolContext(owner, AgentDefinition.Id("test-agent")).toExecutionContext()
+        .withInvocationSurface(AiToolInvocationSurface.CONVERSATION_RUNTIME)
     private val factory = testServerToolFactory()
 
     @Test

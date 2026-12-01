@@ -27,6 +27,7 @@ const val TOOL_CONTEXT_VISUAL_ID = "visualId"
 const val TOOL_CONTEXT_MEMORY_RESULT_DELIVERY = "memoryResultDelivery"
 const val TOOL_CONTEXT_MEMORY_NAMESPACE = "memoryNamespace"
 const val TOOL_CONTEXT_SECRET_ENVIRONMENT = "secretEnvironment"
+const val TOOL_CONTEXT_INVOCATION_SURFACE = "invocationSurface"
 
 const val TOOL_CONTEXT_MEMORY_RESULT_DELIVERY_AUTOMATIC = "conversation_runtime"
 
@@ -61,7 +62,23 @@ data class ToolExecutionContext(
 
     fun withValue(key: String, value: Any?): ToolExecutionContext =
         copy(values = values + (key to value))
+
+    fun withInvocationSurface(surface: AiToolInvocationSurface): ToolExecutionContext {
+        getString(TOOL_CONTEXT_INVOCATION_SURFACE)?.let {
+            require(it == surface.contextValue) { "Tool invocation surface conflicts with its trusted entry point" }
+        }
+        return withValue(TOOL_CONTEXT_INVOCATION_SURFACE, surface.contextValue)
+    }
 }
+
+fun ToolExecutionContext?.invocationSurfaceOrNull(): AiToolInvocationSurface? =
+    this?.getString(TOOL_CONTEXT_INVOCATION_SURFACE)?.let { value ->
+        AiToolInvocationSurface.entries.singleOrNull { it.contextValue == value }
+            ?: error("Unknown tool invocation surface")
+    }
+
+fun ToolExecutionContext?.requiredInvocationSurface(): AiToolInvocationSurface =
+    invocationSurfaceOrNull() ?: error("Tool invocation surface is required")
 
 /** Server resolves this correlation against its stored request; it is not an actor assertion. */
 fun ToolExecutionContext.backgroundActivityLaunchReference(): com.gromozeka.domain.service.BackgroundActivityLaunchReference? =

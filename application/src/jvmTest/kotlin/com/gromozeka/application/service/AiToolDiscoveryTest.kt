@@ -10,6 +10,7 @@ import com.gromozeka.domain.model.ai.AiRuntimeSelection
 import com.gromozeka.domain.service.AiConfigurationProvider
 import com.gromozeka.domain.service.SettingsProvider
 import com.gromozeka.domain.tool.AiToolCallback
+import com.gromozeka.domain.tool.AiToolContextBindings
 import com.gromozeka.domain.tool.AiToolContextField.MEMORY_NAMESPACE
 import com.gromozeka.domain.tool.AiToolDefinition
 import com.gromozeka.domain.tool.AiToolDescriptor
@@ -19,6 +20,7 @@ import com.gromozeka.domain.tool.TOOL_CONTEXT_AGENT_DEFINITION_ID
 import com.gromozeka.domain.tool.TOOL_CONTEXT_CONVERSATION_ID
 import com.gromozeka.domain.tool.TOOL_CONTEXT_PROJECT_ID
 import com.gromozeka.domain.tool.ToolExecutionContext
+import com.gromozeka.domain.tool.unresolvedRequiredContext
 import com.gromozeka.domain.tool.withContextRequirements
 import kotlin.time.Instant
 import kotlinx.serialization.json.Json
@@ -199,6 +201,8 @@ class SearchToolsToolCallbackTest {
             settingsProvider = responding { UserProfile() },
             aiConfigurationProvider = responding { null },
         )
+        assertTrue(callback.metadata.unresolvedRequiredContext(AiToolContextBindings.ExternalMcp).isEmpty())
+        assertTrue("external MCP callers receive the matches directly" in callback.definition.description)
         val context = ToolExecutionContext(
             values = mapOf(
                 TOOL_CONTEXT_PROJECT_ID to project.id.value,

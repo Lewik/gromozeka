@@ -1,6 +1,8 @@
 package com.gromozeka.application.service
 
 import com.gromozeka.domain.tool.AI_TOOL_INVOCATION_CONTEXT_FIELD
+import com.gromozeka.domain.tool.AiToolInvocationSurface
+import com.gromozeka.domain.tool.invocationSurfaceOrNull
 
 import com.gromozeka.domain.model.Conversation
 import com.gromozeka.domain.model.ai.AiModelConfiguration
@@ -59,6 +61,10 @@ class McpServerManagementServiceTest {
             assertEquals(
                 fixture.identity.workerId,
                 fixture.toolExecutionTarget?.workerId,
+            )
+            assertEquals(
+                AiToolInvocationSurface.SYSTEM,
+                fixture.toolExecutionContext.invocationSurfaceOrNull(),
             )
             val toolCall = fixture.toolExecutionCalls.single()
             assertEquals("mcp__test__browser_take_screenshot", toolCall.call.name)
@@ -438,6 +444,7 @@ class McpServerManagementServiceTest {
         var toolExecutionIdentity: ConversationRuntimeWorkerIdentity? = null
         var toolExecutionTarget: ConversationRuntimeTaskTarget.Worker? = null
         var toolExecutionCalls = emptyList<Conversation.Message.ContentItem.ToolCall>()
+        var toolExecutionContext: ToolExecutionContext? = null
 
         private val catalogService = AiToolCapabilityCatalogService(
             repository = TestCapabilityCatalogRepository(),
@@ -501,6 +508,7 @@ class McpServerManagementServiceTest {
                 toolExecutionIdentity = target
                 toolExecutionTarget = executionTarget
                 toolExecutionCalls = toolCalls
+                toolExecutionContext = toolContext
                 val call = toolCalls.single()
                 return WorkerToolExecutionResult(
                     results = listOf(

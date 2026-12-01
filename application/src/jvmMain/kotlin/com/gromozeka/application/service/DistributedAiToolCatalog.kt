@@ -15,6 +15,7 @@ import com.gromozeka.domain.service.WorkspaceDomainService
 import com.gromozeka.domain.service.WorkerAccessService
 import com.gromozeka.domain.tool.AiToolCallback
 import com.gromozeka.domain.tool.AiToolContextBindings
+import com.gromozeka.domain.tool.AiToolInvocationSurface
 import com.gromozeka.domain.tool.AI_TOOL_INVOCATION_CONTEXT_FIELD
 import com.gromozeka.domain.tool.withInvocationContext
 import com.gromozeka.domain.tool.ToolAccessPolicy
@@ -332,7 +333,10 @@ class DistributedAiToolCatalog(
             definition = definition.copy(
                 description = definition.description.withExecutionTargetDescription(metadata.executionScope),
             )
-        ).withInvocationContext(AiToolContextBindings.ConversationRuntime)
+        ).withInvocationContext(
+            AiToolInvocationSurface.CONVERSATION_RUNTIME,
+            AiToolContextBindings.ConversationRuntime,
+        )
 
     private fun String.withExecutionTargetDescription(scope: AiToolExecutionScope): String {
         val targetDescription = when (scope) {

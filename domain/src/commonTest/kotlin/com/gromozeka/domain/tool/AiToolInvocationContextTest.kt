@@ -14,12 +14,22 @@ class AiToolInvocationContextTest {
     private val noBindings = AiToolContextBindings()
     private fun descriptor(metadata: AiToolMetadata) = AiToolDescriptor(
         AiToolDefinition("test", "Test", """{"type":"object","properties":{"text":{"type":"string"}},"required":["text"],"additionalProperties":false}"""), metadata)
-    private fun schema(metadata: AiToolMetadata, bindings: AiToolContextBindings = noBindings) =
-        Json.parseToJsonElement(descriptor(metadata).withInvocationContext(bindings).definition.inputSchema).jsonObject
-    private fun envelope(metadata: AiToolMetadata, bindings: AiToolContextBindings = noBindings) =
-        schema(metadata, bindings).getValue("properties").jsonObject.getValue("_grz").jsonObject
-    private fun parse(metadata: AiToolMetadata, input: String, bound: ToolExecutionContext? = null) =
-        metadata.parseInvocationInput(Json.parseToJsonElement(input), bound)
+    private fun schema(
+        metadata: AiToolMetadata,
+        bindings: AiToolContextBindings = noBindings,
+        surface: AiToolInvocationSurface = AiToolInvocationSurface.CONVERSATION_RUNTIME,
+    ) = Json.parseToJsonElement(descriptor(metadata).withInvocationContext(surface, bindings).definition.inputSchema).jsonObject
+    private fun envelope(
+        metadata: AiToolMetadata,
+        bindings: AiToolContextBindings = noBindings,
+        surface: AiToolInvocationSurface = AiToolInvocationSurface.CONVERSATION_RUNTIME,
+    ) = schema(metadata, bindings, surface).getValue("properties").jsonObject.getValue("_grz").jsonObject
+    private fun parse(
+        metadata: AiToolMetadata,
+        input: String,
+        bound: ToolExecutionContext? = null,
+        surface: AiToolInvocationSurface = AiToolInvocationSurface.CONVERSATION_RUNTIME,
+    ) = metadata.parseInvocationInput(Json.parseToJsonElement(input), bound, surface)
 
     @Test fun renameRequiresConversationOnlyOutsideBoundRuntime() {
         assertEquals(setOf("async", "conversation_id"), envelope(rename).getValue("properties").jsonObject.keys)
@@ -170,10 +180,59 @@ class AiToolInvocationContextTest {
         assertFailsWith<IllegalArgumentException> { parse(server, """{"_grz":{"async":true,"user_id":"forged"}}""") }
     }
 
+    @Test fun externalSurfacesNeitherAdvertiseNorAcceptDurableAsync() {
+        for ((surface, bindings) in listOf(
+            AiToolInvocationSurface.EXTERNAL_MCP to AiToolContextBindings.ExternalMcp,
+            AiToolInvocationSurface.COMMAND_SCRIPT to AiToolContextBindings.CommandScript,
+        )) {
+            val plainProperties = schema(server, bindings, surface).getValue("properties").jsonObject
+            assertFalse("_grz" in plainProperties)
+            assertFalse(parse(server, "{}", surface = surface).async)
+            for (value in listOf("false", "true")) {
+                assertFailsWith<IllegalArgumentException> {
+                    parse(server, "{\"_grz\":{\"async\":$value}}", surface = surface)
+                }
+            }
+        }
+        val externalRename = envelope(rename, AiToolContextBindings.ExternalMcp, AiToolInvocationSurface.EXTERNAL_MCP)
+        assertEquals(setOf("conversation_id"), externalRename.getValue("properties").jsonObject.keys)
+    }
+
+    @Test fun invocationSurfaceReportsContextThatAnEntryPointCannotProvide() {
+        val send = server.withContextRequirements(USER, CONVERSATION, THREAD, AGENT, TOOL_CALL_ID, TARGET_MESSAGE)
+        assertEquals(setOf(TARGET_MESSAGE), send.unresolvedRequiredContext(AiToolContextBindings.ExternalMcp))
+        assertEquals(emptySet(), send.unresolvedRequiredContext(AiToolContextBindings.ConversationRuntime))
+
+        val memory = server.withContextRequirements(MEMORY_NAMESPACE, optional = setOf(TARGET_MESSAGE))
+        assertEquals(setOf(MEMORY_NAMESPACE), memory.unresolvedRequiredContext(AiToolContextBindings.ExternalMcp))
+
+        val idempotent = server.withContextRequirements(USER, CONVERSATION, TOOL_CALL_ID)
+        assertEquals(emptySet(), idempotent.unresolvedRequiredContext(AiToolContextBindings.ExternalMcp))
+    }
+
+    @Test fun invocationSurfaceIsTrustedTypedExecutionContext() {
+        val context = ToolExecutionContext().withInvocationSurface(AiToolInvocationSurface.EXTERNAL_MCP)
+        assertEquals(AiToolInvocationSurface.EXTERNAL_MCP, context.invocationSurfaceOrNull())
+        assertFailsWith<IllegalArgumentException> {
+            context.withInvocationSurface(AiToolInvocationSurface.CONVERSATION_RUNTIME)
+        }
+        assertNull(ToolExecutionContext().invocationSurfaceOrNull())
+        assertTrue(AiToolInvocationSurface.CONVERSATION_RUNTIME.supportsDurableAsync)
+        assertTrue(AiToolInvocationSurface.CONVERSATION_RUNTIME.recordsToolCallInConversation)
+        assertFalse(AiToolInvocationSurface.EXTERNAL_MCP.supportsDurableAsync)
+        assertFalse(AiToolInvocationSurface.COMMAND_SCRIPT.recordsToolCallInConversation)
+        assertFalse(AiToolInvocationSurface.SYSTEM.supportsDurableAsync)
+        assertEquals("\"external_mcp\"", Json.encodeToString(AiToolInvocationSurface.EXTERNAL_MCP))
+        assertEquals(AiToolInvocationSurface.EXTERNAL_MCP,
+            Json.decodeFromString<AiToolInvocationSurface>("\"external_mcp\""))
+    }
+
     @Test fun businessSchemasCannotClaimReservedEnvelope() {
         for (name in listOf("_grz", "execution_target")) {
             val value = descriptor(server).copy(definition = descriptor(server).definition.copy(inputSchema = """{"type":"object","properties":{"$name":{"type":"object"}}}"""))
-            assertFailsWith<IllegalArgumentException> { value.withInvocationContext(noBindings) }
+            assertFailsWith<IllegalArgumentException> {
+                value.withInvocationContext(AiToolInvocationSurface.CONVERSATION_RUNTIME, noBindings)
+            }
         }
     }
 }

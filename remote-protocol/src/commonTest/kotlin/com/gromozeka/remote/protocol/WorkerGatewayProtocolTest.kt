@@ -14,8 +14,8 @@ import kotlin.test.assertEquals
 
 class WorkerGatewayProtocolTest {
     @Test
-    fun `Worker Gateway protocol advances for image dimensions after speech transcription target`() {
-        assertEquals(40, WORKER_GATEWAY_PROTOCOL_VERSION)
+    fun `Worker Gateway protocol advances for image dimensions and mandatory invocation after speech target`() {
+        assertEquals(41, WORKER_GATEWAY_PROTOCOL_VERSION)
     }
 
     @Test

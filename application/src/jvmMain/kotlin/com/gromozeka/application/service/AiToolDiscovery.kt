@@ -391,8 +391,8 @@ class SearchToolsToolCallback(
     override val definition: AiToolDefinition = AiToolDefinition(
         name = SEARCH_TOOLS_TOOL_NAME,
         description = """
-            Search tools that are not currently loaded. $SEARCH_TOOLS_QUERY_GUIDANCE
-            Up to five matching tools become callable in the next model step.
+            Search tools that are not currently loaded in a conversation model request. $SEARCH_TOOLS_QUERY_GUIDANCE
+            Returns up to five matching tool names. In conversation Runtime they become callable in the next model step; external MCP callers receive the matches directly for catalog selection.
         """.trimIndent(),
         inputSchema = """
             {

@@ -35,11 +35,12 @@ class ToolInvocationContextResolver(
         descriptor: AiToolDescriptor,
         arguments: JsonElement,
         authenticatedUserId: User.Id,
+        surface: AiToolInvocationSurface,
         bindings: ToolExecutionContext = ToolExecutionContext(),
     ): ResolvedToolInvocation {
         bindings.cancellationSignal?.throwIfCancellationRequested()
         val actor = users.findActiveById(authenticatedUserId) ?: error("Active authenticated user required")
-        var context = bindings
+        var context = bindings.withInvocationSurface(surface)
         fun bind(key: String, value: String) {
             context.getString(key)?.let { require(it == value) { "Invocation context conflicts with trusted binding" } }
             context = context.withValue(key, value)
@@ -48,7 +49,7 @@ class ToolInvocationContextResolver(
         require(descriptor.metadata.accessPolicy != AiToolAccessPolicy.SERVER_OWNER || actor.role == User.Role.OWNER) {
             "Server owner permission is required"
         }
-        val input = descriptor.metadata.parseInvocationInput(arguments, context)
+        val input = descriptor.metadata.parseInvocationInput(arguments, context, surface)
         input.selectors.forEach { (field, value) -> bind(field.contextKey, value) }
         val fields = descriptor.metadata.contextRequirements.fields
         val needsConversation = AiToolContextField.CONVERSATION in fields || AiToolContextField.THREAD in fields

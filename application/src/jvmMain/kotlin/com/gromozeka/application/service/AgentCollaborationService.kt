@@ -170,12 +170,12 @@ class AgentCollaborationService(
         return tabLayouts.move(actor, target.id, targetIndex)
     }
 
-    internal suspend fun readOnlyOrigin(source: AgentContextRef, actor: User.Id, sourceMessageId: Conversation.Message.Id): Boolean {
+    internal suspend fun readOnlyOrigin(source: AgentContextRef, actor: User.Id, sourceMessageId: Conversation.Message.Id?): Boolean {
         val userMode = messageHistory.latestUserInstructionId(
             source.threadId,
             setOf("mode_readonly", "mode_writable"),
         )
-        val inherited = repository.findDelivery(sourceMessageId.value)
+        val inherited = sourceMessageId?.let { repository.findDelivery(it.value) }
         require(inherited == null || (inherited.target.address == source.address && inherited.actorUserId == actor)) {
             "Originating collaboration message belongs to another session"
         }
@@ -184,7 +184,7 @@ class AgentCollaborationService(
     }
 
     suspend fun send(source: AgentContextRef, actor: User.Id, targetConversationId: String, targetAgentId: String?,
-        text: String, key: String, mode: AgentSendMode, sourceMessageId: Conversation.Message.Id, originReadOnly: Boolean = false): String {
+        text: String, key: String, mode: AgentSendMode, sourceMessageId: Conversation.Message.Id?, originReadOnly: Boolean = false): String {
         val request = mode == AgentSendMode.REQUEST
         require(text.isNotBlank() && text.length <= 32_000) { "Message must contain 1..32000 characters" }
         require(key.isNotBlank() && key.length <= 256) { "Stable request key required" }

@@ -235,6 +235,7 @@ class AsyncToolOperationServiceTest {
             TOOL_CONTEXT_CONVERSATION_ID to origin.conversationId.value, TOOL_CONTEXT_THREAD_ID to origin.threadId.value,
             TOOL_CONTEXT_AGENT_DEFINITION_ID to origin.agentDefinitionId.value, "toolCallId" to origin.sourceToolCallId.value) +
                 if (worker) mapOf(TOOL_CONTEXT_WORKER_ID to "worker") else emptyMap(), asyncOrigin = origin)
+            .withInvocationSurface(AiToolInvocationSurface.CONVERSATION_RUNTIME)
         private val callback = object : AiToolCallback {
             override val metadata = ServerToolMetadata
             override val definition = AiToolDefinition("count", "Counter", """{"type":"object","properties":{}}""")

@@ -16,6 +16,7 @@ class AgentSendToolTest {
     private val actor = User.Id("user")
     private val root = Conversation.Message.Id("root")
     private val context = ToolExecutionContext(mapOf("toolCallId" to "call", TOOL_CONTEXT_TARGET_MESSAGE_ID to root.value))
+        .withInvocationSurface(AiToolInvocationSurface.CONVERSATION_RUNTIME)
 
     @Test fun `one send tool requires an explicit mode without legacy aliases`() {
         val names = contributor.callbacks.map { it.definition.name }
@@ -26,7 +27,16 @@ class AgentSendToolTest {
         val mode = schema.getValue("properties").jsonObject.getValue("mode").jsonObject
         assertEquals(setOf("context_only", "activate", "request"), mode.getValue("enum").jsonArray.map { it.jsonPrimitive.content }.toSet())
         assertFalse("default" in mode)
-        assertTrue(tool.metadata.contextRequirements.required.containsAll(setOf(AiToolContextField.TOOL_CALL_ID, AiToolContextField.TARGET_MESSAGE)))
+        assertTrue(AiToolContextField.TOOL_CALL_ID in tool.metadata.contextRequirements.required)
+        assertTrue(AiToolContextField.TARGET_MESSAGE in tool.metadata.contextRequirements.optional)
+    }
+
+    @Test fun `all collaboration tools are structurally callable from external MCP`() {
+        val unresolved = contributor.callbacks.associate { callback ->
+            callback.definition.name to callback.metadata.unresolvedRequiredContext(AiToolContextBindings.ExternalMcp)
+        }
+        assertTrue(unresolved.values.all { it.isEmpty() }, unresolved.toString())
+        assertTrue(tool.metadata.unresolvedRequiredContext(AiToolContextBindings.ConversationRuntime).isEmpty())
     }
 
     @Test fun `each mode reaches the service and only request returns an obligation id`(): Unit = runBlocking {
@@ -60,10 +70,32 @@ class AgentSendToolTest {
         Mockito.verifyNoInteractions(service)
     }
 
-    @Test fun `sending cannot lose the originating message identity`(): Unit = runBlocking {
+    @Test fun `non-conversation surfaces send on behalf of the selected session without inventing a message anchor`(): Unit = runBlocking {
+        for (surface in listOf(AiToolInvocationSurface.EXTERNAL_MCP, AiToolInvocationSurface.COMMAND_SCRIPT)) {
+            val key = "${surface.contextValue}-call"
+            val delivery = "${surface.contextValue}-delivery"
+            val external = ToolExecutionContext(mapOf("toolCallId" to key)).withInvocationSurface(surface)
+            Mockito.`when`(service.source(external)).thenReturn(source to actor)
+            Mockito.`when`(service.send(source, actor, "target", null, "Message", key,
+                AgentSendMode.REQUEST, null)).thenReturn(delivery)
+
+            val result = Json.parseToJsonElement(tool.call(
+                """{"target_conversation_id":"target","message":"Message","mode":"request"}""",
+                external,
+            )).jsonObject
+
+            assertEquals("$delivery:input", result.getValue("message_id").jsonPrimitive.content)
+            assertEquals(delivery, result.getValue("request_id").jsonPrimitive.content)
+            Mockito.verify(service).send(source, actor, "target", null, "Message", key,
+                AgentSendMode.REQUEST, null)
+        }
+    }
+
+    @Test fun `conversation Runtime send cannot lose the originating message identity`(): Unit = runBlocking {
         val missingRoot = ToolExecutionContext(mapOf("toolCallId" to "call"))
+            .withInvocationSurface(AiToolInvocationSurface.CONVERSATION_RUNTIME)
         Mockito.`when`(service.source(missingRoot)).thenReturn(source to actor)
-        assertFailsWith<IllegalStateException> {
+        assertFailsWith<IllegalArgumentException> {
             tool.call("""{"target_conversation_id":"target","message":"Message","mode":"activate"}""", missingRoot)
         }
         assertTrue(Mockito.mockingDetails(service).invocations.none { it.method.name == "send" })

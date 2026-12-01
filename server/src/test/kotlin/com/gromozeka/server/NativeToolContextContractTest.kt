@@ -38,14 +38,24 @@ class NativeToolContextContractTest {
         val callback = ConversationToolContributor(service, users, authorization).callbacks.single()
         assertEquals(setOf(USER, CONVERSATION), callback.metadata.contextRequirements.required)
         val descriptor = AiToolDescriptor(callback.definition, callback.metadata)
-        val externalSchema = Json.parseToJsonElement(descriptor.withInvocationContext(AiToolContextBindings(setOf(USER))).definition.inputSchema).jsonObject
-        assertEquals(setOf("async", "conversation_id"), externalSchema.getValue("properties").jsonObject.getValue("_grz").jsonObject.getValue("properties").jsonObject.keys)
+        val externalSchema = Json.parseToJsonElement(descriptor.withInvocationContext(
+            AiToolInvocationSurface.EXTERNAL_MCP,
+            AiToolContextBindings.ExternalMcp,
+        ).definition.inputSchema).jsonObject
+        assertEquals(setOf("conversation_id"), externalSchema.getValue("properties").jsonObject
+            .getValue("_grz").jsonObject.getValue("properties").jsonObject.keys)
         val arguments = buildJsonObject {
             put("display_name", "New title")
             put("_grz", buildJsonObject { put("conversation_id", conversation.id.value) })
         }
         val resolver = ToolInvocationContextResolver(users, conversations, projects, agents, workspaces, workers, coordinator)
-        val resolved = resolver.resolve(descriptor, arguments, user.id)
+        val resolved = resolver.resolve(
+            descriptor,
+            arguments,
+            user.id,
+            surface = AiToolInvocationSurface.EXTERNAL_MCP,
+        )
+        assertEquals(AiToolInvocationSurface.EXTERNAL_MCP, resolved.context.invocationSurfaceOrNull())
         val executor = ParallelToolExecutor(object : AiToolProvider {
             override fun getTools() = listOf(callback)
         }, AutoApproveToolApprovalService())
@@ -68,7 +78,9 @@ class NativeToolContextContractTest {
         assertEquals(setOf(USER), callback.metadata.contextRequirements.required)
         assertEquals(AiToolAccessPolicy.SERVER_OWNER, callback.metadata.accessPolicy)
         val definition = AiToolDescriptor(callback.definition, callback.metadata)
-            .withInvocationContext(AiToolContextBindings(setOf(USER))).definition
-        assertEquals(setOf("async"), Json.parseToJsonElement(definition.inputSchema).jsonObject.getValue("properties").jsonObject.getValue("_grz").jsonObject.getValue("properties").jsonObject.keys)
+            .withInvocationContext(AiToolInvocationSurface.EXTERNAL_MCP, AiToolContextBindings.ExternalMcp)
+            .definition
+        assertFalse("_grz" in Json.parseToJsonElement(definition.inputSchema).jsonObject
+            .getValue("properties").jsonObject)
     }
 }
