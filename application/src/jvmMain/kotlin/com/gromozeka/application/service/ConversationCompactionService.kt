@@ -199,6 +199,7 @@ class ConversationCompactionService internal constructor(
         conversation: Conversation,
         agent: AgentDefinition,
         request: AiRuntimeRequest,
+        tokenEstimator: AiRequestTokenEstimator,
         promptScope: List<String> = request.systemPrompts,
     ): Boolean {
         if (hasHistoryMutationWork(conversation.id, excludingActiveTaskId = task.id)) {
@@ -223,7 +224,6 @@ class ConversationCompactionService internal constructor(
         } else request.messages
         val pins = preparationScope.pinPrompts(conversation)
         val inspectionRequest = request.copy(systemPrompts = request.systemPrompts + pins, messages = textCompactions.materializeSnapshot(conversation.id, inspectionWindow))
-        val tokenEstimator = runtimes.getRuntime(agent.runtimeSelection, null).tokenEstimator
         val estimate = AiContextMeasurement.portableInspection(resolved, inspectionRequest, tokenEstimator)?.inputTokens
             ?: AiRequestTokenEstimate.input(
                 inspectionRequest.copy(messages = inspectionRequest.projectedMessages(resolved.connection.kind)),

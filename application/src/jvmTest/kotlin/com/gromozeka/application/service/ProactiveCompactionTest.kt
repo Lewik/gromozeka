@@ -33,7 +33,9 @@ class ProactiveCompactionTest {
             f.startTurn()
             f.pin = "new pin"
             if (background) {
-                f.service.prepareAfterResponse(f.task!!, f.executor, f.conversation, f.agent, activeRequest)
+                f.service.prepareAfterResponse(
+                    f.task!!, f.executor, f.conversation, f.agent, activeRequest, f.runtime.tokenEstimator,
+                )
                 assertEquals(ProactiveCompaction.Status.READY, f.preparation().status)
                 f.messages += f.message("append", "arrived after capture")
                 assertNotNull(f.applyReady(activeRequest.copy(messages = activeRequest.messages + f.messages.last())))
@@ -62,12 +64,30 @@ class ProactiveCompactionTest {
             f.startTurn()
 
             assertFalse(f.service.prepareAfterResponse(
-                f.task!!, f.executor, f.conversation, f.agent, f.request(),
+                f.task!!, f.executor, f.conversation, f.agent, f.request(), f.runtime.tokenEstimator,
             ))
 
             assertNull(f.coordinator.proactiveCompaction(f.conversation.id))
             assertEquals(0, f.nativeCalls)
             assertNull(f.nativeRequest)
+        }
+    }
+
+    @Test fun `post-response inspection reuses the active runtime estimator without resolving another runtime`() = runBlocking {
+        Fixture().use { f ->
+            f.messages = listOf(f.message("small", "Hello"))
+            f.startTurn()
+
+            assertFalse(f.service.prepareAfterResponse(
+                f.task!!,
+                f.executor,
+                f.conversation,
+                f.agent,
+                f.request(),
+                f.runtime.tokenEstimator,
+            ))
+
+            Mockito.verifyNoInteractions(f.providers)
         }
     }
 
@@ -114,7 +134,8 @@ class ProactiveCompactionTest {
             )
             f.startTurn()
             assertTrue(f.service.prepareAfterResponse(
-                f.task!!, f.executor, f.conversation, f.agent, initial, promptScope = f.prompts,
+                f.task!!, f.executor, f.conversation, f.agent, initial, f.runtime.tokenEstimator,
+                promptScope = f.prompts,
             ))
             started.await()
             val changed = initial.copy(
@@ -662,7 +683,9 @@ class ProactiveCompactionTest {
             service.applyPreparedIfReady(task!!, conversation, agent, prompts, request) {
             check(coordinator.confirmActiveTaskOwner(conversation.id, task!!.id, executor))
         }
-        suspend fun prepare() = service.prepareAfterResponse(task!!, executor, conversation, agent, request())
+        suspend fun prepare() = service.prepareAfterResponse(
+            task!!, executor, conversation, agent, request(), runtime.tokenEstimator,
+        )
         suspend fun preparation() = assertNotNull(coordinator.proactiveCompaction(conversation.id))
         suspend fun apply() = service.compactIfNeeded(task!!, conversation, agent, runtime, request(), false) {
             check(coordinator.confirmActiveTaskOwner(conversation.id, task!!.id, executor))
