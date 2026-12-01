@@ -4,7 +4,6 @@ import com.gromozeka.domain.model.Conversation
 import kotlinx.serialization.json.JsonObject
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFailsWith
 
 class AiRequestTokenEstimateTest {
     @Test
@@ -29,7 +28,7 @@ class AiRequestTokenEstimateTest {
     }
 
     @Test
-    fun `portable image estimation delegates known dimensions and rejects an unknown calculator`() {
+    fun `portable image estimation delegates known dimensions and falls back without a route policy`() {
         val dimensions = Conversation.Message.ImageDimensions(1920, 1080)
         val image = Conversation.Message.ContentItem.ImageItem(
             source = Conversation.Message.ImageSource.Base64ImageSource("AAAA", "image/png"),
@@ -61,6 +60,6 @@ class AiRequestTokenEstimateTest {
             AiRequestTokenEstimate::providerStateTokens,
         ) { 0 }
         assertEquals(baseline + 1234, estimated)
-        assertFailsWith<AiRequestTokenEstimationUnavailableException> { AiRequestTokenEstimate.input(request) }
+        assertEquals(baseline + 3_060, AiRequestTokenEstimate.input(request))
     }
 }

@@ -376,6 +376,37 @@ class TelegramChannelTest {
 
     }
 
+    @Test fun `Telegram budgets supported media with portable fallbacks when a route has no image policy`() {
+        val enricher = TelegramRequestEnricher(Mockito.mock(TelegramChannelRepository::class.java), Mockito.mock(ConversationDomainService::class.java),
+            Mockito.mock(ConversationRuntimeCoordinator::class.java), TelegramBindingAccess { error("Not used in materialization") })
+        val model = AiModelSpec(
+            "claude-route",
+            AiProvider.ANTHROPIC,
+            setOf(AiModelCapability.TEXT_GENERATION, AiModelCapability.IMAGE_INPUT, AiModelCapability.DOCUMENT_INPUT),
+            AiModelSpec.Limits(textGeneration = AiModelSpec.Limits.TextGeneration(25_000, 1024)),
+            imageInputTokenization = null,
+        )
+        val media = listOf<Conversation.Message.ContentItem>(
+            Conversation.Message.ContentItem.ImageItem(
+                Conversation.Message.ImageSource.UrlImageSource("https://example.test/image.png"),
+            ),
+            Conversation.Message.ContentItem.DocumentItem(
+                Conversation.Message.DocumentSource.Base64DocumentSource("AQID", "application/pdf", "report.pdf"),
+            ),
+        )
+        for ((index, item) in media.withIndex()) {
+            val root = textMessage("media-$index", "", Conversation.Message.Role.USER).copy(content = listOf(
+                Conversation.Message.ContentItem.UserMessage("Inspect the attachment"),
+                item,
+            ))
+            val invocation = invocation().copy(rootMessageId = root.id)
+
+            val enriched = enricher.materialize(invocation, model, AiRuntimeRequest(emptyList(), listOf(root)), setOf(root.id))
+
+            assertTrue(enriched.messages.single().content.contains(item))
+        }
+    }
+
     @Test fun `current turn Runtime messages keep the signed continuation prefix in chronological order`() {
         val enricher = TelegramRequestEnricher(Mockito.mock(TelegramChannelRepository::class.java), Mockito.mock(ConversationDomainService::class.java),
             Mockito.mock(ConversationRuntimeCoordinator::class.java), TelegramBindingAccess { error("Not used in materialization") })

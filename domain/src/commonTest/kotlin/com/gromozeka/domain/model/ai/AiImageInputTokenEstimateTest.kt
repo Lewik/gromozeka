@@ -34,15 +34,12 @@ class AiImageInputTokenEstimateTest {
     }
 
     @Test
-    fun `missing policy or dimensions makes local estimation unavailable`() {
+    fun `missing policy or dimensions uses the portable visual fallback`() {
         val policy = AiModelSpec.ImageInputTokenization.Tiles(85, 170)
 
-        assertFailsWith<AiRequestTokenEstimationUnavailableException> {
-            AiImageInputTokenEstimate.tokens(null, dimensions(1, 1))
-        }
-        assertFailsWith<AiRequestTokenEstimationUnavailableException> {
-            AiImageInputTokenEstimate.tokens(policy, null)
-        }
+        assertEquals(2, AiImageInputTokenEstimate.tokens(null, dimensions(1, 1)))
+        assertEquals(765, AiImageInputTokenEstimate.tokens(policy, null))
+        assertEquals(1_536, AiImageInputTokenEstimate.tokens(null, null))
     }
 
     private fun estimate(policy: AiModelSpec.ImageInputTokenization, width: Int, height: Int): Int =

@@ -27,7 +27,6 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
-import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlin.time.Instant
 import kotlinx.coroutines.runBlocking
@@ -241,11 +240,9 @@ class OpenAiSubscriptionCompactionTest {
             assertEquals(listOf(userItem("recent")), fixture.compaction.retainUserInput(input, 20))
             assertTrue(fixture.compaction.retainUserInput(input, 0).isEmpty())
             val image = Json.parseToJsonElement("""{"type":"input_image","image_url":"data:image/png;base64,${"a".repeat(100_000)}"}""").jsonObject
-            assertFailsWith<com.gromozeka.domain.model.ai.AiRequestTokenEstimationUnavailableException> {
-                fixture.compaction.estimateRequestTokens(OpenAiSubscriptionResponsesRequest(
-                    model = profile.slug, input = listOf(image),
-                ))
-            }
+            assertEquals(1_536, fixture.compaction.estimateRequestTokens(OpenAiSubscriptionResponsesRequest(
+                model = profile.slug, input = listOf(image),
+            )))
             val userWithImage = JsonObject(userItem("Describe the screenshot") + ("content" to JsonArray(
                 userItem("Describe the screenshot").getValue("content").jsonArray + image,
             )))
@@ -376,7 +373,7 @@ class OpenAiSubscriptionCompactionTest {
     }
 
     @Test
-    fun `successful document response skips unavailable context calibration`() {
+    fun `successful document response calibrates with the portable PDF estimate`() {
         Fixture().use { fixture ->
             val documentRequest = AiRuntimeRequest(
                 systemPrompts = emptyList(),
@@ -428,8 +425,8 @@ class OpenAiSubscriptionCompactionTest {
                 fixture.tokenEstimator,
             )
 
-            assertSame(response, recorded)
-            assertNull(recorded.providerMetadata[OpenAiSubscriptionCompaction.CONTEXT_TOKENS_KEY])
+            assertEquals(1100L, recorded.providerMetadata[OpenAiSubscriptionCompaction.CONTEXT_TOKENS_KEY])
+            assertTrue((recorded.providerMetadata[OpenAiSubscriptionCompaction.CONTEXT_ESTIMATE_KEY] as Long) > 4_500)
         }
     }
 

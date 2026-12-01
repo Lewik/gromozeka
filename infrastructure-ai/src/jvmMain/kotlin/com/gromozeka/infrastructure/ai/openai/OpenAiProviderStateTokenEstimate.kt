@@ -1,6 +1,7 @@
 package com.gromozeka.infrastructure.ai.openai
 
 import com.gromozeka.domain.model.Conversation
+import com.gromozeka.domain.model.ai.AiDocumentInputTokenEstimate
 import com.gromozeka.domain.model.ai.AiImageInputTokenEstimate
 import com.gromozeka.domain.model.ai.AiModelSpec
 import com.gromozeka.domain.model.ai.AiRequestTokenEstimate
@@ -30,7 +31,7 @@ class OpenAiProviderStateTokenEstimator(
     private val imageInputTokenization: AiModelSpec.ImageInputTokenization?,
 ) : PortableAiRequestTokenEstimator() {
     override val id: String = "${AiRequestTokenEstimate.id}+${OpenAiProviderStateTokenEstimate.ID}+" +
-        (imageInputTokenization?.identity ?: "image-unavailable")
+        (imageInputTokenization?.identity ?: AiImageInputTokenEstimate.FALLBACK_ID)
 
     override fun imageTokens(dimensions: Conversation.Message.ImageDimensions?): Int =
         AiImageInputTokenEstimate.tokens(imageInputTokenization, dimensions)
@@ -50,7 +51,7 @@ class OpenAiProviderStateTokenEstimator(
 
 /** Provider measurement first, with a legacy local fallback for replayable OpenAI Responses state. */
 object OpenAiProviderStateTokenEstimate {
-    const val ID: String = "openai-provider-state-v3"
+    const val ID: String = "openai-provider-state-v4+${AiDocumentInputTokenEstimate.ID}"
     private const val IMAGE_DIMENSIONS_KEY = "image_dimensions_by_source"
     private const val INPUT_TOKEN_MEASUREMENT_KEY = "input_token_measurement"
     private val json = Json
@@ -208,12 +209,38 @@ object OpenAiProviderStateTokenEstimate {
                     elementTokens(child, key, imageTokens, opaqueCiphertextPolicy, imageDimensions)
                 }
         }
-        "input_file" -> unavailable("Local OpenAI provider-state estimation does not support retained input files")
+        "input_file", "file" -> inputFileTokens(value).toLong()
         "input_audio", "audio" -> unavailable("Local OpenAI provider-state estimation does not support retained audio")
         else -> value.entries.filterNot { it.key in METADATA_KEYS }
             .sumOf { (key, child) ->
                 elementTokens(child, key, imageTokens, opaqueCiphertextPolicy, imageDimensions)
             }
+    }
+
+    private fun inputFileTokens(value: JsonObject): Int {
+        val nested = value["file"] as? JsonObject
+        val data = value["file_data"]?.jsonPrimitive?.contentOrNull
+            ?: nested?.get("file_data")?.jsonPrimitive?.contentOrNull
+        val fileName = value["filename"]?.jsonPrimitive?.contentOrNull
+            ?: value["file_name"]?.jsonPrimitive?.contentOrNull
+            ?: nested?.get("filename")?.jsonPrimitive?.contentOrNull
+            ?: ""
+        val declaredMediaType = value["media_type"]?.jsonPrimitive?.contentOrNull
+            ?: nested?.get("media_type")?.jsonPrimitive?.contentOrNull
+        val documentTokens = when {
+            data?.startsWith("data:", ignoreCase = true) == true ->
+                AiDocumentInputTokenEstimate.dataUrlTokens(data)
+            data != null -> AiDocumentInputTokenEstimate.tokens(
+                declaredMediaType ?: AiDocumentInputTokenEstimate.inferMediaType(fileName),
+                AiDocumentInputTokenEstimate.decodedBase64Bytes(data),
+            )
+            else -> AiDocumentInputTokenEstimate.tokens(
+                declaredMediaType ?: AiDocumentInputTokenEstimate.inferMediaType(fileName),
+                null,
+            )
+        }
+        return checked(documentTokens.toLong() + AiRequestTokenEstimate.text(fileName) +
+            AiRequestTokenEstimate.text(declaredMediaType.orEmpty()) + 4)
     }
 
     private fun primitiveTokens(value: JsonPrimitive, fieldName: String?): Long {

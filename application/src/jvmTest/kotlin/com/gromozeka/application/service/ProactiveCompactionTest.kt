@@ -91,7 +91,7 @@ class ProactiveCompactionTest {
         }
     }
 
-    @Test fun `unavailable media estimate skips proactive preparation without failing the completed turn`() = runBlocking {
+    @Test fun `portable media estimates keep proactive inspection below threshold without runtime counting`() = runBlocking {
         val media = listOf<ContentItem>(
             ContentItem.DocumentItem(Conversation.Message.DocumentSource.Base64DocumentSource(
                 data = "AQID",
@@ -121,6 +121,69 @@ class ProactiveCompactionTest {
 
             assertNull(f.coordinator.proactiveCompaction(f.conversation.id))
             Mockito.verifyNoInteractions(f.providers)
+        }
+    }
+
+    @Test fun `typed unavailable optional estimate cannot fail a completed media turn`() = runBlocking {
+        Fixture().use { f ->
+            f.tokenEstimator = object : PortableAiRequestTokenEstimator() {
+                override val id = "synthetic-unavailable-image"
+                override fun imageTokens(dimensions: Conversation.Message.ImageDimensions?): Int =
+                    throw AiRequestTokenEstimationUnavailableException("synthetic unavailable image estimate")
+            }
+            f.messages = listOf(f.message("image", "").copy(content = listOf(
+                ContentItem.ImageItem(Conversation.Message.ImageSource.UrlImageSource("https://example.test/image.png")),
+            )))
+            f.startTurn()
+
+            assertFalse(f.service.prepareAfterResponse(
+                f.task!!,
+                f.executor,
+                f.conversation,
+                f.agent,
+                f.request(),
+                f.runtime.tokenEstimator,
+            ))
+
+            assertNull(f.coordinator.proactiveCompaction(f.conversation.id))
+            Mockito.verifyNoInteractions(f.providers)
+        }
+    }
+
+    @Test fun `blocking local preflight estimates supported media without a provider counter`() = runBlocking {
+        val media = listOf<ContentItem>(
+            ContentItem.DocumentItem(Conversation.Message.DocumentSource.Base64DocumentSource(
+                data = "AQID",
+                mediaType = "application/pdf",
+                fileName = "report.pdf",
+            )),
+            ContentItem.ImageItem(
+                source = Conversation.Message.ImageSource.UrlImageSource("https://example.test/image.png"),
+                imageDimensions = null,
+            ),
+        )
+        for (item in media) Fixture().use { f ->
+            f.resolved = f.resolved.copy(modelConfiguration = f.resolved.modelConfiguration.copy(
+                compaction = f.resolved.modelConfiguration.compaction.copy(
+                    tokenCounting = AiModelConfiguration.TokenCounting(AiModelConfiguration.TokenCounting.Mode.LOCAL),
+                ),
+            ))
+            f.messages = listOf(f.message("media", "").copy(content = listOf(
+                ContentItem.UserMessage("Inspect the attachment"),
+                item,
+            )))
+            f.startTurn()
+
+            assertNull(f.service.compactIfNeeded(
+                f.task!!,
+                f.conversation,
+                f.agent,
+                f.runtime,
+                f.request(),
+                alreadyCompacted = false,
+            ) {})
+
+            assertEquals(0, f.counts)
         }
     }
 
@@ -622,8 +685,10 @@ class ProactiveCompactionTest {
         var nativeRequest: AiRuntimeRequest? = null
         val summaryRequests = mutableListOf<AiRuntimeRequest>()
         var generate: suspend () -> String = { "handoff" }
+        var tokenEstimator: AiRequestTokenEstimator = AiRequestTokenEstimate
         val runtime = object : AiRuntime {
             override val capabilities = AiRuntimeCapabilities(supportsNativeCompaction = native, supportsDetachedNativeCompaction = native)
+            override val tokenEstimator: AiRequestTokenEstimator get() = this@Fixture.tokenEstimator
             override suspend fun inspectContext(request: AiRuntimeRequest, allowProviderCount: Boolean): AiContextInspection {
                 if (allowProviderCount) counts++
                 return AiContextInspection(inputTokens, AiContextInspection.Precision.PROVIDER_COUNT, native)

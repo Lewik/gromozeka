@@ -3,7 +3,6 @@ package com.gromozeka.infrastructure.ai.openai
 import com.gromozeka.domain.model.Conversation
 import com.gromozeka.domain.model.ai.AiImageInputTokenEstimate
 import com.gromozeka.domain.model.ai.AiModelSpec
-import com.gromozeka.domain.model.ai.AiRequestTokenEstimationUnavailableException
 import com.gromozeka.domain.model.ai.AiRuntimeRequest
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -38,11 +37,9 @@ class OpenAiProviderStateTokenEstimateTest {
     }
 
     @Test
-    fun `missing dimensions or model policy makes retained image estimation unavailable`() {
+    fun `missing dimensions or model policy uses the portable retained-image fallback`() {
         val state = replayWindow(imageMessage(listOf(image("https://example.test/image.png"))))
-        assertFailsWith<AiRequestTokenEstimationUnavailableException> {
-            OpenAiProviderStateTokenEstimate.state(state, ::imageTokens)
-        }
+        assertTrue(OpenAiProviderStateTokenEstimate.state(state, ::imageTokens) in 25_500..25_600)
         val withDimensions = OpenAiProviderStateTokenEstimate.attachImageDimensions(
             state,
             request(listOf(Conversation.Message.ContentItem.ImageItem(
@@ -50,9 +47,7 @@ class OpenAiProviderStateTokenEstimateTest {
                 imageDimensions = Conversation.Message.ImageDimensions(640, 480),
             ))),
         )
-        assertFailsWith<AiRequestTokenEstimationUnavailableException> {
-            OpenAiProviderStateTokenEstimate.state(withDimensions)
-        }
+        assertTrue(OpenAiProviderStateTokenEstimate.state(withDimensions) in 450..550)
     }
 
     @Test
@@ -98,15 +93,14 @@ class OpenAiProviderStateTokenEstimateTest {
     }
 
     @Test
-    fun `unsupported retained files fail instead of counting encoded bytes as text`() {
+    fun `retained documents estimate decoded media instead of Base64 text`() {
         val file = buildJsonObject {
             put("type", "input_file")
-            put("file_data", "a".repeat(1_000_000))
+            put("filename", "large.pdf")
+            put("file_data", "data:application/pdf;base64,${"A".repeat(1_000_000)}")
         }
 
-        assertFailsWith<AiRequestTokenEstimationUnavailableException> {
-            OpenAiProviderStateTokenEstimate.itemTokens(file)
-        }
+        assertTrue(OpenAiProviderStateTokenEstimate.itemTokens(file) in 67_500..67_600)
     }
 
     private fun replayWindow(retained: JsonObject): JsonObject = buildJsonObject {

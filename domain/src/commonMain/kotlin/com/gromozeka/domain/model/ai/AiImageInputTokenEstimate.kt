@@ -4,14 +4,15 @@ import com.gromozeka.domain.model.Conversation
 import kotlin.math.floor
 import kotlin.math.min
 
-/** Model-specific local estimate for one image sent with the adapters' fixed `detail: auto`. */
+/** Local estimate for one image sent with the adapters' fixed `detail: auto`. */
 object AiImageInputTokenEstimate {
+    const val FALLBACK_ID: String = "generic-patches-v1:3/2:32:2048:4096:1024x1024"
     fun tokens(
         tokenization: AiModelSpec.ImageInputTokenization?,
         dimensions: Conversation.Message.ImageDimensions?,
     ): Int {
-        val policy = tokenization ?: unavailable("The model spec has no local image tokenization policy")
-        val size = dimensions ?: unavailable("Image pixel dimensions are unavailable")
+        val policy = tokenization ?: FALLBACK_POLICY
+        val size = dimensions ?: FALLBACK_DIMENSIONS
         return when (policy) {
             is AiModelSpec.ImageInputTokenization.Tiles -> tileTokens(policy, size)
             is AiModelSpec.ImageInputTokenization.Patches -> patchTokens(policy, size)
@@ -74,6 +75,16 @@ object AiImageInputTokenEstimate {
         if (tokens !in 0..Int.MAX_VALUE.toLong()) unavailable("Image token estimate exceeds supported size")
         return tokens.toInt()
     }
+
+    // A standard-resolution visual estimate for routes without documented local rules. New image
+    // ingestion normally provides real dimensions; 1024x1024 is only a transient legacy/remote fallback.
+    private val FALLBACK_POLICY = AiModelSpec.ImageInputTokenization.Patches(
+        multiplierNumerator = 3,
+        multiplierDenominator = 2,
+        maxDimensionPixels = 2048,
+        resizingPatchBudget = 4096,
+    )
+    private val FALLBACK_DIMENSIONS = Conversation.Message.ImageDimensions(1024, 1024)
 
     private fun unavailable(message: String): Nothing =
         throw AiRequestTokenEstimationUnavailableException(message)

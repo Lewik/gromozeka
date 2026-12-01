@@ -12,6 +12,7 @@ import com.gromozeka.domain.service.ResolvedAiRuntime
 import com.gromozeka.domain.model.Conversation
 import com.gromozeka.domain.model.ai.projectedMessages
 import com.gromozeka.domain.model.ai.AiAssistantMessage
+import com.gromozeka.domain.model.ai.AiDocumentInputTokenEstimate
 import com.gromozeka.domain.model.ai.AiImageInputTokenEstimate
 import com.gromozeka.domain.model.ai.AiModelSpec
 import com.gromozeka.domain.model.ai.AiRequestTokenEstimator
@@ -197,8 +198,9 @@ internal class OpenAiSdkMessageMapper(
     private val generation: ModelGenerationPolicy = ModelGenerationPolicy(),
     private val imageInputTokenization: AiModelSpec.ImageInputTokenization? = null,
 ) : AiRequestTokenEstimator {
-    override val id: String = "chat-completions-payload-v2+" +
-        (imageInputTokenization?.identity ?: "image-unavailable")
+    override val id: String = "chat-completions-payload-v3+" +
+        (imageInputTokenization?.identity ?: AiImageInputTokenEstimate.FALLBACK_ID) + "+" +
+        AiDocumentInputTokenEstimate.ID
     private val json = Json { ignoreUnknownKeys = true }
 
     override fun imageTokens(dimensions: Conversation.Message.ImageDimensions?): Int =

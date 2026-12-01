@@ -54,7 +54,7 @@ abstract class PortableAiRequestTokenEstimator : AiRequestTokenEstimator {
 
 /** Portable estimate when a route has no preflight counting API. UTF-8/4 includes non-ASCII input. */
 object AiRequestTokenEstimate : PortableAiRequestTokenEstimator() {
-    override val id: String = "portable-visible-context-v4"
+    override val id: String = "portable-visible-context-v5+${AiImageInputTokenEstimate.FALLBACK_ID}+${AiDocumentInputTokenEstimate.ID}"
     private val json = Json { encodeDefaults = false }
 
     fun input(
@@ -108,11 +108,12 @@ object AiRequestTokenEstimate : PortableAiRequestTokenEstimator() {
             is ContentItem.ContextCompactionResult.Payload.OpaqueProviderState -> providerStateTokens(item)
         }
         is ContentItem.ImageItem -> imageItemTokens(item, imageTokens)
-        is ContentItem.DocumentItem -> unavailable("Portable estimation does not support inline documents")
-        is ContentItem.ArtifactItem -> if (item.artifact.kind == Artifact.Kind.IMAGE) {
-            checked(serializedTokens(item).toLong() + imageTokens(item.artifact.imageDimensions))
-        } else {
-            unavailable("Portable estimation does not support unmaterialized file artifacts")
+        is ContentItem.DocumentItem -> documentItemTokens(item)
+        is ContentItem.ArtifactItem -> when (item.artifact.kind) {
+            Artifact.Kind.IMAGE -> checked(serializedTokens(item).toLong() + imageTokens(item.artifact.imageDimensions))
+            Artifact.Kind.DOCUMENT -> checked(serializedTokens(item).toLong() +
+                AiDocumentInputTokenEstimate.tokens(item.artifact.mediaType, item.artifact.sizeBytes))
+            Artifact.Kind.FILE -> unavailable("Portable estimation does not support unmaterialized file artifacts")
         }
         is ContentItem.ToolResult -> toolResultTokens(item, imageTokens)
         else -> text(json.encodeToString(ContentItem.serializer(), item))
@@ -130,34 +131,60 @@ object AiRequestTokenEstimate : PortableAiRequestTokenEstimator() {
         return checked(serializedTokens(item.copy(source = source)).toLong() + imageTokens(item.imageDimensions))
     }
 
+    private fun documentItemTokens(item: ContentItem.DocumentItem): Int {
+        val source = when (val source = item.source) {
+            is Conversation.Message.DocumentSource.Base64DocumentSource -> source.copy(data = "")
+        }
+        return checked(serializedTokens(item.copy(source = source)).toLong() +
+            AiDocumentInputTokenEstimate.tokens(item.source))
+    }
+
     private fun toolResultTokens(
         item: ContentItem.ToolResult,
         imageTokens: (Conversation.Message.ImageDimensions?) -> Int,
     ): Int {
-        var imageTokenCount = 0L
+        var mediaTokenCount = 0L
         val result = item.result.map { data ->
             when (data) {
-                is ContentItem.ToolResult.Data.Base64Data -> if (data.mediaType.type == "image") {
-                    imageTokenCount += imageTokens(data.imageDimensions)
-                    data.copy(data = "")
-                } else {
-                    unavailable("Portable estimation does not support inline binary tool data")
+                is ContentItem.ToolResult.Data.Base64Data -> when (Artifact.Kind.fromMediaType(data.mediaType.value)) {
+                    Artifact.Kind.IMAGE -> {
+                        mediaTokenCount += imageTokens(data.imageDimensions)
+                        data.copy(data = "")
+                    }
+                    Artifact.Kind.DOCUMENT -> {
+                        mediaTokenCount += AiDocumentInputTokenEstimate.tokens(
+                            data.mediaType.value,
+                            AiDocumentInputTokenEstimate.decodedBase64Bytes(data.data),
+                        )
+                        data.copy(data = "")
+                    }
+                    Artifact.Kind.FILE -> unavailable("Portable estimation does not support inline binary tool data")
                 }
-                is ContentItem.ToolResult.Data.UrlData -> if (data.mediaType?.type == "image") {
-                    imageTokenCount += imageTokens(null)
-                    data.copy(url = "")
-                } else {
-                    data
+                is ContentItem.ToolResult.Data.UrlData -> when (data.mediaType?.let { Artifact.Kind.fromMediaType(it.value) }) {
+                    Artifact.Kind.IMAGE -> {
+                        mediaTokenCount += imageTokens(null)
+                        data.copy(url = "")
+                    }
+                    Artifact.Kind.DOCUMENT -> {
+                        mediaTokenCount += AiDocumentInputTokenEstimate.tokens(requireNotNull(data.mediaType).value, null)
+                        data.copy(url = "")
+                    }
+                    Artifact.Kind.FILE, null -> data
                 }
                 is ContentItem.ToolResult.Data.ArtifactData -> data.also {
-                    if (data.artifact.kind == Artifact.Kind.IMAGE) {
-                        imageTokenCount += imageTokens(data.artifact.imageDimensions)
+                    when (data.artifact.kind) {
+                        Artifact.Kind.IMAGE -> mediaTokenCount += imageTokens(data.artifact.imageDimensions)
+                        Artifact.Kind.DOCUMENT -> mediaTokenCount += AiDocumentInputTokenEstimate.tokens(
+                            data.artifact.mediaType,
+                            data.artifact.sizeBytes,
+                        )
+                        Artifact.Kind.FILE -> Unit
                     }
                 }
                 is ContentItem.ToolResult.Data.Text -> data
             }
         }
-        return checked(serializedTokens(item.copy(result = result)).toLong() + imageTokenCount)
+        return checked(serializedTokens(item.copy(result = result)).toLong() + mediaTokenCount)
     }
 
     private fun serializedTokens(item: ContentItem): Int =

@@ -153,7 +153,7 @@ class AiContextMeasurementsTest {
         assertTrue(inspection.inputTokens > 0)
     }
 
-    @Test fun imageAndDocumentRequestsPreserveProviderResponsesWithoutUnavailableCalibration() = runBlocking {
+    @Test fun imageAndDocumentRequestsRecordPortableCalibrationWithoutChangingProviderUsage() = runBlocking {
         val media = listOf(
             Conversation.Message.ContentItem.ImageItem(
                 Conversation.Message.ImageSource.Base64ImageSource("aW1hZ2U=", "image/jpeg")),
@@ -178,7 +178,7 @@ class AiContextMeasurementsTest {
             assertEquals(response.usage, received.usage)
             assertEquals(response.contextUsage, received.contextUsage)
             assertEquals(response.outcome, received.outcome)
-            assertNull(received.messages.single().metadata["gromozekaContextMeasurement"])
+            assertNotNull(received.messages.single().metadata["gromozekaContextMeasurement"])
         }
         assertEquals(1, calls)
     }

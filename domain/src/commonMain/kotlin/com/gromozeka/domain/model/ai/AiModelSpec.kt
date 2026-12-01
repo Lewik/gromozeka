@@ -21,7 +21,7 @@ data class AiModelSpec(
     val limits: Limits = Limits(),
     val reasoning: AiReasoningCapabilities? = null,
     val behavior: AiModelBehavior = AiModelBehavior(),
-    /** Null means that local image input token estimation is unavailable for this exact route. */
+    /** Null uses the portable generic image estimate; a value selects documented rules for this exact route. */
     val imageInputTokenization: ImageInputTokenization? = null,
 ) {
     init {

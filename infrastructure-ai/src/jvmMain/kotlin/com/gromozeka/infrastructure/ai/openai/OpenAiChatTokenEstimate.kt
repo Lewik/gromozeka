@@ -1,6 +1,7 @@
 package com.gromozeka.infrastructure.ai.openai
 
 import com.gromozeka.domain.model.Conversation
+import com.gromozeka.domain.model.ai.AiDocumentInputTokenEstimate
 import com.gromozeka.domain.model.ai.AiRequestTokenEstimate
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -50,23 +51,22 @@ internal object OpenAiChatTokenEstimate {
             JsonObject(message - "thinking_blocks" + if (readable.isEmpty()) emptyMap()
                 else mapOf("thinking_blocks" to JsonArray(readable)))
         }
-        val sanitized = sanitizeImages(withoutOpaqueThinking, imageTokens, imageDimensionsBySource)
-        return checked(AiRequestTokenEstimate.text(sanitized.value.toString()).toLong() + sanitized.imageTokens + 4)
+        val sanitized = sanitizeMedia(withoutOpaqueThinking, imageTokens, imageDimensionsBySource)
+        return checked(AiRequestTokenEstimate.text(sanitized.value.toString()).toLong() + sanitized.mediaTokens + 4)
     }
 
-    private fun sanitizeImages(
+    private fun sanitizeMedia(
         value: JsonElement,
         imageTokens: (Conversation.Message.ImageDimensions?) -> Int,
         imageDimensionsBySource: Map<String, Conversation.Message.ImageDimensions>,
     ): Sanitized = when (value) {
         JsonNull, is JsonPrimitive -> Sanitized(value, 0)
         is JsonArray -> {
-            val children = value.map { sanitizeImages(it, imageTokens, imageDimensionsBySource) }
-            Sanitized(JsonArray(children.map(Sanitized::value)), children.sumOf(Sanitized::imageTokens))
+            val children = value.map { sanitizeMedia(it, imageTokens, imageDimensionsBySource) }
+            Sanitized(JsonArray(children.map(Sanitized::value)), children.sumOf(Sanitized::mediaTokens))
         }
-        is JsonObject -> {
-            val type = value["type"]?.jsonPrimitive?.contentOrNull
-            if (type == "image_url") {
+        is JsonObject -> when (value["type"]?.jsonPrimitive?.contentOrNull) {
+            "image_url" -> {
                 val image = value["image_url"]?.jsonObject
                     ?: error("Chat image_url content has no image URL object")
                 val source = image["url"]?.jsonPrimitive?.contentOrNull
@@ -82,16 +82,50 @@ internal object OpenAiChatTokenEstimate {
                     JsonObject(value + ("image_url" to JsonObject(image + ("url" to JsonPrimitive(""))))),
                     imageTokens(dimensions).toLong(),
                 )
-            } else {
+            }
+            "file", "input_file" -> sanitizeDocument(value)
+            else -> {
                 val children = value.mapValues { (_, child) ->
-                    sanitizeImages(child, imageTokens, imageDimensionsBySource)
+                    sanitizeMedia(child, imageTokens, imageDimensionsBySource)
                 }
                 Sanitized(
                     JsonObject(children.mapValues { it.value.value }),
-                    children.values.sumOf(Sanitized::imageTokens),
+                    children.values.sumOf(Sanitized::mediaTokens),
                 )
             }
         }
+    }
+
+    private fun sanitizeDocument(value: JsonObject): Sanitized {
+        val nested = value["file"] as? JsonObject
+        val data = value["file_data"]?.jsonPrimitive?.contentOrNull
+            ?: nested?.get("file_data")?.jsonPrimitive?.contentOrNull
+        val fileName = value["filename"]?.jsonPrimitive?.contentOrNull
+            ?: value["file_name"]?.jsonPrimitive?.contentOrNull
+            ?: nested?.get("filename")?.jsonPrimitive?.contentOrNull
+            ?: ""
+        val declaredMediaType = value["media_type"]?.jsonPrimitive?.contentOrNull
+            ?: nested?.get("media_type")?.jsonPrimitive?.contentOrNull
+        val tokens = when {
+            data?.startsWith("data:", ignoreCase = true) == true ->
+                AiDocumentInputTokenEstimate.dataUrlTokens(data)
+            data != null -> AiDocumentInputTokenEstimate.tokens(
+                declaredMediaType ?: AiDocumentInputTokenEstimate.inferMediaType(fileName),
+                AiDocumentInputTokenEstimate.decodedBase64Bytes(data),
+            )
+            else -> AiDocumentInputTokenEstimate.tokens(
+                declaredMediaType ?: AiDocumentInputTokenEstimate.inferMediaType(fileName),
+                null,
+            )
+        }
+        val sanitized = when {
+            nested != null && data != null -> JsonObject(value + ("file" to JsonObject(
+                nested + ("file_data" to JsonPrimitive("")),
+            )))
+            data != null -> JsonObject(value + ("file_data" to JsonPrimitive("")))
+            else -> value
+        }
+        return Sanitized(sanitized, tokens.toLong())
     }
 
     private fun checked(tokens: Long): Int {
@@ -99,5 +133,5 @@ internal object OpenAiChatTokenEstimate {
         return tokens.toInt()
     }
 
-    private data class Sanitized(val value: JsonElement, val imageTokens: Long)
+    private data class Sanitized(val value: JsonElement, val mediaTokens: Long)
 }
