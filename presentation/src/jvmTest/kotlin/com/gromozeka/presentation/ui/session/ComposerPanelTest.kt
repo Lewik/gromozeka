@@ -1,15 +1,17 @@
 package com.gromozeka.presentation.ui.session
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-
 import androidx.compose.foundation.layout.*
 import com.gromozeka.presentation.ui.GromozekaTheme
 import com.gromozeka.presentation.ui.NavigationControlDefaults
 import com.gromozeka.presentation.ui.UiDensity
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -20,6 +22,7 @@ import com.gromozeka.domain.model.Conversation
 import com.gromozeka.domain.model.MessageInstructionGroup
 import com.gromozeka.domain.model.MessageDelivery
 import com.gromozeka.presentation.services.*
+import com.gromozeka.presentation.services.theming.data.LightTheme
 import com.gromozeka.presentation.ui.AgentMentionCandidate
 import com.gromozeka.presentation.ui.ClientPlatform
 import com.gromozeka.presentation.ui.UiTestTag
@@ -289,6 +292,33 @@ class ComposerPanelTest {
         toggle.performClick()
         onNodeWithTag("lamp-open-details").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick) { it() }
         toggle.assertIsSelected()
+    }
+
+    @Test
+    fun sidePanelToggleRetainsIconContrastInLightTheme() = runComposeUiTest {
+        setContent {
+            GromozekaTheme(currentTheme = LightTheme()) {
+                Box(
+                    Modifier.size(NavigationControlDefaults.size).background(MaterialTheme.colorScheme.surface)
+                        .testTag("light-side-panel-toggle"),
+                ) {
+                    SidePanelToggle(panelVisible = true, onTogglePanel = {})
+                }
+            }
+        }
+
+        val pixels = onNodeWithTag("light-side-panel-toggle").captureToImage().toPixelMap()
+        val backgroundLuminance = pixels[0, 0].luminance()
+        var strongestContrast = 1f
+        for (x in 0 until pixels.width) {
+            for (y in 0 until pixels.height) {
+                val pixelLuminance = pixels[x, y].luminance()
+                val contrast = (maxOf(backgroundLuminance, pixelLuminance) + 0.05f) /
+                    (minOf(backgroundLuminance, pixelLuminance) + 0.05f)
+                strongestContrast = maxOf(strongestContrast, contrast)
+            }
+        }
+        assertTrue(strongestContrast >= 3f, "Light-theme side-panel arrow contrast was $strongestContrast")
     }
 
     @Test

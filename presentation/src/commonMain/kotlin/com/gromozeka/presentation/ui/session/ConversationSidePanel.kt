@@ -1,6 +1,5 @@
 package com.gromozeka.presentation.ui.session
 
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 
 import androidx.compose.foundation.background
@@ -60,8 +59,8 @@ internal fun SidePanelToggle(panelVisible: Boolean, onTogglePanel: () -> Unit) {
             selected = panelVisible,
             showIndication = false,
             colors = NavigationActionDefaults.colors(
-                contentColor = Color.White,
-                selectedContentColor = Color.White,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                selectedContentColor = MaterialTheme.colorScheme.onSurface,
             ),
             modifier = Modifier.size(NavigationControlDefaults.size).testTag("side-panel-toggle"),
         ) {
