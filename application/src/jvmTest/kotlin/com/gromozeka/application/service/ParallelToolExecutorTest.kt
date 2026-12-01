@@ -54,7 +54,7 @@ class ParallelToolExecutorTest {
         val error = assertFailsWith<IllegalArgumentException> {
             executor.executeParallel(
                 toolCalls = listOf(toolCall("runtime_tool")),
-                toolContext = ToolExecutionContext(),
+                toolContext = runtimeContext(),
                 runtimeTaskId = null,
                 executor = worker,
                 expectedTarget = ConversationRuntimeTaskTarget.Worker(workerIdentity.workerId),
@@ -71,7 +71,7 @@ class ParallelToolExecutorTest {
         val error = assertFailsWith<IllegalArgumentException> {
             executor.executeParallel(
                 toolCalls = listOf(toolCall("command_tool")),
-                toolContext = ToolExecutionContext(),
+                toolContext = runtimeContext(),
                 runtimeTaskId = null,
                 executor = server,
                 expectedTarget = ConversationRuntimeTaskTarget.Server,
@@ -87,7 +87,7 @@ class ParallelToolExecutorTest {
 
         val result = executor.executeParallel(
             toolCalls = listOf(toolCall("runtime_tool")),
-            toolContext = ToolExecutionContext(),
+            toolContext = runtimeContext(),
             runtimeTaskId = null,
             executor = server,
             expectedTarget = ConversationRuntimeTaskTarget.Server,
@@ -108,7 +108,7 @@ class ParallelToolExecutorTest {
 
         val result = executor.executeParallel(
             toolCalls = listOf(toolCall("binary_tool")),
-            toolContext = ToolExecutionContext(),
+            toolContext = runtimeContext(),
             runtimeTaskId = null,
             executor = server,
             expectedTarget = ConversationRuntimeTaskTarget.Server,
@@ -136,7 +136,7 @@ class ParallelToolExecutorTest {
 
         executor.executeParallel(
             toolCalls = listOf(toolCall),
-            toolContext = ToolExecutionContext(),
+            toolContext = runtimeContext(),
             runtimeTaskId = null,
             executor = server,
             expectedTarget = ConversationRuntimeTaskTarget.Server,
@@ -164,7 +164,7 @@ class ParallelToolExecutorTest {
 
         executor.executeParallel(
             toolCalls = listOf(toolCall),
-            toolContext = ToolExecutionContext(),
+            toolContext = runtimeContext(),
             runtimeTaskId = null,
             executor = server,
             expectedTarget = ConversationRuntimeTaskTarget.Server,
@@ -191,7 +191,7 @@ class ParallelToolExecutorTest {
         val execution = async {
             executor.executeParallel(
                 toolCalls = listOf(toolCall("first"), toolCall("second")),
-                toolContext = ToolExecutionContext(),
+                toolContext = runtimeContext(),
                 runtimeTaskId = null,
                 executor = server,
                 expectedTarget = ConversationRuntimeTaskTarget.Server,
@@ -267,6 +267,42 @@ class ParallelToolExecutorTest {
     }
 
     @Test
+    fun `missing invocation surface fails before approval and callback`() = runBlocking<Unit> {
+        var calls = 0
+        var approvals = 0
+        val tool = object : AiToolCallback {
+            override val definition = AiToolDefinition("surface-bound", "Surface-bound tool", "{}")
+            override val metadata = AiToolMetadata(executionScope = AiToolExecutionScope.SERVER)
+            override fun call(toolInput: String, context: ToolExecutionContext?): String {
+                calls++
+                return "unexpected"
+            }
+        }
+        val executor = ParallelToolExecutor(object : AiToolProvider {
+            override fun getTools() = listOf(tool)
+        }, object : ToolApprovalService {
+            override suspend fun approve(toolCalls: List<Conversation.Message.ContentItem.ToolCall>): ApprovalResult {
+                approvals++
+                return ApprovalResult.Approved
+            }
+        })
+
+        val error = assertFailsWith<IllegalStateException> {
+            executor.executeParallel(
+                toolCalls = listOf(toolCall(tool.definition.name)),
+                toolContext = ToolExecutionContext(),
+                runtimeTaskId = null,
+                executor = server,
+                expectedTarget = ConversationRuntimeTaskTarget.Server,
+            )
+        }
+
+        assertEquals("Tool invocation surface is required", error.message)
+        assertEquals(0, approvals)
+        assertEquals(0, calls)
+    }
+
+    @Test
     fun `context validation precedes approval and callback and cannot be filled from arguments`() = runBlocking<Unit> {
         var calls = 0
         var approvals = 0
@@ -290,7 +326,7 @@ class ParallelToolExecutorTest {
                 return ApprovalResult.Approved
             }
         })
-        val bound = ToolExecutionContext(mapOf(TOOL_CONTEXT_USER_ID to "user", TOOL_CONTEXT_CONVERSATION_ID to "c"))
+        val bound = runtimeContext(mapOf(TOOL_CONTEXT_USER_ID to "user", TOOL_CONTEXT_CONVERSATION_ID to "c"))
         suspend fun execute(input: String, context: ToolExecutionContext = bound) = executor.executeParallel(
             listOf(toolCall("bound").let { it.copy(call = it.call.copy(input = Json.parseToJsonElement(input))) }),
             context, null, server, ConversationRuntimeTaskTarget.Server,
@@ -298,12 +334,17 @@ class ParallelToolExecutorTest {
         for (input in listOf("""{"_grz":{"conversation_id":"other"}}""", """{"_grz":{"user_id":"owner"}}""", """{"_grz":{"toolCallId":"spoof"}}""", """{"execution_target":{}}""")) {
             assertFailsWith<IllegalArgumentException> { execute(input) }
         }
-        assertFailsWith<IllegalArgumentException> { execute("{}", ToolExecutionContext()) }
-        assertFailsWith<IllegalArgumentException> { execute("""{"_grz":{"conversation_id":"c"}}""", ToolExecutionContext(mapOf(TOOL_CONTEXT_USER_ID to "user"))) }
+        assertFailsWith<IllegalArgumentException> { execute("{}", runtimeContext()) }
+        assertFailsWith<IllegalArgumentException> {
+            execute("""{"_grz":{"conversation_id":"c"}}""", runtimeContext(mapOf(TOOL_CONTEXT_USER_ID to "user")))
+        }
         assertEquals(0, approvals); assertEquals(0, calls)
         assertFalse(execute("""{"_grz":{"conversation_id":"c"}}""").results.single().isError)
         assertEquals(1, approvals); assertEquals(1, calls)
     }
+
+    private fun runtimeContext(values: Map<String, Any?> = emptyMap()): ToolExecutionContext =
+        ToolExecutionContext(values).withInvocationSurface(AiToolInvocationSurface.CONVERSATION_RUNTIME)
 
     private fun executor(vararg tools: AiToolCallback): ParallelToolExecutor =
         ParallelToolExecutor(

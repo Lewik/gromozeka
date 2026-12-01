@@ -77,6 +77,9 @@ fun ToolExecutionContext?.invocationSurfaceOrNull(): AiToolInvocationSurface? =
             ?: error("Unknown tool invocation surface")
     }
 
+fun ToolExecutionContext?.requiredInvocationSurface(): AiToolInvocationSurface =
+    invocationSurfaceOrNull() ?: error("Tool invocation surface is required")
+
 /** Server resolves this correlation against its stored request; it is not an actor assertion. */
 fun ToolExecutionContext.backgroundActivityLaunchReference(): com.gromozeka.domain.service.BackgroundActivityLaunchReference? =
     workerRequest?.let { request ->

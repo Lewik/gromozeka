@@ -20,6 +20,7 @@ import com.gromozeka.domain.service.DeclarativeStateChangePublisher
 import com.gromozeka.domain.service.DeclarativeStateKey
 import com.gromozeka.domain.service.NoOpDeclarativeStateChangePublisher
 import com.gromozeka.domain.tool.AI_TOOL_INVOCATION_CONTEXT_FIELD
+import com.gromozeka.domain.tool.AiToolInvocationSurface
 import com.gromozeka.domain.tool.TOOL_CONTEXT_TOOL_NAME
 import com.gromozeka.domain.tool.TOOL_CONTEXT_WORKER_ID
 import com.gromozeka.domain.tool.ToolExecutionContext
@@ -156,7 +157,7 @@ class McpServerManagementService(
                     TOOL_CONTEXT_WORKER_ID to server.config.workerId.value,
                     TOOL_CONTEXT_TOOL_NAME to toolName,
                 )
-            ),
+            ).withInvocationSurface(AiToolInvocationSurface.SYSTEM),
         )
         val result = execution.results.singleOrNull()
             ?: error("Browser Use probe returned ${execution.results.size} tool results")

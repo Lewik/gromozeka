@@ -9,7 +9,7 @@ import com.gromozeka.domain.service.ConversationRuntimeToolExecution
 import com.gromozeka.domain.service.ConversationRuntimeExecutorIdentity
 import com.gromozeka.domain.tool.AiToolCallback
 import com.gromozeka.domain.tool.AiToolInvocationSurface
-import com.gromozeka.domain.tool.invocationSurfaceOrNull
+import com.gromozeka.domain.tool.requiredInvocationSurface
 import com.gromozeka.domain.tool.parseInvocationInput
 import com.gromozeka.domain.tool.requireInvocationContext
 import com.gromozeka.domain.tool.AiToolExecutionScope
@@ -70,6 +70,7 @@ class ParallelToolExecutor(
         onToolExecutionChanged: suspend (ConversationRuntimeToolExecution) -> Unit = {},
     ): ToolExecutionResult {
         if (toolCalls.isEmpty()) return ToolExecutionResult(emptyList(), false)
+        val invocationSurface = toolContext.requiredInvocationSurface()
 
         require(expectedTarget.matches(executor)) {
             "Runtime task target $expectedTarget does not match executor $executor"
@@ -96,7 +97,7 @@ class ParallelToolExecutor(
             val invocation = callback.metadata.parseInvocationInput(
                 toolCall.call.input,
                 toolContext,
-                toolContext.invocationSurfaceOrNull() ?: AiToolInvocationSurface.CONVERSATION_RUNTIME,
+                invocationSurface,
             )
             require(!invocation.async) { "Async calls must be admitted through their durable conversation tool boundary" }
             invocation.requireResolvedSelectors(toolContext)
@@ -144,6 +145,7 @@ class ParallelToolExecutor(
                         toolCall = toolCall,
                         callbackMap = callbackMap,
                         toolContext = toolContext,
+                        invocationSurface = invocationSurface,
                         runtimeTaskId = runtimeTaskId,
                         executor = executor,
                         onToolExecutionChanged = onToolExecutionChanged,
@@ -168,6 +170,7 @@ class ParallelToolExecutor(
         toolCall: ContentItem.ToolCall,
         callbackMap: Map<String, AiToolCallback>,
         toolContext: ToolExecutionContext,
+        invocationSurface: AiToolInvocationSurface,
         runtimeTaskId: ConversationRuntimeTask.Id?,
         executor: ConversationRuntimeExecutorIdentity,
         onToolExecutionChanged: suspend (ConversationRuntimeToolExecution) -> Unit,
@@ -185,7 +188,15 @@ class ParallelToolExecutor(
                 startedAt = Clock.System.now(),
             )
             onToolExecutionChanged(started)
-            val result = executeSingleTool(toolCall, callbackMap, toolContext, resolvedSecrets, onStructuredContent, preapproved)
+            val result = executeSingleTool(
+                toolCall,
+                callbackMap,
+                toolContext,
+                invocationSurface,
+                resolvedSecrets,
+                onStructuredContent,
+                preapproved,
+            )
             onToolExecutionChanged(
                 started.copy(
                     status = if (result.isError) {
@@ -235,6 +246,7 @@ class ParallelToolExecutor(
         toolCall: ContentItem.ToolCall,
         callbackMap: Map<String, AiToolCallback>,
         toolContext: ToolExecutionContext,
+        invocationSurface: AiToolInvocationSurface,
         resolvedSecrets: Map<String, String>,
         onStructuredContent: (kotlinx.serialization.json.JsonObject) -> Unit,
         preapproved: Boolean,
@@ -244,7 +256,7 @@ class ParallelToolExecutor(
         val arguments = callbackMap.getValue(toolName).metadata.parseInvocationInput(
             toolCall.call.input,
             toolContext,
-            toolContext.invocationSurfaceOrNull() ?: AiToolInvocationSurface.CONVERSATION_RUNTIME,
+            invocationSurface,
         ).arguments.toString()
 
         log.debug { "Executing tool: $toolName (${toolCall.id.value})" }

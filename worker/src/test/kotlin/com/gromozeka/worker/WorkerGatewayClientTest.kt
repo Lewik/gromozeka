@@ -1,6 +1,8 @@
 package com.gromozeka.worker
 
 import com.gromozeka.domain.tool.AI_TOOL_INVOCATION_CONTEXT_FIELD
+import com.gromozeka.domain.tool.AiToolInvocationSurface
+import com.gromozeka.domain.tool.TOOL_CONTEXT_INVOCATION_SURFACE
 
 import com.gromozeka.application.service.AI_TOOL_EXECUTION_WORKER_ID_FIELD
 import com.gromozeka.application.service.AutoApproveToolApprovalService
@@ -267,7 +269,10 @@ class WorkerGatewayClientTest {
                     ),
                 )
             ),
-            toolContext = mapOf("context-key" to "context-value"),
+            toolContext = mapOf(
+                "context-key" to "context-value",
+                TOOL_CONTEXT_INVOCATION_SURFACE to AiToolInvocationSurface.SYSTEM.contextValue,
+            ),
         )
         return WorkerGatewayMessage.Request(
             id = requestId,
