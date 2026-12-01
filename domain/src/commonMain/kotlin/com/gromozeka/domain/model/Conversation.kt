@@ -15,6 +15,8 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlin.jvm.JvmInline
 
+private const val LEGACY_IMAGE_PIXEL_SIZE = 1000
+
 /**
  * Conversation containing threads and messages.
  *
@@ -512,11 +514,13 @@ data class Conversation(
              * Image content.
              *
              * @property source image source (base64, URL, or file reference)
+             * @property imageMetadata intrinsic pixel dimensions of the image sent to the model
              */
             @Serializable
             data class ImageItem(
                 val source: ImageSource,
-                override val state: BlockState = BlockState.COMPLETE
+                override val state: BlockState = BlockState.COMPLETE,
+                val imageMetadata: ImageMetadata = ImageMetadata(),
             ) : ContentItem()
 
             @Serializable
@@ -660,6 +664,16 @@ data class Conversation(
             val suggestedReplies: List<String> = emptyList(),
             val failedToParse: Boolean = false,
         )
+
+        @Serializable
+        data class ImageMetadata(
+            val pixelWidth: Int = LEGACY_IMAGE_PIXEL_SIZE,
+            val pixelHeight: Int = LEGACY_IMAGE_PIXEL_SIZE,
+        ) {
+            init {
+                require(pixelWidth > 0 && pixelHeight > 0) { "Image pixel dimensions must be positive" }
+            }
+        }
 
         /**
          * Image source reference.
