@@ -74,8 +74,10 @@ class TelegramRequestEnricher(
             imageTokens,
         ).toLong() +
             outputReserve + window / 20 + 2048
-        check(mandatory < window) { "Telegram invocation exceeds the model context budget" }
-        var remaining = minOf(window.toLong() * invocation.route.contextPercent / 100, window - mandatory)
+        var remaining = minOf(
+            window.toLong() * invocation.route.contextPercent / 100,
+            (window.toLong() - mandatory).coerceAtLeast(0),
+        )
         val selected = mutableListOf<Conversation.Message>()
         for (message in request.messages.filter {
             it.id !in ownMessageIds && it.role != Conversation.Message.Role.RUNTIME

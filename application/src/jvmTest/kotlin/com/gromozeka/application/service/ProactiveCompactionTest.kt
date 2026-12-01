@@ -165,6 +165,8 @@ class ProactiveCompactionTest {
         for (item in media) Fixture().use { f ->
             f.resolved = f.resolved.copy(modelConfiguration = f.resolved.modelConfiguration.copy(
                 compaction = f.resolved.modelConfiguration.compaction.copy(
+                    thresholdTokens = 1_000,
+                    proactiveThresholdTokens = null,
                     tokenCounting = AiModelConfiguration.TokenCounting(AiModelConfiguration.TokenCounting.Mode.LOCAL),
                 ),
             ))

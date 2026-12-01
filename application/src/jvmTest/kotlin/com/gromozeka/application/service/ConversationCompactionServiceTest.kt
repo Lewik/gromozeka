@@ -147,6 +147,19 @@ class ConversationCompactionServiceTest {
         assertEquals(0, f.textCompactionCalls + f.nativeCalls + f.commits)
     }
 
+    @Test fun `best effort estimate cannot block inference after one compaction`() = runBlocking {
+        val f = Fixture(1)
+        f.resolved = f.resolved.copy(modelConfiguration = f.resolved.modelConfiguration.copy(
+            compaction = f.resolved.modelConfiguration.compaction.copy(
+                tokenCounting = AiModelConfiguration.TokenCounting(AiModelConfiguration.TokenCounting.Mode.LOCAL),
+            ),
+        ))
+
+        assertNull(f.apply(alreadyCompacted = true))
+        assertEquals(0, f.inspections)
+        assertEquals(0, f.textCompactionCalls + f.nativeCalls + f.commits)
+    }
+
     @Test fun `measured append only continuation has no count call even near the threshold`() = runBlocking {
         val f = Fixture(150)
         f.withMeasurement()

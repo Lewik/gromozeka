@@ -156,14 +156,39 @@ class ConversationCompactionService internal constructor(
             }
         }
         if (occupied < threshold) return null
-        currentCoroutineContext().ensureActive()
-        beforeCommit()
-        check(!alreadyCompacted) {
-            "Context still exceeds compaction threshold after compaction ($occupied >= $threshold, ${inspection.precision}). Ordinary generation was not started."
+        // Local, calibrated and reference-model values schedule compaction but cannot prove that the target
+        // provider will reject the request. Only its own preflight count may enforce the threshold after that.
+        val authoritative = inspection.precision == AiContextInspection.Precision.PROVIDER_COUNT
+        if (alreadyCompacted) {
+            currentCoroutineContext().ensureActive()
+            beforeCommit()
+            if (!authoritative) {
+                log.info {
+                    "COMPACTION phase=proceed task=${task.id.value} reason=best_effort_after_compaction " +
+                        "inputTokens=$occupied threshold=$threshold precision=${inspection.precision}"
+                }
+                return null
+            }
+            error(
+                "Context still exceeds compaction threshold after compaction " +
+                    "($occupied >= $threshold, ${inspection.precision}). Ordinary generation was not started."
+            )
         }
         val window = CompactionHistoryWindow(sources)
         val prefix = window.prefix(toolPairs)
-        require(prefix.isNotEmpty()) { "Context exceeds the blocking threshold but all history is inside the retained 80000-character suffix; select older messages explicitly or adjust the threshold" }
+        if (prefix.isEmpty() && !authoritative) {
+            log.info {
+                "COMPACTION phase=proceed task=${task.id.value} reason=best_effort_without_compactable_prefix " +
+                    "inputTokens=$occupied threshold=$threshold precision=${inspection.precision}"
+            }
+            return null
+        }
+        require(prefix.isNotEmpty()) {
+            "Context exceeds the blocking threshold but all history is inside the retained 80000-character suffix; " +
+                "select older messages explicitly or adjust the threshold"
+        }
+        currentCoroutineContext().ensureActive()
+        beforeCommit()
         val started = System.nanoTime()
         log.info { "COMPACTION phase=start id=${checkpointId.value} mode=blocking inputTokens=$occupied sources=${prefix.size} retained=${sources.size - prefix.size}" }
         val pins = preparationScope.pinPrompts(conversation)

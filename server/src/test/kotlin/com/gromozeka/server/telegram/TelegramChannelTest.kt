@@ -405,6 +405,23 @@ class TelegramChannelTest {
 
             assertTrue(enriched.messages.single().content.contains(item))
         }
+
+        val old = textMessage("old-media-context", "Optional old context", Conversation.Message.Role.USER)
+        val root = textMessage("large-media", "", Conversation.Message.Role.USER).copy(content = listOf(
+            Conversation.Message.ContentItem.UserMessage("Inspect the attachment"),
+            media.last(),
+        ))
+        val smallWindow = model.copy(limits = AiModelSpec.Limits(
+            textGeneration = AiModelSpec.Limits.TextGeneration(5_000, 1_000),
+        ))
+        val enriched = enricher.materialize(
+            invocation().copy(rootMessageId = root.id),
+            smallWindow,
+            AiRuntimeRequest(emptyList(), listOf(old, root)),
+            setOf(root.id),
+        )
+
+        assertEquals(listOf(root.id), enriched.messages.map { it.id })
     }
 
     @Test fun `current turn Runtime messages keep the signed continuation prefix in chronological order`() {
