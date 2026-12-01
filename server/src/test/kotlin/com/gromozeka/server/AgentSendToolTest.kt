@@ -29,6 +29,18 @@ class AgentSendToolTest {
         assertTrue(tool.metadata.contextRequirements.required.containsAll(setOf(AiToolContextField.TOOL_CALL_ID, AiToolContextField.TARGET_MESSAGE)))
     }
 
+    @Test fun `external MCP groundwork identifies only send as structurally incomplete`() {
+        val unresolved = contributor.callbacks.associate { callback ->
+            callback.definition.name to callback.metadata.unresolvedRequiredContext(AiToolContextBindings.ExternalMcp)
+        }
+        assertEquals(setOf(AiToolContextField.TARGET_MESSAGE), unresolved.getValue("grz_agent_send"))
+        assertTrue(unresolved.filterKeys { it != "grz_agent_send" }.values.all { it.isEmpty() })
+        assertEquals(
+            emptySet(),
+            tool.metadata.unresolvedRequiredContext(AiToolContextBindings.ConversationRuntime),
+        )
+    }
+
     @Test fun `each mode reaches the service and only request returns an obligation id`(): Unit = runBlocking {
         Mockito.`when`(service.source(context)).thenReturn(source to actor)
         for ((wireMode, mode) in listOf("context_only" to AgentSendMode.CONTEXT_ONLY, "activate" to AgentSendMode.ACTIVATE, "request" to AgentSendMode.REQUEST)) {

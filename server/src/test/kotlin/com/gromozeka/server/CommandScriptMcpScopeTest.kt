@@ -23,9 +23,12 @@ class CommandScriptMcpScopeTest {
         val catalog = f.service.list(caller)
         assertEquals(listOf("scoped"), catalog.map { it.name })
         val properties = Json.parseToJsonElement(catalog.single().inputSchema).jsonObject.getValue("properties").jsonObject
-        assertEquals(setOf("async"), properties.getValue("_grz").jsonObject.getValue("properties").jsonObject.keys, "Only async is selectable; script identity remains Server-bound")
+        assertFalse("_grz" in properties, "Script identity is Server-bound and durable async is unavailable")
         assertFalse(f.service.call(caller, "scoped", buildJsonObject {}).isError)
         assertFalse(f.service.call(caller, "scoped", buildJsonObject { put("_grz", buildJsonObject {}) }).isError)
+        assertTrue(f.service.call(caller, "scoped", buildJsonObject {
+            put("_grz", buildJsonObject { put("async", true) })
+        }).isError)
         assertTrue(f.service.call(caller, "forbidden", buildJsonObject {}).isError)
         for (field in listOf("agent_id", "conversation_id", "project_id")) {
             assertTrue(f.service.call(caller, "scoped", buildJsonObject {
@@ -39,6 +42,7 @@ class CommandScriptMcpScopeTest {
             assertEquals(f.project.id.value, context.getString(TOOL_CONTEXT_PROJECT_ID))
             assertEquals(f.conversation.id.value, context.getString(TOOL_CONTEXT_CONVERSATION_ID))
             assertEquals(f.conversation.currentThread.value, context.getString(TOOL_CONTEXT_THREAD_ID))
+            assertEquals(AiToolInvocationSurface.COMMAND_SCRIPT, context.invocationSurfaceOrNull())
         }
     }
 
@@ -84,6 +88,7 @@ class CommandScriptMcpScopeTest {
         assertFalse(f.service.call(caller, "optional", buildJsonObject {}).isError)
         assertNull(observed?.getString(TOOL_CONTEXT_AGENT_DEFINITION_ID))
         assertEquals(f.user.id.value, observed?.getString(TOOL_CONTEXT_USER_ID))
+        assertEquals(AiToolInvocationSurface.COMMAND_SCRIPT, observed.invocationSurfaceOrNull())
     }
 
     @Test fun `nested Worker dispatch retains the original calling Agent without SDK selectors`() = runBlocking<Unit> {
@@ -103,8 +108,11 @@ class CommandScriptMcpScopeTest {
         }
         assertEquals(f.agent.id.value, observed?.getString(TOOL_CONTEXT_AGENT_DEFINITION_ID))
         assertEquals(f.user.id.value, observed?.getString(TOOL_CONTEXT_USER_ID))
+        assertEquals(AiToolInvocationSurface.COMMAND_SCRIPT, observed.invocationSurfaceOrNull())
         assertEquals(f.conversation.id.value, observed?.getString(TOOL_CONTEXT_CONVERSATION_ID))
         assertEquals(f.agent.id.value, f.received.single().toolContext[TOOL_CONTEXT_AGENT_DEFINITION_ID])
+        assertEquals(AiToolInvocationSurface.COMMAND_SCRIPT.contextValue,
+            f.received.single().toolContext[TOOL_CONTEXT_INVOCATION_SURFACE])
         assertEquals(f.user.id, f.records.records.values.single().actorUserId)
     }
 

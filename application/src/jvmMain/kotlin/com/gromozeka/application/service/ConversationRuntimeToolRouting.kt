@@ -13,6 +13,7 @@ import com.gromozeka.domain.service.WorkspaceDomainService
 import com.gromozeka.domain.service.WorkerAccessDeniedException
 import com.gromozeka.domain.service.WorkerAccessService
 import com.gromozeka.domain.tool.AiToolExecutionScope
+import com.gromozeka.domain.tool.AiToolInvocationSurface
 import com.gromozeka.domain.tool.AiToolExecutionTarget
 import com.gromozeka.domain.tool.ToolExecutionContext
 import com.gromozeka.domain.tool.TOOL_CONTEXT_CONVERSATION_ID
@@ -71,11 +72,15 @@ class ConversationRuntimeToolRoutingService(
             }
 
             try {
-                entry.descriptor.metadata.parseInvocationInput(toolCall.call.input, ToolExecutionContext(mapOf(
-                    TOOL_CONTEXT_CONVERSATION_ID to conversation.id.value,
-                    TOOL_CONTEXT_PROJECT_ID to project.id.value,
-                    TOOL_CONTEXT_THREAD_ID to conversation.currentThread.value,
-                )))
+                entry.descriptor.metadata.parseInvocationInput(
+                    toolCall.call.input,
+                    ToolExecutionContext(mapOf(
+                        TOOL_CONTEXT_CONVERSATION_ID to conversation.id.value,
+                        TOOL_CONTEXT_PROJECT_ID to project.id.value,
+                        TOOL_CONTEXT_THREAD_ID to conversation.currentThread.value,
+                    )),
+                    AiToolInvocationSurface.CONVERSATION_RUNTIME,
+                )
             } catch (error: IllegalArgumentException) {
                 errors += toolCall.routingError(error.message ?: "Invalid invocation context")
                 return@forEach
@@ -335,7 +340,13 @@ class ConversationRuntimeToolRoutingService(
         toolCall: Conversation.Message.ContentItem.ToolCall,
         entry: DistributedAiTool,
         errors: MutableList<ConversationRuntimeToolRoutingError>,
-    ): AiToolExecutionTarget? = runCatching { entry.descriptor.metadata.parseInvocationInput(toolCall.call.input).executionTarget }
+    ): AiToolExecutionTarget? = runCatching {
+        entry.descriptor.metadata.parseInvocationInput(
+            toolCall.call.input,
+            null,
+            AiToolInvocationSurface.CONVERSATION_RUNTIME,
+        ).executionTarget
+    }
         .getOrElse { error ->
             errors += toolCall.routingError(error.message ?: "Invalid execution target.")
             null

@@ -170,7 +170,9 @@ class AsyncWorkerRoundtripTest {
             ContentItem.ToolCall(origin.sourceToolCallId, ContentItem.ToolCall.Data("callback", buildJsonObject { put("_grz", buildJsonObject { put("async", true); put("workspace_mount_id", "mount") }) })),
             target, mapOf(TOOL_CONTEXT_USER_ID to "actor", TOOL_CONTEXT_PROJECT_ID to "project", TOOL_CONTEXT_CONVERSATION_ID to "conversation",
                 TOOL_CONTEXT_THREAD_ID to "thread", TOOL_CONTEXT_AGENT_DEFINITION_ID to "agent", "toolCallId" to "call",
-                TOOL_CONTEXT_WORKER_ID to "worker", TOOL_CONTEXT_WORKSPACE_ID to "workspace", TOOL_CONTEXT_WORKSPACE_MOUNT_ID to "mount", TOOL_CONTEXT_WORKSPACE_ROOT_PATH to "/captured-checkout"))
+                TOOL_CONTEXT_WORKER_ID to "worker", TOOL_CONTEXT_WORKSPACE_ID to "workspace", TOOL_CONTEXT_WORKSPACE_MOUNT_ID to "mount",
+                TOOL_CONTEXT_WORKSPACE_ROOT_PATH to "/captured-checkout",
+                TOOL_CONTEXT_INVOCATION_SURFACE to AiToolInvocationSurface.CONVERSATION_RUNTIME.contextValue))
         @Volatile var operation = AsyncToolOperation(AsyncToolOperation.Id("operation"), invocation, now, AsyncToolOperation.Phase.CLAIMED,
             acknowledgedAt = now, claimedAt = now, executorSessionId = owner, claimGeneration = 1, leaseDeadline = now + 30.seconds)
         val records = TestWorkerRequestRepository()

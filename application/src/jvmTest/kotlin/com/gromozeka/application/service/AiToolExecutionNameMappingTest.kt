@@ -1,6 +1,7 @@
 package com.gromozeka.application.service
 
 import com.gromozeka.domain.tool.AI_TOOL_INVOCATION_CONTEXT_FIELD
+import com.gromozeka.domain.tool.AiToolInvocationSurface
 import com.gromozeka.domain.tool.parseInvocationInput
 
 import com.gromozeka.domain.model.Conversation
@@ -37,7 +38,11 @@ class AiToolExecutionNameMappingTest {
         assertEquals(
             buildJsonObject { put("query", "original body") },
             com.gromozeka.domain.tool.AiToolMetadata(executionScope = com.gromozeka.domain.tool.AiToolExecutionScope.WORKER)
-                .parseInvocationInput(translated.call.input).arguments,
+                .parseInvocationInput(
+                    translated.call.input,
+                    null,
+                    AiToolInvocationSurface.CONVERSATION_RUNTIME,
+                ).arguments,
         )
     }
 

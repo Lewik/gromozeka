@@ -20,6 +20,7 @@ import com.gromozeka.domain.service.WorkspaceDomainService
 import com.gromozeka.domain.service.WorkerAccessService
 import com.gromozeka.domain.service.WorkerToolExecutionClient
 import com.gromozeka.domain.service.ConversationRuntimeWorkerTargetResolver
+import com.gromozeka.domain.tool.AiToolInvocationSurface
 import com.gromozeka.domain.tool.TOOL_CONTEXT_AGENT_DEFINITION_ID
 import com.gromozeka.domain.tool.TOOL_CONTEXT_CONVERSATION_ID
 import com.gromozeka.domain.tool.TOOL_CONTEXT_MEMORY_RESULT_DELIVERY
@@ -97,7 +98,7 @@ class ConversationToolExecutionTaskService(
                     )
                 },
                 modelVisibleToolNames = payload.modelVisibleToolNames.toSet(),
-            )
+            ).withInvocationSurface(AiToolInvocationSurface.CONVERSATION_RUNTIME)
             val toolContextsByTarget = mutableMapOf<ConversationRuntimeTaskTarget, ToolExecutionContext>()
             payload.executionTargetsByCallId.values.distinct().forEach { target ->
                 toolContextsByTarget[target] = prepareToolContext(

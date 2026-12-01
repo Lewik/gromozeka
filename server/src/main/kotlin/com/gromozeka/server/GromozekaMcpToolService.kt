@@ -18,8 +18,6 @@ import kotlinx.serialization.json.*
 import org.springframework.stereotype.Service
 import java.util.Base64
 
-private class AsyncOriginRequiredException : IllegalArgumentException()
-
 /** HTTP adapter over the native catalog/dispatch, not an Engine turn or another tool registry. */
 @Service
 internal class GromozekaMcpToolService(
@@ -33,18 +31,18 @@ internal class GromozekaMcpToolService(
     private val targets: ConversationRuntimeWorkerTargetResolver,
     private val workers: WorkerToolExecutionClient,
 ) {
-    suspend fun list(caller: AuthenticatedMcpCaller): List<AiToolDefinition> = currentTools(caller).map { entry ->
-        entry.descriptor.withInvocationContext(if (caller is AuthenticatedMcpCaller.CommandScript)
-            AiToolContextBindings(setOf(AiToolContextField.USER, AiToolContextField.PROJECT,
-                AiToolContextField.CONVERSATION, AiToolContextField.AGENT))
-            else AiToolContextBindings(setOf(AiToolContextField.USER)))
-            .definition.copy(
+    suspend fun list(caller: AuthenticatedMcpCaller): List<AiToolDefinition> {
+        val surface = caller.invocationSurface()
+        val bindings = caller.contextBindings()
+        return currentTools(caller).map { entry ->
+            entry.descriptor.withInvocationContext(surface, bindings).definition.copy(
                 name = entry.contract.modelName,
                 description = entry.contract.descriptor.definition.description +
                     if (entry.workerIds.isEmpty()) "" else "\nCompatible Workers: " +
                         entry.workerIds.map { it.value }.sorted().joinToString(", ") +
                         ". Select an exact Worker or workspace mount; no automatic fallback.",
             )
+        }
     }
 
     suspend fun call(caller: AuthenticatedMcpCaller, name: String, arguments: JsonObject): AiToolCallResult = try {
@@ -52,14 +50,12 @@ internal class GromozekaMcpToolService(
         require("_context" !in arguments) { "Untrusted context is not accepted" }
         // Fresh identity, advertisements and contract: a listed tool is not a durable permission grant.
         val actor = requireNotNull(users.findActiveById(caller.user.id)) { "User unavailable" }
+        val surface = caller.invocationSurface()
         val entry = currentTools(caller).singleOrNull { it.contract.modelName == name }
             ?: error("Tool unavailable")
         if (entry.descriptor.metadata.accessPolicy == AiToolAccessPolicy.SERVER_OWNER && actor.role != User.Role.OWNER) {
             failure("forbidden", "Server owner permission is required")
         } else {
-            if ((arguments[AI_TOOL_INVOCATION_CONTEXT_FIELD] as? JsonObject)?.get("async") == JsonPrimitive(true)) {
-                throw AsyncOriginRequiredException()
-            }
             val callId = ContentItem.ToolCall.Id(uuid7())
             val script = (caller as? AuthenticatedMcpCaller.CommandScript)?.principal
             if (script != null && script.agentDefinitionId == null) {
@@ -74,8 +70,8 @@ internal class GromozekaMcpToolService(
                     put(TOOL_CONTEXT_CONVERSATION_ID, script.conversationId.value)
                     script.agentDefinitionId?.let { put(TOOL_CONTEXT_AGENT_DEFINITION_ID, it.value) }
                 }
-            })
-            val resolved = contexts.resolve(entry.descriptor, arguments, actor.id, binding)
+            }).withInvocationSurface(surface)
+            val resolved = contexts.resolve(entry.descriptor, arguments, actor.id, surface, binding)
             resolved.context.getString(TOOL_CONTEXT_AGENT_DEFINITION_ID)?.let { id ->
                 val agent = requireNotNull(agents.findById(AgentDefinition.Id(id))) { "Agent unavailable" }
                 require(agent.toolAccess.allows(entry.contract)) { "Tool unavailable to selected agent" }
@@ -121,8 +117,6 @@ internal class GromozekaMcpToolService(
         }
     } catch (cancelled: CancellationException) {
         throw cancelled
-    } catch (_: AsyncOriginRequiredException) {
-        failure("async_origin_required", "Async execution requires a durable conversation tool call and its persisted acknowledgement. This HTTP entry point does not provide that identity; the tool was not executed.")
     } catch (pending: WorkerRequestPendingException) {
         val status = buildJsonObject {
             put("status", "PENDING"); put("request_id", pending.requestId)
@@ -154,6 +148,14 @@ internal class GromozekaMcpToolService(
         return AiToolCallResult(content = listOf(AiToolResult.Text(value.toString())), structuredContent = value, isError = true)
     }
 }
+
+private fun AuthenticatedMcpCaller.invocationSurface(): AiToolInvocationSurface =
+    if (this is AuthenticatedMcpCaller.CommandScript) AiToolInvocationSurface.COMMAND_SCRIPT
+    else AiToolInvocationSurface.EXTERNAL_MCP
+
+private fun AuthenticatedMcpCaller.contextBindings(): AiToolContextBindings =
+    if (this is AuthenticatedMcpCaller.CommandScript) AiToolContextBindings.CommandScript
+    else AiToolContextBindings.ExternalMcp
 
 /** The retired memory-specific HTTP adapter/configuration cannot reopen publication. Native memory is untouched. */
 internal fun isMcpExposed(descriptor: AiToolDescriptor): Boolean =

@@ -16,9 +16,9 @@ class GromozekaMcpToolServiceTest {
         f.advertise(mcpTestTool("read", AiToolExecutionScope.WORKSPACE), mcpTestTool("screen", AiToolExecutionScope.WORKER))
         val listed = f.service.list(f.caller).associateBy { it.name }
         fun fields(name: String) = Json.parseToJsonElement(listed.getValue(name).inputSchema).jsonObject.getValue("properties").jsonObject
-        assertEquals(setOf("async"), fields("ordinary").getValue("_grz").jsonObject.getValue("properties").jsonObject.keys)
+        assertFalse("_grz" in fields("ordinary"))
         val renameEnvelope = fields("rename").getValue("_grz").jsonObject
-        assertEquals(setOf("async", "conversation_id"), renameEnvelope.getValue("properties").jsonObject.keys)
+        assertEquals(setOf("conversation_id"), renameEnvelope.getValue("properties").jsonObject.keys)
         assertEquals(JsonArray(listOf(JsonPrimitive("conversation_id"))), renameEnvelope.getValue("required").jsonArray)
         val fileEnvelope = fields("read").getValue("_grz").jsonObject
         assertTrue("workspace_mount_id" in fileEnvelope.getValue("properties").jsonObject)
@@ -31,13 +31,20 @@ class GromozekaMcpToolServiceTest {
         assertEquals(4, f.contractRepository.findAll().size)
     }
 
-    @Test fun `external async without a durable model origin fails explicitly before effects`() = runBlocking<Unit> {
+    @Test fun `external MCP neither advertises nor accepts durable async`() = runBlocking<Unit> {
         var effects = 0
         val callback = mcpTestTool("ordinary") { _, _ -> effects++; AiToolCallResult(listOf(AiToolResult.Text("must not run"))) }
         val f = UnifiedMcpTestFixture(mcpTestProvider(callback)).initialize()
-        val result = f.service.call(f.caller, "ordinary", buildJsonObject { put("_grz", buildJsonObject { put("async", true) }) })
-        assertTrue(result.isError)
-        assertEquals("async_origin_required", result.structuredContent?.get("error")?.jsonObject?.get("code")?.jsonPrimitive?.content)
+        val listedProperties = Json.parseToJsonElement(f.service.list(f.caller).single().inputSchema).jsonObject
+            .getValue("properties").jsonObject
+        assertFalse("_grz" in listedProperties)
+        for (value in listOf(false, true)) {
+            val result = f.service.call(f.caller, "ordinary", buildJsonObject {
+                put("_grz", buildJsonObject { put("async", value) })
+            })
+            assertTrue(result.isError)
+            assertEquals("invocation_failed", result.structuredContent?.get("error")?.jsonObject?.get("code")?.jsonPrimitive?.content)
+        }
         assertEquals(0, effects)
         assertTrue(f.records.records.isEmpty())
         Mockito.verifyNoInteractions(f.coordinator, f.namedSecrets)
@@ -55,7 +62,7 @@ class GromozekaMcpToolServiceTest {
             }
             val result = f.service.call(f.caller, "ordinary", input)
             assertTrue(result.isError)
-            assertEquals("async_origin_required", result.structuredContent?.get("error")?.jsonObject?.get("code")?.jsonPrimitive?.content)
+            assertEquals("invocation_failed", result.structuredContent?.get("error")?.jsonObject?.get("code")?.jsonPrimitive?.content)
         }
         assertEquals(0, effects)
         assertTrue(f.records.records.isEmpty())
@@ -78,6 +85,7 @@ class GromozekaMcpToolServiceTest {
         assertEquals(f.conversation.currentThread.value, context?.getString(TOOL_CONTEXT_THREAD_ID))
         assertEquals(f.project.id.value, context?.getString(TOOL_CONTEXT_PROJECT_ID))
         assertNotNull(context?.getString("toolCallId"))
+        assertEquals(AiToolInvocationSurface.EXTERNAL_MCP, context.invocationSurfaceOrNull())
         assertNull(context?.getString(TOOL_CONTEXT_AGENT_DEFINITION_ID))
         assertNull(context?.getString(TOOL_CONTEXT_WORKSPACE_MOUNT_ID))
         assertTrue(f.records.records.isEmpty())
@@ -103,8 +111,11 @@ class GromozekaMcpToolServiceTest {
         assertEquals(f.mount.rootPath, context?.getString(TOOL_CONTEXT_WORKSPACE_ROOT_PATH))
         assertEquals(f.mount.id.value, context?.getString(TOOL_CONTEXT_WORKSPACE_MOUNT_ID))
         assertEquals(f.user.id.value, context?.getString(TOOL_CONTEXT_USER_ID))
+        assertEquals(AiToolInvocationSurface.EXTERNAL_MCP, context.invocationSurfaceOrNull())
         assertNull(context?.getString(TOOL_CONTEXT_CONVERSATION_ID))
         val request = f.received.single()
+        assertEquals(AiToolInvocationSurface.EXTERNAL_MCP.contextValue,
+            request.toolContext[TOOL_CONTEXT_INVOCATION_SURFACE])
         assertEquals(f.identity.workerId, request.executionTarget.workerId)
         val expected = Json.parseToJsonElement(request.toolContext.getValue(com.gromozeka.application.service.EXPECTED_TOOL_FINGERPRINTS_CONTEXT_KEY)).jsonObject
         assertEquals(JsonPrimitive(AiToolDescriptor(tool.definition, tool.metadata).contractFingerprint()), expected[request.toolCalls.single().id.value])
