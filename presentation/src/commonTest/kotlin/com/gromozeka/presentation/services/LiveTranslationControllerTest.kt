@@ -1,9 +1,6 @@
 package com.gromozeka.presentation.services
 
-import com.gromozeka.client.LiveInterpreterClient
-import com.gromozeka.client.LiveInterpreterRemoteSession
-import com.gromozeka.domain.model.ai.AiModelConfiguration
-import com.gromozeka.domain.model.ai.AiRuntimeSelection
+import com.gromozeka.client.LiveTranslationClient
 import com.gromozeka.presentation.services.translation.localizedText
 import com.gromozeka.remote.protocol.LiveTextTranslatedResponse
 import com.gromozeka.remote.protocol.TranslateLiveTextRequest
@@ -335,7 +332,7 @@ class LiveTranslationControllerTest {
         assertEquals(original, blocks.joinToString("") { it.text })
     }
 
-    private class FakeClient : LiveInterpreterClient {
+    private class FakeClient : LiveTranslationClient {
         val requests = mutableListOf<TranslateLiveTextRequest>()
         var gate: CompletableDeferred<Unit>? = null
         var failLanguage: String? = null
@@ -343,11 +340,6 @@ class LiveTranslationControllerTest {
         var timeout = false
         var active = 0
         var maximumActive = 0
-        override suspend fun start(
-            languages: List<String>,
-            selection: AiRuntimeSelection,
-            nativeTranslationLanguage: String?,
-        ): LiveInterpreterRemoteSession = error("Unexpected ASR start")
         override suspend fun translate(request: TranslateLiveTextRequest): LiveTextTranslatedResponse {
             requests += request
             active += 1

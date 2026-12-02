@@ -195,7 +195,7 @@ class LiveInterpreterApplicationService(
             var failure: Exception? = null
             try {
                 val selection = request.transcriptionRuntimeSelection
-                    ?: aiConfigurationProvider.runtimeSelectionFor(AiRuntimeAssignment.Purpose.LIVE_TRANSCRIPTION)
+                    ?: aiConfigurationProvider.runtimeSelectionFor(AiRuntimeAssignment.Purpose.REALTIME_TRANSCRIPTION)
                 val connection = transcriptionProvider.open(
                     owner.userId.value, selection, request.languages, request.nativeTranslationLanguage,
                 )

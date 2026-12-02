@@ -87,7 +87,7 @@ class OpenAiLiveTranscriptionProvider(
             languages = languages,
             httpSettings = SdkHttpSupport.settings(runtime.connection),
         )
-        val admitted = admission.openSession(runtime.modelConfiguration, "LIVE_TRANSCRIPTION")
+        val admitted = admission.openSession(runtime.modelConfiguration, "REALTIME_TRANSCRIPTION")
         val session = OpenAiLiveTranscriptionSession(configuration, userStableId, admitted)
         try {
             session.start()

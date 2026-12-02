@@ -5,7 +5,8 @@ import com.gromozeka.client.RemoteConnectionState
 import com.gromozeka.client.RemoteClientPresentationService
 import com.gromozeka.client.RemoteDistributionService
 import com.gromozeka.client.RemoteDeviceConnectionClient
-import com.gromozeka.client.RemoteLiveInterpreterService
+import com.gromozeka.client.RemoteLiveTranslationService
+import com.gromozeka.client.RemoteRealtimeTranscriptionService
 import com.gromozeka.client.RemoteMemoryActionItemService
 import com.gromozeka.client.RemoteMcpServerService
 import com.gromozeka.client.RemotePersonalAccessTokenService
@@ -77,7 +78,8 @@ data class AppComponents(
     val securityAuditService: RemoteSecurityAuditService,
     val userDirectoryService: RemoteUserDirectoryService,
     val projectMembershipService: RemoteProjectMembershipService,
-    val liveInterpreterService: RemoteLiveInterpreterService,
+    val realtimeTranscriptionService: RemoteRealtimeTranscriptionService,
+    val liveTranslationService: RemoteLiveTranslationService,
     val clientSideSpeechToTextService: ClientSideSpeechToTextService,
     val pcmAudioStreamer: ClientPcmAudioStreamer,
     val globalHotkeyController: GlobalHotkeyController,

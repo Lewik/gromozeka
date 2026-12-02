@@ -1,29 +1,25 @@
 package com.gromozeka.client
 
+import com.gromozeka.domain.model.PcmAudioChunk
 import com.gromozeka.domain.model.ai.AiRuntimeSelection
 import com.gromozeka.domain.service.LiveTranscriptionException
-import com.gromozeka.domain.model.PcmAudioChunk
 import com.gromozeka.remote.protocol.ServerPayload
 import com.gromozeka.remote.protocol.StartLiveInterpreterRequest
-import com.gromozeka.remote.protocol.TranslateLiveTextRequest
-import com.gromozeka.remote.protocol.LiveTextTranslatedResponse
-import kotlinx.coroutines.withTimeout
 import com.gromozeka.shared.uuid.uuid7
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.receiveAsFlow
 
-interface LiveInterpreterClient {
+interface RealtimeTranscriptionClient {
     suspend fun start(
         languages: List<String>,
-        selection: AiRuntimeSelection,
+        selection: AiRuntimeSelection? = null,
         nativeTranslationLanguage: String? = null,
-    ): LiveInterpreterRemoteSession
-
-    suspend fun translate(request: TranslateLiveTextRequest): LiveTextTranslatedResponse
+        sessionId: String = uuid7(),
+    ): RealtimeTranscriptionRemoteSession
 }
 
-interface LiveInterpreterRemoteSession {
+interface RealtimeTranscriptionRemoteSession {
     val sessionId: String
     val events: Flow<ServerPayload>
     suspend fun sendAudioChunk(chunk: PcmAudioChunk)
@@ -31,49 +27,53 @@ interface LiveInterpreterRemoteSession {
     suspend fun close()
 }
 
-class RemoteLiveInterpreterService internal constructor(private val client: GromozekaWsClient) : LiveInterpreterClient {
-    override suspend fun translate(request: TranslateLiveTextRequest): LiveTextTranslatedResponse =
-        withTimeout(200_000) { client.requestTyped<TranslateLiveTextRequest, LiveTextTranslatedResponse>(request) }
-
+class RemoteRealtimeTranscriptionService internal constructor(
+    private val client: GromozekaWsClient,
+) : RealtimeTranscriptionClient {
     override suspend fun start(
         languages: List<String>,
-        selection: AiRuntimeSelection,
+        selection: AiRuntimeSelection?,
         nativeTranslationLanguage: String?,
-    ): LiveInterpreterRemoteSession {
+        sessionId: String,
+    ): RealtimeTranscriptionRemoteSession {
         val session = try {
-            client.startLiveInterpreter(StartLiveInterpreterRequest(
-                sessionId = uuid7(),
+            client.startRealtimeTranscription(StartLiveInterpreterRequest(
+                sessionId = sessionId,
                 languages = languages,
                 transcriptionRuntimeSelection = selection,
                 nativeTranslationLanguage = nativeTranslationLanguage,
             ))
         } catch (error: RemoteConnectionLostException) {
-            throw LiveTranscriptionException("Live connection to Gromozeka was lost", retryable = true, cause = error)
+            throw LiveTranscriptionException("Realtime connection to Gromozeka was lost", retryable = true, cause = error)
         }
-        return object : LiveInterpreterRemoteSession {
+        return object : RealtimeTranscriptionRemoteSession {
             private var stopped = false
             override val sessionId: String = session.sessionId
             override val events: Flow<ServerPayload> = session.channel.receiveAsFlow().catch { error ->
                 if (error is RemoteConnectionLostException) {
-                    throw LiveTranscriptionException("Live connection to Gromozeka was lost", retryable = true, cause = error)
+                    throw LiveTranscriptionException(
+                        "Realtime connection to Gromozeka was lost",
+                        retryable = true,
+                        cause = error,
+                    )
                 }
                 throw error
             }
 
             override suspend fun sendAudioChunk(chunk: PcmAudioChunk) =
-                client.sendLiveInterpreterAudioChunk(sessionId, chunk)
+                client.sendRealtimeTranscriptionAudioChunk(sessionId, chunk)
 
             override suspend fun stop() {
                 if (stopped) return
                 stopped = true
-                client.stopLiveInterpreter(sessionId)
+                client.stopRealtimeTranscription(sessionId)
             }
 
             override suspend fun close() {
                 try {
                     stop()
                 } finally {
-                    client.closeLiveInterpreterSession(sessionId)
+                    client.closeRealtimeTranscriptionSession(sessionId)
                 }
             }
         }

@@ -13,8 +13,9 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.runComposeUiTest
 import androidx.compose.ui.unit.dp
-import com.gromozeka.client.LiveInterpreterClient
-import com.gromozeka.client.LiveInterpreterRemoteSession
+import com.gromozeka.client.LiveTranslationClient
+import com.gromozeka.client.RealtimeTranscriptionClient
+import com.gromozeka.client.RealtimeTranscriptionRemoteSession
 import com.gromozeka.domain.model.AgentDefinition
 import com.gromozeka.domain.model.AiProvider
 import com.gromozeka.domain.model.SecretRef
@@ -61,7 +62,7 @@ class LiveTranslationScreenTest {
         lateinit var controller: LiveInterpreterController
         setContent {
             val scope = rememberCoroutineScope()
-            controller = remember { LiveInterpreterController(client, FakeMicrophone(), scope,
+            controller = remember { LiveInterpreterController(client, client, FakeMicrophone(), scope,
                 initialTranslationLanguages = listOf("en")) }
             DisposableEffect(controller) { onDispose { controller.cancel() } }
             TranslationProvider(Translation(BundledTranslations.english)) {
@@ -100,7 +101,7 @@ class LiveTranslationScreenTest {
         setContent {
             val scope = rememberCoroutineScope()
             controller = remember {
-                LiveInterpreterController(client, FakeMicrophone(), scope, initialNativeTranslationLanguage = "en")
+                LiveInterpreterController(client, client, FakeMicrophone(), scope, initialNativeTranslationLanguage = "en")
             }
             DisposableEffect(controller) { onDispose { controller.cancel() } }
             TranslationProvider(Translation(BundledTranslations.english)) {
@@ -146,7 +147,7 @@ class LiveTranslationScreenTest {
             val scope = rememberCoroutineScope()
             controller = remember {
                 LiveInterpreterController(
-                    FakeClient(), FakeMicrophone(), scope,
+                    FakeClient(), FakeClient(), FakeMicrophone(), scope,
                     initialTranslationLanguages = listOf("fil-PH"),
                     initialNativeTranslationLanguage = "fil-PH",
                 )
@@ -167,7 +168,7 @@ class LiveTranslationScreenTest {
         lateinit var controller: LiveInterpreterController
         setContent {
             val scope = rememberCoroutineScope()
-            controller = remember { LiveInterpreterController(FakeClient(), FakeMicrophone(), scope) }
+            controller = remember { LiveInterpreterController(FakeClient(), FakeClient(), FakeMicrophone(), scope) }
             DisposableEffect(controller) { onDispose { controller.cancel() } }
             TranslationProvider(Translation(BundledTranslations.english)) {
                 MaterialTheme { Box(Modifier.size(1_200.dp, 800.dp)) { LiveInterpreterScreen(controller, configuration) } }
@@ -184,7 +185,7 @@ class LiveTranslationScreenTest {
         lateinit var controller: LiveInterpreterController
         setContent {
             val scope = rememberCoroutineScope()
-            controller = remember { LiveInterpreterController(FakeClient(), FakeMicrophone(), scope) }
+            controller = remember { LiveInterpreterController(FakeClient(), FakeClient(), FakeMicrophone(), scope) }
             DisposableEffect(controller) { onDispose { controller.cancel() } }
             TranslationProvider(Translation(BundledTranslations.english)) {
                 MaterialTheme { Box(Modifier.size(1_200.dp, 800.dp)) { LiveInterpreterScreen(controller, configuration) } }
@@ -236,7 +237,7 @@ class LiveTranslationScreenTest {
         )
         val assignments = (required + AiRuntimeAssignment.Purpose.LIVE_TRANSLATION).map { purpose ->
             val selected = when {
-                soniox && purpose == AiRuntimeAssignment.Purpose.LIVE_TRANSCRIPTION -> sonioxModel.id
+                soniox && purpose == AiRuntimeAssignment.Purpose.REALTIME_TRANSCRIPTION -> sonioxModel.id
                 anthropicTranslation && purpose == AiRuntimeAssignment.Purpose.LIVE_TRANSLATION -> anthropicModel.id
                 else -> model.id
             }
@@ -269,7 +270,7 @@ class LiveTranslationScreenTest {
         }
     }
 
-    private class FakeClient : LiveInterpreterClient {
+    private class FakeClient : RealtimeTranscriptionClient, LiveTranslationClient {
         var output = Channel<ServerPayload>(Channel.UNLIMITED)
             private set
         val requests = mutableListOf<TranslateLiveTextRequest>()
@@ -278,20 +279,21 @@ class LiveTranslationScreenTest {
         var closes = 0
         override suspend fun start(
             languages: List<String>,
-            selection: AiRuntimeSelection,
+            selection: AiRuntimeSelection?,
             nativeTranslationLanguage: String?,
-        ): LiveInterpreterRemoteSession {
+            sessionId: String,
+        ): RealtimeTranscriptionRemoteSession {
             nativeTranslationLanguages += nativeTranslationLanguage
             val sessionOutput = Channel<ServerPayload>(Channel.UNLIMITED)
             output = sessionOutput
             sessionOutput.trySend(LiveInterpreterStatusEvent("ui-session", "interpreter.status.listening"))
-            return object : LiveInterpreterRemoteSession {
+            return object : RealtimeTranscriptionRemoteSession {
                 override val sessionId = "ui-session"
                 override val events = sessionOutput.receiveAsFlow()
                 override suspend fun sendAudioChunk(chunk: PcmAudioChunk) = Unit
                 override suspend fun stop() {
                     stops += 1
-                    sessionOutput.send(LiveInterpreterStoppedEvent(sessionId))
+                    sessionOutput.send(LiveInterpreterStoppedEvent(this.sessionId))
                     sessionOutput.close()
                 }
                 override suspend fun close() { closes += 1; sessionOutput.close() }

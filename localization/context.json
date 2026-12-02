@@ -15630,14 +15630,14 @@
     "description": "Separate Live tab: original-language streaming transcription, not ordinary dictation. Realtime transcription",
     "args": []
   },
-  "ai.runtime.purpose.live_transcription.label": {
+  "ai.runtime.purpose.realtime_transcription.label": {
     "source": [
       "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/AiTranslationLabels.kt"
     ],
     "description": "Separate Live tab: original-language streaming transcription, not ordinary dictation. Live transcription",
     "args": []
   },
-  "ai.runtime.purpose.live_transcription.description": {
+  "ai.runtime.purpose.realtime_transcription.description": {
     "source": [
       "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/AiTranslationLabels.kt"
     ],

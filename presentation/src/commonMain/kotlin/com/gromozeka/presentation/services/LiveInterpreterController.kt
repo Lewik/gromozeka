@@ -1,7 +1,8 @@
 package com.gromozeka.presentation.services
 
-import com.gromozeka.client.LiveInterpreterClient
-import com.gromozeka.client.LiveInterpreterRemoteSession
+import com.gromozeka.client.LiveTranslationClient
+import com.gromozeka.client.RealtimeTranscriptionClient
+import com.gromozeka.client.RealtimeTranscriptionRemoteSession
 import com.gromozeka.domain.model.ai.AiModelConfiguration
 import com.gromozeka.domain.model.ai.AiRuntimeSelection
 import com.gromozeka.domain.service.LiveTranscriptionException
@@ -108,7 +109,8 @@ data class LiveInterpreterState(
 )
 
 class LiveInterpreterController(
-    private val client: LiveInterpreterClient,
+    private val transcriptionClient: RealtimeTranscriptionClient,
+    translationClient: LiveTranslationClient,
     private val audioStreamer: ClientPcmAudioStreamer,
     private val scope: CoroutineScope,
     private val reconnectDelaysMillis: List<Long> = listOf(1_500, 3_000, 6_000),
@@ -116,7 +118,7 @@ class LiveInterpreterController(
     initialNativeTranslationLanguage: String? = null,
 ) {
     private val log = KLoggers.logger(this)
-    internal val translations = LiveTranslationController(client, scope, initialTranslationLanguages)
+    internal val translations = LiveTranslationController(translationClient, scope, initialTranslationLanguages)
     private val mutableState = MutableStateFlow(LiveInterpreterState(
         nativeTranslationLanguage = initialNativeTranslationLanguage?.let(::sonioxLanguageCodeOrNull),
         translationSessionId = translations.state.value.sessionId,
@@ -252,13 +254,13 @@ class LiveInterpreterController(
         epoch: Int,
         onFinalTranscript: () -> Unit,
     ) {
-        var remote: LiveInterpreterRemoteSession? = null
+        var remote: RealtimeTranscriptionRemoteSession? = null
         var audio: ClientPcmAudioStreamingSession? = null
         try {
             coroutineScope {
                 translations.beginEpoch(epoch)
                 val connected = withTimeout(25_000) {
-                    client.start(languages, selection, nativeTranslationLanguage)
+                    transcriptionClient.start(languages, selection, nativeTranslationLanguage)
                 }
                 remote = connected
                 val ready = CompletableDeferred<Unit>()

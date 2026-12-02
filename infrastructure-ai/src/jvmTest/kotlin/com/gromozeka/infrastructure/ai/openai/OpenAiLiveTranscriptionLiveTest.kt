@@ -55,7 +55,7 @@ class OpenAiLiveTranscriptionLiveTest {
         val session = OpenAiLiveTranscriptionSession(
             OpenAiLiveTranscriptionConfiguration("https://api.openai.com/v1", key, model.providerModelId, languages),
             "synthetic-openai-live-smoke",
-            admission.openSession(model, "LIVE_TRANSCRIPTION_SMOKE"),
+            admission.openSession(model, "REALTIME_TRANSCRIPTION_SMOKE"),
         )
         var succeeded = false
         try {

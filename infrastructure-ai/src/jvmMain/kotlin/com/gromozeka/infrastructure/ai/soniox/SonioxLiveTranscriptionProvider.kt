@@ -59,7 +59,7 @@ class SonioxLiveTranscriptionProvider(
             nativeTranslationLanguage = nativeTranslationLanguage?.let(::normalizeSonioxLanguageCode),
             httpSettings = connection.httpSettings,
         )
-        val admitted = admission.openSession(runtime.modelConfiguration, "LIVE_TRANSCRIPTION")
+        val admitted = admission.openSession(runtime.modelConfiguration, "REALTIME_TRANSCRIPTION")
         val session = SonioxLiveTranscriptionSession(configuration, admitted)
         try {
             session.start()

@@ -387,7 +387,7 @@ so transcripts arriving out of order retain their original destinations.
 The separate Live tab shows original-language transcription and optional contextual
 translations into multiple languages. Recognition uses an enabled Server-targeted
 OpenAI or Soniox API model with the `REALTIME_TRANSCRIPTION` capability. The
-`LIVE_TRANSCRIPTION` runtime assignment supplies the default model; a user may
+`REALTIME_TRANSCRIPTION` runtime assignment supplies the default model; a user may
 explicitly select another eligible model. Bootstrap inserts missing bundled catalog
 entries but does not rewrite an existing model configuration or assignment.
 The bundled default is `gpt-transcribe`; `gpt-live-transcribe` and Soniox STT v6

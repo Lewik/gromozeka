@@ -199,7 +199,7 @@ class OpenAiLiveTranscriptionSocketTest {
         return OpenAiLiveTranscriptionSession(
             OpenAiLiveTranscriptionConfiguration(baseUrl, "synthetic-test-key", model.providerModelId, listOf("he", "en", "ru")),
             "synthetic-user",
-            admission.openSession(model, "LIVE_TRANSCRIPTION_TEST"),
+            admission.openSession(model, "REALTIME_TRANSCRIPTION_TEST"),
         )
     }
 

@@ -48,7 +48,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 import io.ktor.client.plugins.websocket.WebSockets as ClientWebSockets
 
-class RemoteLiveInterpreterTransportTest {
+class RemoteLiveServicesTransportTest {
     private val selection = AiRuntimeSelection(AiModelConfiguration.Id("live-test"))
 
     @Test
@@ -78,7 +78,7 @@ class RemoteLiveInterpreterTransportTest {
         )
         try {
             withTimeout(10_000) {
-                val session = RemoteLiveInterpreterService(client).start(
+                val session = RemoteRealtimeTranscriptionService(client).start(
                     listOf("he", "en", "ru"), selection, nativeTranslationLanguage = "ru",
                 )
                 val status = session.events.first() as LiveInterpreterStatusEvent
@@ -130,7 +130,7 @@ class RemoteLiveInterpreterTransportTest {
         )
         try {
             withTimeout(10_000) {
-                val old = RemoteLiveInterpreterService(client).start(emptyList(), selection)
+                val old = RemoteRealtimeTranscriptionService(client).start(emptyList(), selection)
                 old.events.first()
                 disconnect.complete(Unit)
                 assertTrue(assertFailsWith<LiveTranscriptionException> { old.events.first() }.retryable)
@@ -170,7 +170,7 @@ class RemoteLiveInterpreterTransportTest {
             clientInstanceId = ClientInstanceId("live-text"), clientPlatform = RemoteClientPlatform.DESKTOP,
         )
         try {
-            withTimeout(10_000) { assertEquals(expected, RemoteLiveInterpreterService(client).translate(request)) }
+            withTimeout(10_000) { assertEquals(expected, RemoteLiveTranslationService(client).translate(request)) }
         } finally { client.close(); owner.cancelAndJoin() }
     }
 
@@ -196,7 +196,7 @@ class RemoteLiveInterpreterTransportTest {
         )
         try {
             withTimeout(10_000) {
-                val session = RemoteLiveInterpreterService(client).start(listOf("en"), selection)
+                val session = RemoteRealtimeTranscriptionService(client).start(listOf("en"), selection)
                 session.events.first()
                 val first = PcmAudioChunk(0, byteArrayOf(0, 1))
                 val second = PcmAudioChunk(1, byteArrayOf(0, 2))
