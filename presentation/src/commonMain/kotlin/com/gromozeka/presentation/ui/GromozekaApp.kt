@@ -81,6 +81,7 @@ import com.gromozeka.presentation.ui.session.ConversationParticipantsPanel
 import com.gromozeka.presentation.ui.session.ConversationCornerControlRail
 import com.gromozeka.presentation.ui.session.ConversationCornerControlSide
 import com.gromozeka.presentation.ui.session.ConversationCornerTabArm
+import com.gromozeka.presentation.ui.session.conversationCornerControlsEnabled
 import com.gromozeka.presentation.ui.session.ConversationPinsPanel
 import com.gromozeka.presentation.ui.session.ConversationPinsPanelState
 import com.gromozeka.presentation.ui.session.ConversationRuntimePanel
@@ -405,8 +406,11 @@ fun GromozekaAppContent(
                         val isCompactLayout = forceCompactLayout || unscaledMaxWidth < 700.dp
                         val conversationId = currentTab?.conversationId
                         val cornerPlacement = currentUiSettings.cornerControlsPlacement
-                        val cornerControlsActive = currentTab != null && !isCompactLayout &&
-                            !currentUiSettings.showTabsAtBottom && cornerPlacement != UserDeviceSettings.CornerControlsPlacement.OFF
+                        val cornerControlsActive = conversationCornerControlsEnabled(
+                            hasCurrentConversation = currentTab != null,
+                            showTabsAtBottom = currentUiSettings.showTabsAtBottom,
+                            placement = cornerPlacement,
+                        )
                         val cornerTabUiState = currentTab?.uiState?.collectAsState()?.value
                         val cornerSubmitting = currentTab?.isSubmittingMessage?.collectAsState()?.value ?: false
                         val cornerPendingMessages = currentTab?.pendingMessages?.collectAsState()?.value.orEmpty()

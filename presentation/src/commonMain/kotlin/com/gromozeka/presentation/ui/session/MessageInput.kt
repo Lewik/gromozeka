@@ -341,6 +341,16 @@ internal fun MessageInput(
             }
         }
         val trailingControlItems: @Composable () -> Unit = {
+            if (!compactControls && clientPlatform.showSoftwareKeyboardControls && inputFocused) {
+                val label = localization.text("chat.input.hideKeyboard")
+                OptionalTooltip(label) {
+                    NavigationAction(
+                        onClick = hideKeyboard,
+                        colors = NavigationActionDefaults.surfaceColors(),
+                        modifier = Modifier.size(NavigationControlDefaults.size).testTag("composer-hide-keyboard"),
+                    ) { Icon(Icons.Default.KeyboardHide, label, Modifier.size(NavigationControlDefaults.iconSize)) }
+                }
+            }
             beforeActionsContent()
             actionsMenu()
             Row(Modifier.testTag("composer-voice-controls"), verticalAlignment = Alignment.CenterVertically) {
@@ -389,16 +399,6 @@ internal fun MessageInput(
                             colors = NavigationActionDefaults.surfaceColors(),
                             modifier = Modifier.size(NavigationControlDefaults.size).testTag("composer-location"),
                         ) { Icon(Icons.Default.LocationOn, label, Modifier.size(NavigationControlDefaults.iconSize)) }
-                    }
-                }
-                if (clientPlatform.showSoftwareKeyboardControls && inputFocused) {
-                    val label = localization.text("chat.input.hideKeyboard")
-                    OptionalTooltip(label) {
-                        NavigationAction(
-                            onClick = hideKeyboard,
-                            colors = NavigationActionDefaults.surfaceColors(),
-                            modifier = Modifier.size(NavigationControlDefaults.size).testTag("composer-hide-keyboard"),
-                        ) { Icon(Icons.Default.KeyboardHide, label, Modifier.size(NavigationControlDefaults.iconSize)) }
                     }
                 }
             }

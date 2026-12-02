@@ -8,6 +8,7 @@ import androidx.compose.ui.test.v2.runComposeUiTest
 import androidx.compose.ui.unit.dp
 import com.gromozeka.domain.model.MessageDelivery
 import com.gromozeka.domain.model.MessageInstructionGroup
+import com.gromozeka.domain.model.UserDeviceSettings
 import com.gromozeka.presentation.services.LiveVoiceInputState
 import com.gromozeka.presentation.services.NoOpLiveVoiceInputService
 import com.gromozeka.presentation.services.NoOpPttEventHandler
@@ -16,8 +17,24 @@ import com.gromozeka.presentation.ui.GromozekaTheme
 import com.gromozeka.presentation.ui.NavigationControlDefaults
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 
 class ConversationCornerControlsTest {
+    @Test
+    fun visibilityDependsOnConversationAndSettingsRatherThanLayoutWidth() {
+        for (placement in listOf(
+            UserDeviceSettings.CornerControlsPlacement.LEFT,
+            UserDeviceSettings.CornerControlsPlacement.RIGHT,
+            UserDeviceSettings.CornerControlsPlacement.BOTH,
+        )) {
+            assertTrue(conversationCornerControlsEnabled(true, false, placement))
+        }
+        assertFalse(conversationCornerControlsEnabled(false, false, UserDeviceSettings.CornerControlsPlacement.BOTH))
+        assertFalse(conversationCornerControlsEnabled(true, true, UserDeviceSettings.CornerControlsPlacement.BOTH))
+        assertFalse(conversationCornerControlsEnabled(true, false, UserDeviceSettings.CornerControlsPlacement.OFF))
+    }
+
     @Test
     fun armAndFloatingRailUseContiguousNavigationCells() = runComposeUiTest {
         setContent {

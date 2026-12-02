@@ -343,6 +343,22 @@ class ComposerPanelTest {
     fun wideTouchComposerRetainsTouchMetrics() = verifyComposerButtonSizes(880, UiDensity.TOUCH, voiceAvailable = true)
 
     @Test
+    fun wideTouchHideKeyboardIsTheLeftmostComposerAction() = runComposeUiTest {
+        setContent {
+            GromozekaTheme(density = UiDensity.TOUCH) {
+                Box(Modifier.width(880.dp)) {
+                    TestMessageInput("draft", {}, platform = ClientPlatform.WEB_TOUCH)
+                }
+            }
+        }
+
+        onNodeWithTag(UiTestTag.MessageInput.value).performClick()
+        val hideKeyboard = onNodeWithTag("composer-hide-keyboard").fetchSemanticsNode().boundsInRoot
+        val moreActions = onNodeWithTag("composer-more-actions").fetchSemanticsNode().boundsInRoot
+        assertTrue(hideKeyboard.right <= moreActions.left)
+    }
+
+    @Test
     fun narrowDesktopComposerRetainsCompactMetrics() = verifyComposerButtonSizes(390, UiDensity.COMPACT, voiceAvailable = true)
 
     @Test

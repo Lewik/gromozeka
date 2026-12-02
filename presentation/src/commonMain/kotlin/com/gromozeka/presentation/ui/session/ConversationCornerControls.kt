@@ -12,6 +12,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import com.gromozeka.domain.model.MessageDelivery
 import com.gromozeka.domain.model.MessageInstructionGroup
+import com.gromozeka.domain.model.UserDeviceSettings
 import com.gromozeka.presentation.services.LiveVoiceInputService
 import com.gromozeka.presentation.services.LiveVoiceInputState
 import com.gromozeka.presentation.services.PttEventHandler
@@ -28,6 +29,13 @@ enum class ConversationCornerControlSide(val tag: String) {
     LEFT("left"),
     RIGHT("right"),
 }
+
+internal fun conversationCornerControlsEnabled(
+    hasCurrentConversation: Boolean,
+    showTabsAtBottom: Boolean,
+    placement: UserDeviceSettings.CornerControlsPlacement,
+): Boolean = hasCurrentConversation && !showTabsAtBottom &&
+    placement != UserDeviceSettings.CornerControlsPlacement.OFF
 
 @Composable
 internal fun ConversationCornerTabArm(
