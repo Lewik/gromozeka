@@ -29,7 +29,7 @@ import com.gromozeka.domain.service.WorkspaceCatalogService
 import com.gromozeka.domain.service.WorkspaceManagementService
 import com.gromozeka.domain.service.WorkerCatalogService
 import com.gromozeka.presentation.services.GlobalHotkeyController
-import com.gromozeka.presentation.services.ClientLiveAudioStreamer
+import com.gromozeka.presentation.services.ClientPcmAudioStreamer
 import com.gromozeka.presentation.services.ClientSideSpeechToTextService
 import com.gromozeka.presentation.services.LiveVoiceInputService
 import com.gromozeka.presentation.services.OllamaModelService
@@ -79,7 +79,7 @@ data class AppComponents(
     val projectMembershipService: RemoteProjectMembershipService,
     val liveInterpreterService: RemoteLiveInterpreterService,
     val clientSideSpeechToTextService: ClientSideSpeechToTextService,
-    val liveAudioStreamer: ClientLiveAudioStreamer,
+    val pcmAudioStreamer: ClientPcmAudioStreamer,
     val globalHotkeyController: GlobalHotkeyController,
     val pttEventRouter: PttEventHandler,
     val pttService: PttRecordingService,

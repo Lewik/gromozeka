@@ -16,8 +16,8 @@ import com.gromozeka.remote.protocol.LiveInterpreterStartedResponse
 import com.gromozeka.remote.protocol.LiveInterpreterStatusEvent
 import com.gromozeka.remote.protocol.LiveInterpreterStoppedEvent
 import com.gromozeka.remote.protocol.LiveInterpreterTranscriptEvent
-import com.gromozeka.remote.protocol.RemotePcmAudioChunk
-import com.gromozeka.remote.protocol.RemotePcmByteOrder
+import com.gromozeka.domain.model.PcmAudioChunk
+import com.gromozeka.domain.model.PcmByteOrder
 import com.gromozeka.remote.protocol.ServerPayload
 import com.gromozeka.remote.protocol.StartLiveInterpreterRequest
 import com.gromozeka.remote.protocol.StopLiveInterpreterCommand
@@ -135,7 +135,7 @@ class LiveInterpreterApplicationService(
         private val eventSink: suspend (ServerPayload) -> Unit,
     ) {
         val id = request.sessionId
-        private val input = Channel<RemotePcmAudioChunk>(64)
+        private val input = Channel<PcmAudioChunk>(64)
         private val accepting = AtomicBoolean(true)
         private val listening = AtomicBoolean(false)
         private val inputFailure = AtomicReference<Exception?>(null)
@@ -154,7 +154,7 @@ class LiveInterpreterApplicationService(
             }
         }
 
-        fun append(chunk: RemotePcmAudioChunk): Boolean {
+        fun append(chunk: PcmAudioChunk): Boolean {
             if (!accepting.get()) return false
             if (chunk.data.size > 32_000) {
                 abort(IllegalArgumentException("Live microphone chunks must not exceed one second of PCM audio"))
@@ -163,7 +163,7 @@ class LiveInterpreterApplicationService(
             return enqueue(chunk)
         }
 
-        private fun enqueue(value: RemotePcmAudioChunk): Boolean {
+        private fun enqueue(value: PcmAudioChunk): Boolean {
             if (!accepting.get()) return false
             val result = input.trySend(value)
             if (result.isSuccess) return true
@@ -214,7 +214,7 @@ class LiveInterpreterApplicationService(
                     var nextSequence = 0
                     for (chunk in input) {
                         require(chunk.sequenceNumber == nextSequence) { "Live audio chunk sequence is not contiguous" }
-                        require(chunk.sampleRate == 16_000 && chunk.channels == 1 && chunk.byteOrder == RemotePcmByteOrder.BIG_ENDIAN) {
+                        require(chunk.sampleRate == 16_000 && chunk.channels == 1 && chunk.byteOrder == PcmByteOrder.BIG_ENDIAN) {
                             "Live requires mono 16 kHz big-endian PCM16 microphone audio"
                         }
                         nextSequence += 1

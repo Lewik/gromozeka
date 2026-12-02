@@ -20,6 +20,7 @@ import com.gromozeka.domain.model.MemoryAction
 import com.gromozeka.domain.model.MessageDelivery
 import com.gromozeka.domain.model.NamedSecret
 import com.gromozeka.domain.model.PersonalAccessToken
+import com.gromozeka.domain.model.PcmAudioChunk
 import com.gromozeka.domain.model.Project
 import com.gromozeka.domain.model.ProjectMembership
 import com.gromozeka.domain.model.Prompt
@@ -845,32 +846,6 @@ data class RemoteAudioChunk(
 )
 
 @Serializable
-enum class RemotePcmByteOrder {
-    BIG_ENDIAN,
-    LITTLE_ENDIAN,
-}
-
-@Serializable
-data class RemotePcmAudioChunk(
-    val sequenceNumber: Int,
-    val data: ByteArray,
-    val sampleRate: Int = 16_000,
-    val channels: Int = 1,
-    val bitsPerSample: Int = 16,
-    val byteOrder: RemotePcmByteOrder = RemotePcmByteOrder.BIG_ENDIAN,
-) {
-    init {
-        require(sequenceNumber >= 0) { "PCM chunk sequence number must not be negative" }
-        require(sampleRate > 0) { "PCM chunk sample rate must be positive" }
-        require(channels > 0) { "PCM chunk channel count must be positive" }
-        require(bitsPerSample == 16) { "Only PCM16 chunks are supported" }
-        require(data.size % (channels * bitsPerSample / 8) == 0) {
-            "PCM chunk byte size must align with frame size"
-        }
-    }
-}
-
-@Serializable
 @JsonClassDiscriminator("stateQueryType")
 sealed interface RemoteStateSyncQuery
 
@@ -1045,7 +1020,7 @@ data class SynthesizeSpeechStreamCommand(
 @SerialName("live_interpreter_audio_chunk")
 data class LiveInterpreterAudioChunkCommand(
     val sessionId: String,
-    val chunk: RemotePcmAudioChunk,
+    val chunk: PcmAudioChunk,
 ) : ClientPayload {
     init {
         require(liveSessionIdPattern.matches(sessionId)) { "Invalid Live session id" }
@@ -1066,7 +1041,7 @@ data class StopLiveInterpreterCommand(
 @SerialName("live_voice_provider_vad_audio_chunk")
 data class LiveVoiceProviderVadAudioChunkCommand(
     val sessionId: String,
-    val chunk: RemotePcmAudioChunk,
+    val chunk: PcmAudioChunk,
 ) : ClientPayload
 
 @Serializable

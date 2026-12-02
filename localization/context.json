@@ -13625,7 +13625,7 @@
   },
   "voice.clientStreamingUnavailable": {
     "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/services/ClientLiveAudioStreamer.kt:233"
+      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/services/ClientPcmAudioStreamer.kt:233"
     ],
     "description": "Capability error when the client cannot provide a live audio stream for rolling speech interpretation; this is not a network-video streaming message.",
     "args": [],

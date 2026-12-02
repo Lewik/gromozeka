@@ -12,8 +12,8 @@ import com.gromozeka.domain.model.UserDeviceSettings
 import com.gromozeka.domain.service.SettingsService
 import com.gromozeka.remote.protocol.RemoteAudioChunk
 import com.gromozeka.remote.protocol.RemoteAudioRecording
-import com.gromozeka.remote.protocol.RemotePcmAudioChunk
-import com.gromozeka.remote.protocol.RemotePcmByteOrder
+import com.gromozeka.domain.model.PcmAudioChunk
+import com.gromozeka.domain.model.PcmByteOrder
 import com.gromozeka.remote.protocol.LiveVoiceProviderVadFailedEvent
 import com.gromozeka.remote.protocol.LiveVoiceProviderVadSpeechStartedEvent
 import com.gromozeka.remote.protocol.LiveVoiceProviderVadSpeechStoppedEvent
@@ -317,13 +317,13 @@ class LiveVoiceInputController(
                             }
                         }
                         providerSession?.sendAudioChunk(
-                            RemotePcmAudioChunk(
+                            PcmAudioChunk(
                                 sequenceNumber = sequenceNumber++,
                                 data = chunk,
                                 sampleRate = SpeechPcmWav.SAMPLE_RATE,
                                 channels = SpeechPcmWav.CHANNELS,
                                 bitsPerSample = SpeechPcmWav.BITS_PER_SAMPLE,
-                                byteOrder = RemotePcmByteOrder.BIG_ENDIAN,
+                                byteOrder = PcmByteOrder.BIG_ENDIAN,
                             )
                         )
                     }

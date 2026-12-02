@@ -47,7 +47,7 @@ import com.gromozeka.remote.protocol.ObserveConversationCommand
 import com.gromozeka.remote.protocol.ObserveStateSyncCommand
 import com.gromozeka.remote.protocol.PullStateSyncRequest
 import com.gromozeka.remote.protocol.RemoteClientPlatform
-import com.gromozeka.remote.protocol.RemotePcmAudioChunk
+import com.gromozeka.domain.model.PcmAudioChunk
 import com.gromozeka.remote.protocol.RemoteProtocolCodec
 import com.gromozeka.remote.protocol.RemoteProtocolEncoding
 import com.gromozeka.remote.protocol.RemoteStateSyncCursor
@@ -549,7 +549,7 @@ internal class GromozekaWsClient(
         }
     }
 
-    suspend fun sendLiveInterpreterAudioChunk(sessionId: String, chunk: RemotePcmAudioChunk) {
+    suspend fun sendLiveInterpreterAudioChunk(sessionId: String, chunk: PcmAudioChunk) {
         val registered = registryMutex.withLock { liveInterpreterSessions[sessionId] }
             ?: throw LiveTranscriptionException("Live remote session is no longer connected", retryable = true)
         try {
@@ -591,7 +591,7 @@ internal class GromozekaWsClient(
 
     suspend fun sendLiveVoiceProviderVadAudioChunk(
         sessionId: String,
-        chunk: RemotePcmAudioChunk,
+        chunk: PcmAudioChunk,
     ) {
         send(LiveVoiceProviderVadAudioChunkCommand(sessionId, chunk))
     }

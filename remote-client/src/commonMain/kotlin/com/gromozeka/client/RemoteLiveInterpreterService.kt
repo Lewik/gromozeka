@@ -2,7 +2,7 @@ package com.gromozeka.client
 
 import com.gromozeka.domain.model.ai.AiRuntimeSelection
 import com.gromozeka.domain.service.LiveTranscriptionException
-import com.gromozeka.remote.protocol.RemotePcmAudioChunk
+import com.gromozeka.domain.model.PcmAudioChunk
 import com.gromozeka.remote.protocol.ServerPayload
 import com.gromozeka.remote.protocol.StartLiveInterpreterRequest
 import com.gromozeka.remote.protocol.TranslateLiveTextRequest
@@ -26,7 +26,7 @@ interface LiveInterpreterClient {
 interface LiveInterpreterRemoteSession {
     val sessionId: String
     val events: Flow<ServerPayload>
-    suspend fun sendAudioChunk(chunk: RemotePcmAudioChunk)
+    suspend fun sendAudioChunk(chunk: PcmAudioChunk)
     suspend fun stop()
     suspend fun close()
 }
@@ -60,7 +60,7 @@ class RemoteLiveInterpreterService internal constructor(private val client: Grom
                 throw error
             }
 
-            override suspend fun sendAudioChunk(chunk: RemotePcmAudioChunk) =
+            override suspend fun sendAudioChunk(chunk: PcmAudioChunk) =
                 client.sendLiveInterpreterAudioChunk(sessionId, chunk)
 
             override suspend fun stop() {

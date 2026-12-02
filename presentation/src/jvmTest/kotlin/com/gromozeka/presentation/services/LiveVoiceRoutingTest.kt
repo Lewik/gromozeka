@@ -4,6 +4,7 @@ import com.gromozeka.client.NoOpLiveVoiceProviderVadService
 import com.gromozeka.client.LiveVoiceProviderVadService
 import com.gromozeka.client.LiveVoiceProviderVadSession
 import com.gromozeka.domain.model.MessageInputContext
+import com.gromozeka.domain.model.PcmAudioChunk
 import com.gromozeka.domain.model.UserDeviceSettings
 import com.gromozeka.remote.protocol.*
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -32,7 +33,7 @@ class LiveVoiceRoutingTest {
         val providerSession = object : LiveVoiceProviderVadSession {
             override val sessionId = "provider-session"
             override val events = MutableSharedFlow<ServerPayload>(extraBufferCapacity = 16)
-            override suspend fun sendAudioChunk(chunk: RemotePcmAudioChunk) = Unit
+            override suspend fun sendAudioChunk(chunk: PcmAudioChunk) = Unit
             override suspend fun stop() = Unit
             override fun closeLocally() = Unit
         }

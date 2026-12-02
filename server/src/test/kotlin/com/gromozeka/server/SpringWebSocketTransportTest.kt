@@ -16,7 +16,7 @@ import com.gromozeka.remote.protocol.LiveTextTranslatedResponse
 import com.gromozeka.remote.protocol.LiveTranslationSourceBlock
 import com.gromozeka.remote.protocol.RegisterClientSessionCommand
 import com.gromozeka.remote.protocol.RemoteClientPlatform
-import com.gromozeka.remote.protocol.RemotePcmAudioChunk
+import com.gromozeka.domain.model.PcmAudioChunk
 import com.gromozeka.remote.protocol.RemoteProtocolCodec
 import com.gromozeka.remote.protocol.StopLiveInterpreterCommand
 import com.gromozeka.remote.protocol.TranslateLiveTextRequest
@@ -194,7 +194,7 @@ class SpringWebSocketTransportTest {
         val fallbackOwner = LiveInterpreterSessionOwner(user.id, "fallback")
         val audioCommand = LiveInterpreterAudioChunkCommand(
             "live-concurrency-asr",
-            RemotePcmAudioChunk(0, byteArrayOf(0, 1)),
+            PcmAudioChunk(0, byteArrayOf(0, 1)),
         )
         val stopCommand = StopLiveInterpreterCommand("live-concurrency-asr")
         val audioProcessed = CompletableDeferred<Unit>()

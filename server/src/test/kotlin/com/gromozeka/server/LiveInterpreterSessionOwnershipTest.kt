@@ -15,7 +15,7 @@ import com.gromozeka.remote.protocol.LiveInterpreterFailedEvent
 import com.gromozeka.remote.protocol.LiveInterpreterStatusEvent
 import com.gromozeka.remote.protocol.LiveInterpreterStoppedEvent
 import com.gromozeka.remote.protocol.LiveInterpreterTranscriptEvent
-import com.gromozeka.remote.protocol.RemotePcmAudioChunk
+import com.gromozeka.domain.model.PcmAudioChunk
 import com.gromozeka.remote.protocol.ServerPayload
 import com.gromozeka.remote.protocol.StartLiveInterpreterRequest
 import com.gromozeka.remote.protocol.StopLiveInterpreterCommand
@@ -136,10 +136,10 @@ class LiveInterpreterSessionOwnershipTest {
         assertEquals(null, partial.sequenceNumber)
         assertFalse(partial.isFinal)
         val silence = ByteArray(25_600)
-        assertTrue(service.append(owner, user(owner.userId.value), LiveInterpreterAudioChunkCommand("live-1", RemotePcmAudioChunk(1, silence))))
+        assertTrue(service.append(owner, user(owner.userId.value), LiveInterpreterAudioChunkCommand("live-1", PcmAudioChunk(1, silence))))
         assertContentEquals(silence, withTimeout(3_000) { upstream.audio.receive() })
         assertTrue(upstream.commits.tryReceive().isFailure)
-        assertTrue(service.append(owner, user(owner.userId.value), LiveInterpreterAudioChunkCommand("live-1", RemotePcmAudioChunk(2, silence))))
+        assertTrue(service.append(owner, user(owner.userId.value), LiveInterpreterAudioChunkCommand("live-1", PcmAudioChunk(2, silence))))
         assertContentEquals(silence, withTimeout(3_000) { upstream.audio.receive() })
         withTimeout(3_000) { upstream.commits.receive() }
         upstream.output.send(LiveTranscriptionEvent.Committed("a", null))
@@ -164,7 +164,7 @@ class LiveInterpreterSessionOwnershipTest {
         events.next<LiveInterpreterStatusEvent>()
         for (sequence in 0 until 22) {
             val pcm = ByteArray(32_000) { if (sequence < 20) (it % 127).toByte() else 0 }
-            assertTrue(service.append(owner, user(owner.userId.value), LiveInterpreterAudioChunkCommand("provider-vad", RemotePcmAudioChunk(sequence, pcm))))
+            assertTrue(service.append(owner, user(owner.userId.value), LiveInterpreterAudioChunkCommand("provider-vad", PcmAudioChunk(sequence, pcm))))
             assertContentEquals(pcm, withTimeout(3_000) { upstream.audio.receive() })
         }
         assertTrue(upstream.commits.tryReceive().isFailure)
@@ -205,7 +205,7 @@ class LiveInterpreterSessionOwnershipTest {
         service.start(owner, user(owner.userId.value), request("live-1")) { events.send(it) }
         val upstream = withTimeout(3_000) { provider.opened.receive() }
         events.next<LiveInterpreterStatusEvent>()
-        assertTrue(service.append(owner, user(owner.userId.value), audio("live-1").copy(chunk = RemotePcmAudioChunk(2, ByteArray(3_200)))))
+        assertTrue(service.append(owner, user(owner.userId.value), audio("live-1").copy(chunk = PcmAudioChunk(2, ByteArray(3_200)))))
         assertFalse(events.next<LiveInterpreterFailedEvent>().retryable)
         events.next<LiveInterpreterStoppedEvent>()
         assertTrue(upstream.audio.tryReceive().isFailure)
@@ -264,7 +264,7 @@ class LiveInterpreterSessionOwnershipTest {
         aiAllowed = aiAllowed,
     )
     private fun audio(id: String, bytes: ByteArray = ByteArray(3_200)) =
-        LiveInterpreterAudioChunkCommand(id, RemotePcmAudioChunk(0, bytes))
+        LiveInterpreterAudioChunkCommand(id, PcmAudioChunk(0, bytes))
 
     private suspend inline fun <reified T : ServerPayload> Channel<ServerPayload>.next(): T = withTimeout(3_000) {
         var event = receive()

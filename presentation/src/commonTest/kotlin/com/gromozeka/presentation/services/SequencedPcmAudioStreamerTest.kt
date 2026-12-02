@@ -1,8 +1,8 @@
 package com.gromozeka.presentation.services
 
 import com.gromozeka.presentation.services.translation.LocalizedTextException
-import com.gromozeka.remote.protocol.RemotePcmAudioChunk
-import com.gromozeka.remote.protocol.RemotePcmByteOrder
+import com.gromozeka.domain.model.PcmAudioChunk
+import com.gromozeka.domain.model.PcmByteOrder
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
@@ -17,7 +17,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-class PcmClientLiveAudioStreamerTest {
+class SequencedPcmAudioStreamerTest {
     @Test
     fun `microphone PCM is delivered once in order without a retained recording`() = runTest {
         val capture = FakeCapture()
@@ -30,8 +30,8 @@ class PcmClientLiveAudioStreamerTest {
                 return capture
             }
         }
-        val received = mutableListOf<RemotePcmAudioChunk>()
-        val session = PcmClientLiveAudioStreamer(recorder).start(backgroundScope) { received += it }
+        val received = mutableListOf<PcmAudioChunk>()
+        val session = SequencedPcmAudioStreamer(recorder).start(backgroundScope) { received += it }
         val first = byteArrayOf(1, 2, 3, 4)
         val second = byteArrayOf(5, 6)
         capture.chunks.send(first)
@@ -41,7 +41,7 @@ class PcmClientLiveAudioStreamerTest {
         assertEquals(listOf(0, 1), received.map { it.sequenceNumber })
         assertContentEquals(first, received[0].data)
         assertContentEquals(second, received[1].data)
-        assertEquals(RemotePcmByteOrder.BIG_ENDIAN, received[0].byteOrder)
+        assertEquals(PcmByteOrder.BIG_ENDIAN, received[0].byteOrder)
         assertEquals(16_000, received[0].sampleRate)
         session.stop()
         assertTrue(capture.stopped)
@@ -59,7 +59,7 @@ class PcmClientLiveAudioStreamerTest {
         val entered = CompletableDeferred<Unit>()
         val allowSend = CompletableDeferred<Unit>()
         var delivered = false
-        val session = PcmClientLiveAudioStreamer(recorder).start(backgroundScope) {
+        val session = SequencedPcmAudioStreamer(recorder).start(backgroundScope) {
             entered.complete(Unit)
             allowSend.await()
             delivered = true
@@ -81,7 +81,7 @@ class PcmClientLiveAudioStreamerTest {
         val recorder = object : ClientAudioRecorder {
             override suspend fun start(scope: CoroutineScope): ClientAudioRecordingSession = error("Segmented fallback must not run")
         }
-        val streamer = PcmClientLiveAudioStreamer(recorder)
+        val streamer = SequencedPcmAudioStreamer(recorder)
         assertTrue(streamer.unavailableReason != null)
         assertFailsWith<LocalizedTextException> { streamer.start(backgroundScope) {} }
     }

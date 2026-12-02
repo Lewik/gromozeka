@@ -10,7 +10,7 @@ import com.gromozeka.remote.protocol.LiveInterpreterNativeTranslationEvent
 import com.gromozeka.remote.protocol.LiveInterpreterStatusEvent
 import com.gromozeka.remote.protocol.LiveInterpreterStoppedEvent
 import com.gromozeka.remote.protocol.LiveInterpreterTranscriptEvent
-import com.gromozeka.remote.protocol.RemotePcmAudioChunk
+import com.gromozeka.domain.model.PcmAudioChunk
 import com.gromozeka.remote.protocol.ServerPayload
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -409,7 +409,7 @@ class LiveInterpreterControllerTest {
                 sessionId, id, position, text, final, targetLanguage, sourceLanguage, speakerId,
             ))
         }
-        override suspend fun sendAudioChunk(chunk: RemotePcmAudioChunk) = Unit
+        override suspend fun sendAudioChunk(chunk: PcmAudioChunk) = Unit
         override suspend fun stop() {
             if (stopped) return
             stopped = true
@@ -420,14 +420,14 @@ class LiveInterpreterControllerTest {
         override suspend fun close() { closed = true; output.close() }
     }
 
-    private class FakeMicrophone : ClientLiveAudioStreamer {
+    private class FakeMicrophone : ClientPcmAudioStreamer {
         override val unavailableReason: LocalizedText? = null
         val captures = mutableListOf<FakeCapture>()
-        override suspend fun start(scope: CoroutineScope, onChunk: suspend (RemotePcmAudioChunk) -> Unit): ClientLiveAudioStreamingSession =
+        override suspend fun start(scope: CoroutineScope, onChunk: suspend (PcmAudioChunk) -> Unit): ClientPcmAudioStreamingSession =
             FakeCapture(scope).also { captures += it }
     }
 
-    private class FakeCapture(scope: CoroutineScope) : ClientLiveAudioStreamingSession {
+    private class FakeCapture(scope: CoroutineScope) : ClientPcmAudioStreamingSession {
         val failure = CompletableDeferred<Unit>()
         private val job: Job = scope.launch { failure.await() }
         var cancelled = false

@@ -27,7 +27,7 @@ import com.gromozeka.presentation.services.RemotePttController
 import com.gromozeka.presentation.services.QuickTextActionRunner
 import com.gromozeka.presentation.services.ResourceSoundNotificationPlayer
 import com.gromozeka.presentation.services.RemoteTtsQueue
-import com.gromozeka.presentation.services.PcmClientLiveAudioStreamer
+import com.gromozeka.presentation.services.SequencedPcmAudioStreamer
 import com.gromozeka.presentation.services.AttachmentAcquisitionController
 import com.gromozeka.presentation.services.NoOpAttachmentAcquisitionController
 import com.gromozeka.presentation.services.TabPromptService
@@ -228,7 +228,7 @@ suspend fun createRemoteAppComponents(
             projectMembershipService = remoteServices.projectMembershipService,
             liveInterpreterService = remoteServices.liveInterpreterService,
             clientSideSpeechToTextService = clientSideSpeechToTextService,
-            liveAudioStreamer = PcmClientLiveAudioStreamer(audioRecorder),
+            pcmAudioStreamer = SequencedPcmAudioStreamer(audioRecorder),
             globalHotkeyController = globalHotkeyController,
             pttEventRouter = pttController,
             pttService = pttController,

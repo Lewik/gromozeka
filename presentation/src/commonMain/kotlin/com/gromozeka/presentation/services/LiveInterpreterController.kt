@@ -109,7 +109,7 @@ data class LiveInterpreterState(
 
 class LiveInterpreterController(
     private val client: LiveInterpreterClient,
-    private val audioStreamer: ClientLiveAudioStreamer,
+    private val audioStreamer: ClientPcmAudioStreamer,
     private val scope: CoroutineScope,
     private val reconnectDelaysMillis: List<Long> = listOf(1_500, 3_000, 6_000),
     initialTranslationLanguages: List<String> = emptyList(),
@@ -253,7 +253,7 @@ class LiveInterpreterController(
         onFinalTranscript: () -> Unit,
     ) {
         var remote: LiveInterpreterRemoteSession? = null
-        var audio: ClientLiveAudioStreamingSession? = null
+        var audio: ClientPcmAudioStreamingSession? = null
         try {
             coroutineScope {
                 translations.beginEpoch(epoch)

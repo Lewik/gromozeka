@@ -14,6 +14,8 @@ import com.gromozeka.domain.model.Project
 import com.gromozeka.domain.model.QuickTextAction
 import com.gromozeka.domain.model.QuickTextActionResult
 import com.gromozeka.domain.model.AgentDefinition
+import com.gromozeka.domain.model.PcmAudioChunk
+import com.gromozeka.domain.model.PcmByteOrder
 import com.gromozeka.domain.model.SpeechAudioFormat
 import com.gromozeka.domain.model.User
 import com.gromozeka.domain.model.Workspace
@@ -631,14 +633,14 @@ class RemoteProtocolCodecTest {
         assertEquals("ru", start.nativeTranslationLanguage)
         val bytes = ByteArray(128) { it.toByte() }
         val audioEnvelope = GromozekaClientEnvelope("live-audio-1", LiveInterpreterAudioChunkCommand(
-            "live-session-1", RemotePcmAudioChunk(7, bytes),
+            "live-session-1", PcmAudioChunk(7, bytes),
         ))
         val audio = RemoteProtocolCodec.decodeClientBinary(RemoteProtocolCodec.encodeClientBinary(audioEnvelope))
             .payload as LiveInterpreterAudioChunkCommand
         assertContentEquals(bytes, audio.chunk.data)
         assertEquals(7, audio.chunk.sequenceNumber)
         assertEquals(16_000, audio.chunk.sampleRate)
-        assertEquals(RemotePcmByteOrder.BIG_ENDIAN, audio.chunk.byteOrder)
+        assertEquals(PcmByteOrder.BIG_ENDIAN, audio.chunk.byteOrder)
         val partialEnvelope = GromozekaServerEnvelope("partial", LiveInterpreterTranscriptEvent(
             "live-session-1", "segment-1", null, "שלום", false,
         ))

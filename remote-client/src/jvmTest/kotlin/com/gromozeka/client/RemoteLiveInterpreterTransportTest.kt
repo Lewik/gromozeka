@@ -13,7 +13,7 @@ import com.gromozeka.remote.protocol.GromozekaServerEnvelope
 import com.gromozeka.remote.protocol.LiveInterpreterStartedResponse
 import com.gromozeka.remote.protocol.LiveInterpreterStatusEvent
 import com.gromozeka.remote.protocol.RemoteClientPlatform
-import com.gromozeka.remote.protocol.RemotePcmAudioChunk
+import com.gromozeka.domain.model.PcmAudioChunk
 import com.gromozeka.remote.protocol.RemoteProtocolCodec
 import com.gromozeka.remote.protocol.ServerPayload
 import com.gromozeka.remote.protocol.StartLiveInterpreterRequest
@@ -136,7 +136,7 @@ class RemoteLiveInterpreterTransportTest {
                 assertTrue(assertFailsWith<LiveTranscriptionException> { old.events.first() }.retryable)
                 client.request(GetSettingsRequest)
                 assertEquals(2, connections.get())
-                assertFailsWith<LiveTranscriptionException> { old.sendAudioChunk(RemotePcmAudioChunk(0, byteArrayOf(0, 0))) }
+                assertFailsWith<LiveTranscriptionException> { old.sendAudioChunk(PcmAudioChunk(0, byteArrayOf(0, 0))) }
                 old.close()
                 client.request(GetSettingsRequest)
                 assertTrue(foreignCommands.tryReceive().isFailure)
@@ -198,8 +198,8 @@ class RemoteLiveInterpreterTransportTest {
             withTimeout(10_000) {
                 val session = RemoteLiveInterpreterService(client).start(listOf("en"), selection)
                 session.events.first()
-                val first = RemotePcmAudioChunk(0, byteArrayOf(0, 1))
-                val second = RemotePcmAudioChunk(1, byteArrayOf(0, 2))
+                val first = PcmAudioChunk(0, byteArrayOf(0, 1))
+                val second = PcmAudioChunk(1, byteArrayOf(0, 2))
                 session.sendAudioChunk(first)
                 session.sendAudioChunk(second)
                 session.stop()

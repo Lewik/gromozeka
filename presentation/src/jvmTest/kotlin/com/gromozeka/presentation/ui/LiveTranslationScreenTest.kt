@@ -29,8 +29,8 @@ import com.gromozeka.domain.model.ai.AiRuntimeAssignment
 import com.gromozeka.domain.model.ai.AiRuntimeSelection
 import com.gromozeka.domain.service.AiConfigurationProvider
 import com.gromozeka.domain.service.ResolvedAiRuntime
-import com.gromozeka.presentation.services.ClientLiveAudioStreamer
-import com.gromozeka.presentation.services.ClientLiveAudioStreamingSession
+import com.gromozeka.presentation.services.ClientPcmAudioStreamer
+import com.gromozeka.presentation.services.ClientPcmAudioStreamingSession
 import com.gromozeka.presentation.services.LiveInterpreterController
 import com.gromozeka.presentation.services.LiveInterpreterPhase
 import com.gromozeka.presentation.services.translation.LocalizedText
@@ -40,7 +40,7 @@ import com.gromozeka.remote.protocol.LiveInterpreterStatusEvent
 import com.gromozeka.remote.protocol.LiveInterpreterStoppedEvent
 import com.gromozeka.remote.protocol.LiveInterpreterTranscriptEvent
 import com.gromozeka.remote.protocol.LiveTextTranslatedResponse
-import com.gromozeka.remote.protocol.RemotePcmAudioChunk
+import com.gromozeka.domain.model.PcmAudioChunk
 import com.gromozeka.remote.protocol.ServerPayload
 import com.gromozeka.remote.protocol.TranslateLiveTextRequest
 import com.gromozeka.remote.protocol.TranslatedLiveBlock
@@ -288,7 +288,7 @@ class LiveTranslationScreenTest {
             return object : LiveInterpreterRemoteSession {
                 override val sessionId = "ui-session"
                 override val events = sessionOutput.receiveAsFlow()
-                override suspend fun sendAudioChunk(chunk: RemotePcmAudioChunk) = Unit
+                override suspend fun sendAudioChunk(chunk: PcmAudioChunk) = Unit
                 override suspend fun stop() {
                     stops += 1
                     sessionOutput.send(LiveInterpreterStoppedEvent(sessionId))
@@ -303,12 +303,12 @@ class LiveTranslationScreenTest {
                 request.blocks.map { TranslatedLiveBlock(it.id, "${request.targetLanguage}:${it.text}") })
         }
     }
-    private class FakeMicrophone : ClientLiveAudioStreamer {
+    private class FakeMicrophone : ClientPcmAudioStreamer {
         var stops = 0
         var cancels = 0
         override val unavailableReason: LocalizedText? = null
-        override suspend fun start(scope: CoroutineScope, onChunk: suspend (RemotePcmAudioChunk) -> Unit) =
-            object : ClientLiveAudioStreamingSession {
+        override suspend fun start(scope: CoroutineScope, onChunk: suspend (PcmAudioChunk) -> Unit) =
+            object : ClientPcmAudioStreamingSession {
                 override suspend fun stop() { stops += 1 }
                 override fun cancel() { cancels += 1 }
             }
