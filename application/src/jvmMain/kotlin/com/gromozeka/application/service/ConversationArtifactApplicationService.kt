@@ -69,7 +69,14 @@ class ConversationArtifactApplicationService(
         } else null
         val existing = artifactRepository.findById(artifact.id)
         if (existing != null) {
-            require(existing.copy(state = artifact.state, committedAt = artifact.committedAt) == artifact.copy(createdAt = existing.createdAt)) {
+            require(
+                existing.copy(
+                    state = artifact.state,
+                    committedAt = artifact.committedAt,
+                ).withoutImageDimensions() == artifact.copy(
+                    createdAt = existing.createdAt,
+                ).withoutImageDimensions()
+            ) {
                 "Artifact id refers to different content or ownership"
             }
             contentStore.write(existing.id, content)
@@ -110,7 +117,12 @@ class ConversationArtifactApplicationService(
         require(artifact.source !is Artifact.ContentSource.Managed)
         val existing = artifactRepository.findById(artifact.id)
         if (existing != null) {
-            require(existing.copy(state = artifact.state, committedAt = artifact.committedAt) == artifact) {
+            require(
+                existing.copy(
+                    state = artifact.state,
+                    committedAt = artifact.committedAt,
+                ).withoutImageDimensions() == artifact.withoutImageDimensions()
+            ) {
                 "External artifact id collision"
             }
             return existing
@@ -594,6 +606,9 @@ class ConversationArtifactApplicationService(
         val hasMoreExpiredDrafts: Boolean,
     )
 }
+
+/** V110 image dimensions are derived metadata; retry identity keeps the stored record canonical. */
+private fun Artifact.withoutImageDimensions(): Artifact = copy(imageDimensions = null)
 
 private fun List<Conversation.Message.ContentItem>.contentArtifactReferences(): List<Artifact.Reference> =
     flatMap { item ->

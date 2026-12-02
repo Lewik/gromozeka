@@ -142,6 +142,17 @@ class ConversationArtifactApplicationServiceTest {
         val externalService = ConversationArtifactApplicationService(repository, contentStore, listOf(reader))
         val artifact = externalService.registerExternal(externalArtifact())
         assertEquals(artifact, externalService.registerExternal(artifact))
+        assertEquals(
+            artifact,
+            externalService.registerExternal(
+                artifact.copy(imageDimensions = Conversation.Message.ImageDimensions(640, 480))
+            ),
+        )
+        assertFailsWith<IllegalArgumentException> {
+            externalService.registerExternal(
+                artifact.copy(source = Artifact.ContentSource.Telegram("bot", "another-file-id", "telegram-unique-id"))
+            )
+        }
         assertEquals(0, reads)
         assertTrue(contentStore.listIds().isEmpty())
         val message = userMessage(conversation.id, Conversation.Message.ContentItem.ArtifactItem(artifact.reference()))
@@ -270,6 +281,32 @@ class ConversationArtifactApplicationServiceTest {
         assertEquals("worker-screen.png", binary.fileName)
         assertEquals(Conversation.Message.ImageDimensions(800, 600), binary.imageDimensions)
         assertContentEquals(bytes, Base64.getDecoder().decode(binary.data))
+
+        val legacy = requireNotNull(repository.findById(reference.id)).copy(imageDimensions = null)
+        repository.replace(legacy)
+        val retried = service.persistAndCommitToolResults(conversation, null, listOf(result)).single()
+        val retriedReference = retried.result
+            .filterIsInstance<Conversation.Message.ContentItem.ToolResult.Data.ArtifactData>()
+            .single()
+            .artifact
+        assertNull(retriedReference.imageDimensions)
+        assertEquals(legacy, repository.findById(reference.id))
+
+        val canonical = legacy.copy(imageDimensions = Conversation.Message.ImageDimensions(1, 1))
+        repository.replace(canonical)
+        val knownRetry = service.persistAndCommitToolResults(conversation, null, listOf(result)).single()
+        assertEquals(
+            canonical.imageDimensions,
+            knownRetry.result.filterIsInstance<Conversation.Message.ContentItem.ToolResult.Data.ArtifactData>()
+                .single().artifact.imageDimensions,
+        )
+        assertEquals(canonical, repository.findById(reference.id))
+
+        repository.replace(canonical.copy(source = Artifact.ContentSource.Managed("0".repeat(64))))
+        assertFailsWith<IllegalArgumentException> {
+            service.persistAndCommitToolResults(conversation, null, listOf(result))
+        }
+        Unit
     }
 
     @Test
