@@ -1081,23 +1081,42 @@ class PostgresRuntimeMessageReadTest {
                  "tools":[{"name":"calendar_create_event","description":"$legacySearchTerm","source":"calendar",
                  "input_schema":{"type":"object","properties":{}}}]}
             """.trimIndent().replace("\n", "")
-            val artifact = ExposedArtifactRepository().save(
-                Artifact(
-                    id = Artifact.Id("legacy-search-artifact"),
-                    projectId = f.conversation.projectId,
-                    conversationId = f.conversation.id,
-                    createdByUserId = f.owner.id,
-                    fileName = "calendar.txt",
-                    mediaType = "text/plain",
-                    sizeBytes = artifactSearchTerm.length.toLong(),
-                    source = Artifact.ContentSource.Managed("a".repeat(64)),
-                    purpose = Artifact.Purpose.TOOL_OUTPUT,
-                    state = Artifact.State.COMMITTED,
-                    createdAt = f.now,
-                    committedAt = f.now,
-                ),
-                artifactSearchTerm,
+            val artifact = Artifact(
+                id = Artifact.Id("legacy-search-artifact"),
+                projectId = f.conversation.projectId,
+                conversationId = f.conversation.id,
+                createdByUserId = f.owner.id,
+                fileName = "calendar.txt",
+                mediaType = "text/plain",
+                sizeBytes = artifactSearchTerm.length.toLong(),
+                source = Artifact.ContentSource.Managed("a".repeat(64)),
+                purpose = Artifact.Purpose.TOOL_OUTPUT,
+                state = Artifact.State.COMMITTED,
+                createdAt = f.now,
+                committedAt = f.now,
             )
+            f.source.connection.use { connection ->
+                connection.prepareStatement("""
+                    INSERT INTO artifacts(
+                        id, project_id, conversation_id, created_by_user_id, search_text,
+                        file_name, media_type, size_bytes, content_source, purpose, state,
+                        created_at, committed_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, now(), now())
+                """.trimIndent()).use { statement ->
+                    statement.setString(1, artifact.id.value)
+                    statement.setString(2, artifact.projectId.value)
+                    statement.setString(3, artifact.conversationId.value)
+                    statement.setString(4, artifact.createdByUserId?.value)
+                    statement.setString(5, artifactSearchTerm)
+                    statement.setString(6, artifact.fileName)
+                    statement.setString(7, artifact.mediaType)
+                    statement.setLong(8, requireNotNull(artifact.sizeBytes))
+                    statement.setString(9, Json.encodeToString(artifact.source))
+                    statement.setString(10, artifact.purpose.name)
+                    statement.setString(11, artifact.state.name)
+                    statement.executeUpdate()
+                }
+            }
             val resultMessage = f.message("legacy-search-result").copy(
                 content = listOf(ContentItem.ToolResult(
                     toolUseId = ContentItem.ToolCall.Id("search-call"),

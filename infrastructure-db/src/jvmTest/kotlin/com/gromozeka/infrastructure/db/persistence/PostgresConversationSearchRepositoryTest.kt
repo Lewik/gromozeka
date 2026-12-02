@@ -6,7 +6,6 @@ import com.gromozeka.domain.model.UserIdentity
 import kotlinx.serialization.json.Json
 import org.flywaydb.core.Flyway
 import org.jetbrains.exposed.v1.jdbc.Database
-import kotlin.time.Clock
 import com.gromozeka.domain.model.ConversationSearchHit
 import com.gromozeka.domain.model.ConversationSearchRequest
 import com.gromozeka.domain.model.Project
@@ -33,7 +32,7 @@ class PostgresConversationSearchRepositoryTest {
             Flyway.configure().dataSource(source).schemas(schema).defaultSchema(schema)
                 .locations("classpath:db/migration/postgres").load().migrate()
             Database.connect(source)
-            val now = Clock.System.now()
+            val now = kotlin.time.Instant.parse("2026-12-02T12:00:00.123456Z")
             val owner = ExposedIdentityRepository().observeTelegramIdentity(UserIdentity.Telegram(123, "Owner"), now)
             val project = ExposedProjectRepository().save(Project(Project.Id("p"), "Project", createdAt = now, lastUsedAt = now))
             val conversation = ExposedConversationRepository().create(Conversation(
