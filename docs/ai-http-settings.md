@@ -86,7 +86,7 @@ contracts, not acceptance tests against an AMAT installation.
 
 Reference: [TrueFoundry Chat reasoning and multi-turn replay](https://www.truefoundry.com/docs/ai-gateway/chat-completions-advanced#reasoning-on-openai-azure-openai-and-microsoft-foundry).
 
-## Blocking conversation compaction
+## Conversation compaction threshold
 
 Compaction is configured on `AiModelConfiguration`, not `AiModelSpec`:
 
@@ -101,7 +101,7 @@ Compaction is configured on `AiModelConfiguration`, not `AiModelSpec`:
 }
 ```
 
-The threshold is an absolute input-token count below the model's context window.
+The threshold is an absolute input-token trigger below the model's context window.
 Percentage input in Settings is converted to tokens; percentages are not stored.
 `thresholdTokens: null` disables the Harness automatic trigger (the default for
 new and migrated configurations). A provider's intrinsic session compaction can
@@ -113,13 +113,20 @@ assignment and model-spec threshold policy have been removed.
 
 Before an ordinary model call, the Conversation Runtime checks the complete next
 request, including system prompts, tools, response schema and projected history.
-At the threshold it blocks generation, executes one compaction, commits a new
-history version (COW), and rebuilds the request. If the result still exceeds the
-threshold, it stops with an explicit error instead of repeatedly compacting or
-sending the oversized request. An optional earlier `proactiveThresholdTokens` starts
-one preparation after a completed answer. At the blocking threshold an existing
-preparation is awaited, not duplicated. See [proactive compaction](proactive-compaction.md)
-for cancellation, recovery, retained suffixes and native-adapter restrictions.
+Crossing the trigger initiates or awaits compaction, commits a new history version
+(COW), and rebuilds the request. Only an exact `PROVIDER_COUNT` from the target
+provider may hard-enforce the threshold: it stops a request that remains over the
+threshold after compaction or has no older prefix to compact. Local `ESTIMATE`,
+`USAGE_CALIBRATED_ESTIMATE`, and `REFERENCE_MODEL_ESTIMATE` values are best-effort
+scheduling signals. After one applied compaction, or when no prefix exists, the
+ordinary request proceeds and the target provider remains authoritative. A failed
+proactive preparation with an unknown outcome is not replayed; it blocks only under
+exact target-provider pressure and otherwise allows ordinary inference.
+
+An optional earlier `proactiveThresholdTokens` starts one preparation after a
+completed answer. At the threshold an existing running preparation is awaited, not
+duplicated. See [proactive compaction](proactive-compaction.md) for cancellation,
+recovery, retained suffixes and native-adapter restrictions.
 
 ### Context counting policy
 

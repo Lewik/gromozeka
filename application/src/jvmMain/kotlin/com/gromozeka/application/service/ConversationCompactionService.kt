@@ -111,9 +111,12 @@ class ConversationCompactionService internal constructor(
         val inspection = inspectContext(resolved, runtime, request)
         check(configurations.resolveAiRuntime(agent.runtimeSelection) == resolved) { "Model configuration changed during context counting" }
         val occupied = inspection.inputTokens.toLong()
+        val thresholdExceeded = occupied >= threshold
+        // Only an exact count from the target provider can prove that the configured threshold is a hard limit.
+        val hardThresholdExceeded = thresholdExceeded && inspection.precision == AiContextInspection.Precision.PROVIDER_COUNT
         if (alreadyCompacted) log.info { "COMPACTION phase=verified task=${task.id.value} inputTokens=$occupied precision=${inspection.precision}" }
         var prepared = runtimeCoordinator.proactiveCompaction(conversation.id)
-        if (occupied < threshold && prepared?.status != ProactiveCompaction.Status.READY) return null
+        if (!thresholdExceeded && prepared?.status != ProactiveCompaction.Status.READY) return null
         val sources = history.compactionWindowHeaders(conversation.currentThread)
         if (prepared != null && prepared.status != ProactiveCompaction.Status.APPLIED) {
             if (prepared.status == ProactiveCompaction.Status.READY && history.contains(conversation.currentThread, Conversation.Message.Id(prepared.id))) {
@@ -121,8 +124,15 @@ class ConversationCompactionService internal constructor(
                 publishHistoryChange(task)
                 return conversation
             }
-            check(!(prepared.status == ProactiveCompaction.Status.FAILED && prepared.outcomeUnknown && occupied >= threshold)) {
-                "Compaction outcome is unknown; inspect it or use Stop to discard the preparation before a new request"
+            if (prepared.status == ProactiveCompaction.Status.FAILED && prepared.outcomeUnknown && thresholdExceeded) {
+                if (!hardThresholdExceeded) {
+                    log.info {
+                        "COMPACTION phase=proceed task=${task.id.value} reason=best_effort_unknown_preparation " +
+                            "inputTokens=$occupied threshold=$threshold precision=${inspection.precision}"
+                    }
+                    return null
+                }
+                error("Compaction outcome is unknown; inspect it or use Stop to discard the preparation before a new request")
             }
             val scopedRequest = request.forPreparedPrefix(
                 prepared,
@@ -136,7 +146,7 @@ class ConversationCompactionService internal constructor(
             if (!valid) {
                 preparations.finish(prepared, ProactiveCompaction.Status.DISCARDED)
                 prepared = null
-            } else if (prepared.status == ProactiveCompaction.Status.RUNNING && occupied >= threshold) {
+            } else if (prepared.status == ProactiveCompaction.Status.RUNNING && thresholdExceeded) {
                 log.info { "COMPACTION phase=waiting id=${prepared.id} inputTokens=$occupied threshold=$threshold" }
                 val awaitedId = prepared.id
                 preparations.await(prepared)
@@ -151,18 +161,15 @@ class ConversationCompactionService internal constructor(
                 applyPreparedIfReady(task, conversation, agent, promptScope, request, beforeCommit)?.let { return it }
                 prepared = runtimeCoordinator.proactiveCompaction(conversation.id)
             }
-            if (prepared?.status == ProactiveCompaction.Status.FAILED && occupied >= threshold) {
+            if (prepared?.status == ProactiveCompaction.Status.FAILED && thresholdExceeded) {
                 log.info { "COMPACTION phase=fallback id=${prepared.id} mode=blocking reason=${prepared.failureCode}" }
             }
         }
-        if (occupied < threshold) return null
-        // Local, calibrated and reference-model values schedule compaction but cannot prove that the target
-        // provider will reject the request. Only its own preflight count may enforce the threshold after that.
-        val authoritative = inspection.precision == AiContextInspection.Precision.PROVIDER_COUNT
+        if (!thresholdExceeded) return null
         if (alreadyCompacted) {
             currentCoroutineContext().ensureActive()
             beforeCommit()
-            if (!authoritative) {
+            if (!hardThresholdExceeded) {
                 log.info {
                     "COMPACTION phase=proceed task=${task.id.value} reason=best_effort_after_compaction " +
                         "inputTokens=$occupied threshold=$threshold precision=${inspection.precision}"
@@ -176,7 +183,7 @@ class ConversationCompactionService internal constructor(
         }
         val window = CompactionHistoryWindow(sources)
         val prefix = window.prefix(toolPairs)
-        if (prefix.isEmpty() && !authoritative) {
+        if (prefix.isEmpty() && !hardThresholdExceeded) {
             log.info {
                 "COMPACTION phase=proceed task=${task.id.value} reason=best_effort_without_compactable_prefix " +
                     "inputTokens=$occupied threshold=$threshold precision=${inspection.precision}"
@@ -184,7 +191,7 @@ class ConversationCompactionService internal constructor(
             return null
         }
         require(prefix.isNotEmpty()) {
-            "Context exceeds the blocking threshold but all history is inside the retained 80000-character suffix; " +
+            "Context exceeds the hard compaction threshold but all history is inside the retained 80000-character suffix; " +
                 "select older messages explicitly or adjust the threshold"
         }
         currentCoroutineContext().ensureActive()

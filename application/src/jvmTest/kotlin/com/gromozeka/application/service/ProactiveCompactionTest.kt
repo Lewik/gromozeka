@@ -600,6 +600,28 @@ class ProactiveCompactionTest {
         }
     }
 
+    @Test fun `unknown proactive outcome cannot block inference on a best effort estimate`() = runBlocking {
+        Fixture().use { f ->
+            f.resolved = f.resolved.copy(modelConfiguration = f.resolved.modelConfiguration.copy(
+                compaction = AiModelConfiguration.Compaction(
+                    thresholdTokens = 10_000,
+                    proactiveThresholdTokens = 5_000,
+                    tokenCounting = AiModelConfiguration.TokenCounting(AiModelConfiguration.TokenCounting.Mode.LOCAL),
+                ),
+            ))
+            f.generate = { throw AiCallException(AiCallFailure(AiCallFailure.Kind.TRANSPORT, AiCallFailure.Outcome.UNKNOWN, 1)) }
+            f.startTurn()
+            f.prepare()
+            assertTrue(f.preparation().outcomeUnknown)
+
+            assertNull(f.apply())
+
+            assertEquals(1, f.generations)
+            assertEquals(0, f.commits)
+            assertEquals(ProactiveCompaction.Status.FAILED, f.preparation().status)
+        }
+    }
+
     @Test fun `blocking generation also rechecks permissions and pins before publication`() = runBlocking {
         for (revoke in listOf(false, true)) Fixture().use { f ->
             f.startTurn(); f.inputTokens = 160_000
