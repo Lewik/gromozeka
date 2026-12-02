@@ -19,12 +19,16 @@ data class Artifact(
     val state: State = State.DRAFT,
     val createdAt: Instant,
     val committedAt: Instant? = null,
+    val imageDimensions: Conversation.Message.ImageDimensions? = null,
 ) {
     init {
         require(fileName.isNotBlank()) { "Artifact file name must not be blank" }
         require(mediaType.isNotBlank()) { "Artifact media type must not be blank" }
         require(sizeBytes == null || sizeBytes >= 0) { "Artifact size must not be negative" }
         require(source !is ContentSource.Managed || sizeBytes != null) { "Managed artifact size must be known" }
+        require(imageDimensions == null || Kind.fromMediaType(mediaType) == Kind.IMAGE) {
+            "Image dimensions are valid only for image artifacts"
+        }
         require((state == State.COMMITTED) == (committedAt != null)) {
             "Committed artifacts must have committedAt and draft artifacts must not"
         }
@@ -62,6 +66,7 @@ data class Artifact(
         sizeBytes = sizeBytes,
         purpose = purpose,
         kind = Kind.fromMediaType(mediaType),
+        imageDimensions = imageDimensions,
     )
 
     @Serializable
@@ -110,7 +115,14 @@ data class Artifact(
         val sizeBytes: Long?,
         val purpose: Purpose,
         val kind: Kind,
-    )
+        val imageDimensions: Conversation.Message.ImageDimensions? = null,
+    ) {
+        init {
+            require(imageDimensions == null || kind == Kind.IMAGE) {
+                "Image dimensions are valid only for image artifact references"
+            }
+        }
+    }
 
     companion object {
         private val SHA256_PATTERN = Regex("[0-9a-f]{64}")

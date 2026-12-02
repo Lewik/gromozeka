@@ -418,13 +418,21 @@ data class Conversation(
                      *
                      * @property data base64-encoded content
                      * @property mediaType MIME type (e.g., image/png)
+                     * @property imageDimensions pixel dimensions when this data is an image and they are known
                      */
                     @Serializable
                     data class Base64Data(
                         val data: String,
                         val mediaType: MediaType,
                         val fileName: String? = null,
-                    ) : Data()
+                        val imageDimensions: ImageDimensions? = null,
+                    ) : Data() {
+                        init {
+                            require(imageDimensions == null || mediaType.type == "image") {
+                                "Image dimensions require image media type, got ${mediaType.value}"
+                            }
+                        }
+                    }
 
                     /**
                      * URL reference.
@@ -512,11 +520,13 @@ data class Conversation(
              * Image content.
              *
              * @property source image source (base64, URL, or file reference)
+             * @property imageDimensions intrinsic pixel dimensions when known
              */
             @Serializable
             data class ImageItem(
                 val source: ImageSource,
-                override val state: BlockState = BlockState.COMPLETE
+                override val state: BlockState = BlockState.COMPLETE,
+                val imageDimensions: ImageDimensions? = null,
             ) : ContentItem()
 
             @Serializable
@@ -660,6 +670,16 @@ data class Conversation(
             val suggestedReplies: List<String> = emptyList(),
             val failedToParse: Boolean = false,
         )
+
+        @Serializable
+        data class ImageDimensions(
+            val pixelWidth: Int,
+            val pixelHeight: Int,
+        ) {
+            init {
+                require(pixelWidth > 0 && pixelHeight > 0) { "Image pixel dimensions must be positive" }
+            }
+        }
 
         /**
          * Image source reference.

@@ -13,6 +13,7 @@ import kotlin.test.assertIs
 import com.gromozeka.domain.model.ai.AiStepOutcome
 
 import com.gromozeka.domain.model.AiProvider
+import com.gromozeka.domain.model.Artifact
 import com.gromozeka.domain.model.Conversation
 import com.gromozeka.domain.model.SpeechAudioFormat
 import com.gromozeka.domain.model.UserProfile
@@ -98,12 +99,33 @@ class AiRequestResponseGatewayCodecTest {
         val fixture = TestHandler()
         val content = listOf(
             Conversation.Message.ContentItem.ImageItem(
-                Conversation.Message.ImageSource.Base64ImageSource("aW1hZ2U=", "image/jpeg")),
+                source = Conversation.Message.ImageSource.Base64ImageSource("aW1hZ2U=", "image/jpeg"),
+                imageDimensions = Conversation.Message.ImageDimensions(pixelWidth = 1920, pixelHeight = 1080),
+            ),
             Conversation.Message.ContentItem.ImageItem(
                 Conversation.Message.ImageSource.UrlImageSource("https://example.test/image.jpg")),
             Conversation.Message.ContentItem.ImageItem(Conversation.Message.ImageSource.FileImageSource("image-file")),
             Conversation.Message.ContentItem.DocumentItem(
                 Conversation.Message.DocumentSource.Base64DocumentSource("cGRm", "application/pdf", "document.pdf")),
+            Conversation.Message.ContentItem.ArtifactItem(Artifact.Reference(
+                id = Artifact.Id("image-artifact"),
+                fileName = "artifact.png",
+                mediaType = "image/png",
+                sizeBytes = 123,
+                purpose = Artifact.Purpose.USER_SCREENSHOT,
+                kind = Artifact.Kind.IMAGE,
+                imageDimensions = Conversation.Message.ImageDimensions(pixelWidth = 640, pixelHeight = 480),
+            )),
+            Conversation.Message.ContentItem.ToolResult(
+                toolUseId = Conversation.Message.ContentItem.ToolCall.Id("image-tool-call"),
+                toolName = "image_tool",
+                result = listOf(Conversation.Message.ContentItem.ToolResult.Data.Base64Data(
+                    data = "aW1hZ2U=",
+                    mediaType = Conversation.Message.MediaType.IMAGE_PNG,
+                    fileName = "tool-image.png",
+                    imageDimensions = Conversation.Message.ImageDimensions(pixelWidth = 320, pixelHeight = 240),
+                )),
+            ),
         )
         val message = Conversation.Message(Conversation.Message.Id("image-message"), Conversation.Id("conversation"),
             role = Conversation.Message.Role.USER, content = content, createdAt = Instant.fromEpochMilliseconds(0))
@@ -272,9 +294,10 @@ class AiRequestResponseGatewayCodecTest {
     }
 
     @Test
-    fun `Worker call codec retains all explicit model behavior fields`() = runBlocking {
+    fun `Worker call codec retains explicit model behavior and image tokenization`() = runBlocking {
         val fixture = TestHandler()
-        val spec = AiModelSpec("test-model", AiProvider.OPENAI, setOf(AiModelCapability.TEXT_GENERATION),
+        val spec = AiModelSpec("test-model", AiProvider.OPENAI,
+            setOf(AiModelCapability.TEXT_GENERATION, AiModelCapability.IMAGE_INPUT),
             AiModelSpec.Limits(AiModelSpec.Limits.TextGeneration(32_000)),
             behavior = com.gromozeka.domain.model.ai.AiModelBehavior(
                 chatCompletionsTokenLimit = com.gromozeka.domain.model.ai.AiModelBehavior.ChatCompletionsTokenLimit.MAX_TOKENS,
@@ -285,7 +308,9 @@ class AiRequestResponseGatewayCodecTest {
                 supportsForcedToolChoice = false,
                 anthropicThinkingPrefixDrop = true,
                 chatSchemaEmptyToolCallsAsStop = true,
-            ))
+            ),
+            imageInputTokenization = AiModelSpec.ImageInputTokenization.Tiles(2_833, 5_667),
+        )
         val expected = fixture.runtime.copy(modelSpec = spec)
         var called = false
         val handler = object : AiRequestResponseExecutionHandler by fixture {

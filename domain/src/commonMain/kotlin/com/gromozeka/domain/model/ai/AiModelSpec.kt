@@ -1,7 +1,9 @@
 package com.gromozeka.domain.model.ai
 
 import com.gromozeka.domain.model.AiProvider
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonClassDiscriminator
 
 /**
  * Static knowledge about a provider model.
@@ -19,6 +21,8 @@ data class AiModelSpec(
     val limits: Limits = Limits(),
     val reasoning: AiReasoningCapabilities? = null,
     val behavior: AiModelBehavior = AiModelBehavior(),
+    /** Null uses the portable generic image estimate; a value selects documented rules for this exact route. */
+    val imageInputTokenization: ImageInputTokenization? = null,
 ) {
     init {
         require(id.isNotBlank()) { "AI model id must not be blank" }
@@ -49,6 +53,9 @@ data class AiModelSpec(
         ) {
             "AI model input capabilities are valid only for text generation models"
         }
+        require(imageInputTokenization == null || AiModelCapability.IMAGE_INPUT in capabilities) {
+            "AI image tokenization requires image input capability"
+        }
     }
 
     val contextWindowTokens: Int?
@@ -56,6 +63,69 @@ data class AiModelSpec(
 
     val maxOutputTokens: Int?
         get() = limits.textGeneration?.maxOutputTokens
+
+    /** Parameters for the model's documented `detail: auto` image input token calculation. */
+    @Serializable
+    @JsonClassDiscriminator("type")
+    sealed class ImageInputTokenization {
+        abstract val identity: String
+
+        @Serializable
+        @SerialName("tiles")
+        data class Tiles(
+            val baseTokens: Int,
+            val tokensPerTile: Int,
+            val tileSizePixels: Int = 512,
+            val maxDimensionPixels: Int = 2048,
+            val shortSidePixels: Int = 768,
+        ) : ImageInputTokenization() {
+            init {
+                require(baseTokens > 0) { "Image base tokens must be positive" }
+                require(tokensPerTile > 0) { "Image tile tokens must be positive" }
+                require(tileSizePixels > 0 && maxDimensionPixels > 0 && shortSidePixels > 0) {
+                    "Image tile dimensions must be positive"
+                }
+                require(shortSidePixels <= maxDimensionPixels) {
+                    "Image short-side limit must not exceed the maximum dimension"
+                }
+            }
+
+            override val identity: String
+                get() = "tiles:$baseTokens:$tokensPerTile:$tileSizePixels:$maxDimensionPixels:$shortSidePixels"
+        }
+
+        @Serializable
+        @SerialName("patches")
+        data class Patches(
+            val multiplierNumerator: Int,
+            val multiplierDenominator: Int,
+            val patchSizePixels: Int = 32,
+            val maxDimensionPixels: Int? = null,
+            val resizingPatchBudget: Int? = null,
+            val maximumAcceptedPatches: Int = 30_000,
+        ) : ImageInputTokenization() {
+            init {
+                require(multiplierNumerator > 0 && multiplierDenominator > 0) {
+                    "Image patch token multiplier must be positive"
+                }
+                require(patchSizePixels > 0) { "Image patch size must be positive" }
+                require(maxDimensionPixels == null || maxDimensionPixels > 0) {
+                    "Image maximum dimension must be positive"
+                }
+                require(resizingPatchBudget == null || resizingPatchBudget > 0) {
+                    "Image resizing patch budget must be positive"
+                }
+                require(maximumAcceptedPatches > 0) { "Image accepted patch limit must be positive" }
+                require(resizingPatchBudget == null || resizingPatchBudget <= maximumAcceptedPatches) {
+                    "Image resizing patch budget must not exceed the accepted patch limit"
+                }
+            }
+
+            override val identity: String
+                get() = "patches:$multiplierNumerator:$multiplierDenominator:$patchSizePixels:" +
+                    "${maxDimensionPixels ?: "none"}:${resizingPatchBudget ?: "none"}:$maximumAcceptedPatches"
+        }
+    }
 
     @Serializable
     data class Limits(

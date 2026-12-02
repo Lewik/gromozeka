@@ -51,6 +51,8 @@ interface DirectAiRuntimeProvider {
     fun capabilities(runtime: ResolvedAiRuntime): AiRuntimeCapabilities =
         getRuntime(runtime, workspaceRootPath = null).capabilities
 
+    fun tokenEstimator(runtime: ResolvedAiRuntime): AiRequestTokenEstimator = AiRequestTokenEstimate
+
     fun getRuntime(
         runtime: ResolvedAiRuntime,
         workspaceRootPath: String?,

@@ -14,6 +14,7 @@ import com.gromozeka.domain.model.ai.AiAssistantMessage
 import com.gromozeka.domain.model.ai.AiContextUsage
 import com.gromozeka.domain.model.ai.AiModelConfiguration
 import com.gromozeka.domain.model.ai.AiReasoningDisplay
+import com.gromozeka.domain.model.ai.AiRequestTokenEstimator
 import com.gromozeka.domain.model.ai.AiResponseFormat
 import com.gromozeka.domain.model.ai.AiRuntimeRequest
 import com.gromozeka.domain.model.ai.AiConnection
@@ -92,6 +93,7 @@ internal class OpenAiResponsesSdkRuntime(
     private val continuationSettingsIdentity: String? = null,
     private val quotaEnabled: Boolean,
     generation: ModelGenerationPolicy = ModelGenerationPolicy(),
+    override val tokenEstimator: AiRequestTokenEstimator,
     private val messageMapper: OpenAiResponsesMessageMapper = OpenAiResponsesMessageMapper(
         connectionId = connectionId,
         modelConfigurationId = modelConfigurationId,
@@ -137,11 +139,25 @@ internal class OpenAiResponsesSdkRuntime(
             it in setOf("model", "input")
         }).toString(), ResponseCompactParams.Body::class.java)
         val options = executor.withDeadline(request.options)
-        return executor.call(options) { client, remaining, _ ->
+        val compacted = executor.call(options) { client, remaining, _ ->
             client.async().responses().compact(ResponseCompactParams.builder().body(compactBody).build(),
                 com.openai.core.RequestOptions.builder().timeout(remaining).build())
-                .thenApply { messageMapper.toCompactionResponse(it, request) }
         }
+        val compactedOutput = JsonArray(compacted.output().map {
+            Json.parseToJsonElement(jsonMapper().writeValueAsString(it))
+        })
+        val countBody = jsonMapper().readValue(JsonObject(mapOf(
+            "model" to JsonPrimitive(modelName),
+            "input" to compactedOutput,
+        )).toString(), InputTokenCountParams.Body::class.java)
+        val countOptions = options.copy(usagePurpose = "CONTEXT_COUNT")
+        val inputTokens = executor.call(countOptions) { client, remaining, _ ->
+            client.async().responses().inputTokens().count(
+                InputTokenCountParams.builder().body(countBody).build(),
+                com.openai.core.RequestOptions.builder().timeout(remaining).build(),
+            ).thenApply { Math.toIntExact(it.inputTokens()) }
+        }
+        return messageMapper.toCompactionResponse(compacted, request, inputTokens)
     }
 
     override suspend fun call(request: AiRuntimeRequest): AiRuntimeResponse {
@@ -339,6 +355,9 @@ internal class OpenAiResponsesMessageMapper(
         assistantResponseFormat: AiModelConfiguration.AssistantResponseFormat,
     ): AiRuntimeResponse {
         val outputItems = response.output()
+        val usage = response.usage().getOrNull()?.toAiUsage()
+        val compactionOutputUpperBound = usage?.totalOutputTokens
+            ?.takeIf { outputItems.count { item -> item.isCompaction() } == 1 }
         val status = response.status().getOrNull()?.asString()
         val errorCode = response.error().getOrNull()?.code()?.asString()
         val outcome = when {
@@ -355,7 +374,7 @@ internal class OpenAiResponsesMessageMapper(
                 item.isMessage() -> item.asMessage().toAssistantMessage(assistantResponseFormat, outcome != AiStepOutcome.COMPLETE)
                 item.isFunctionCall() -> if (outcome == AiStepOutcome.TOOL_CALLS) item.asFunctionCall().toAssistantMessage() else null
                 item.isWebSearchCall() -> item.asWebSearchCall().toSearchActivity()
-                item.isCompaction() -> item.asCompaction().toCompactionMessage()
+                item.isCompaction() -> item.asCompaction().toCompactionMessage(compactionOutputUpperBound)
                 item.isReasoning() -> item.asReasoning().let { reasoning ->
                     val thinking = buildList {
                         reasoning.summary().map { it.text().trim() }.filter(String::isNotBlank).forEach(::add)
@@ -392,7 +411,6 @@ internal class OpenAiResponsesMessageMapper(
             .filter { it.isOutputText() }.flatMap { it.asOutputText().annotations() }
             .filter { it.isUrlCitation() }.map { it.asUrlCitation().url() }
 
-        val usage = response.usage().getOrNull()?.toAiUsage()
         return AiRuntimeResponse(
             messages = appendWebSources(messages, sourceUrls),
             usage = usage,
@@ -413,12 +431,24 @@ internal class OpenAiResponsesMessageMapper(
         )
     }
 
-    fun toCompactionResponse(response: CompactedResponse, request: AiRuntimeRequest): AiRuntimeResponse {
+    fun toCompactionResponse(
+        response: CompactedResponse,
+        request: AiRuntimeRequest,
+        inputTokens: Int,
+    ): AiRuntimeResponse {
         val window = JsonArray(response.output().map { Json.parseToJsonElement(jsonMapper().writeValueAsString(it)) })
         validateCompactionWindow(window)
+        val state = OpenAiProviderStateTokenEstimate.attachInputTokenMeasurement(
+            OpenAiProviderStateTokenEstimate.attachImageDimensions(
+                JsonObject(mapOf("replay_window" to window)),
+                request,
+            ),
+            inputTokens,
+            OpenAiProviderStateTokenEstimate.MeasurementPrecision.PROVIDER_COUNT,
+        )
         return AiRuntimeResponse(
             messages = listOf(AiAssistantMessage(listOf(ContextCompactionResult(
-                payload = ContextCompactionResult.Payload.OpaqueProviderState(JsonObject(mapOf("replay_window" to window))),
+                payload = ContextCompactionResult.Payload.OpaqueProviderState(state),
                 origin = ContextCompactionResult.Origin.GROMOZEKA_POLICY,
                 strategy = ContextCompactionResult.Strategy.PROVIDER_MANAGED,
                 coverage = ContextCompactionResult.Coverage.ALL_PREVIOUS,
@@ -429,11 +459,21 @@ internal class OpenAiResponsesMessageMapper(
         )
     }
 
-    private fun com.openai.models.responses.ResponseCompactionItem.toCompactionMessage(): AiAssistantMessage {
+    private fun com.openai.models.responses.ResponseCompactionItem.toCompactionMessage(
+        outputTokenUpperBound: Int?,
+    ): AiAssistantMessage {
         check(id().isNotBlank() && encryptedContent().isNotBlank()) { "OpenAI Responses returned an invalid compaction checkpoint" }
         val replayItem = json.parseToJsonElement(jsonMapper().writeValueAsString(this)).jsonObject
+        var state = JsonObject(mapOf("replay_item" to replayItem))
+        outputTokenUpperBound?.let { tokens ->
+            state = OpenAiProviderStateTokenEstimate.attachInputTokenMeasurement(
+                state,
+                tokens,
+                OpenAiProviderStateTokenEstimate.MeasurementPrecision.USAGE_UPPER_BOUND,
+            )
+        }
         return AiAssistantMessage(listOf(ContextCompactionResult(
-            payload = ContextCompactionResult.Payload.OpaqueProviderState(JsonObject(mapOf("replay_item" to replayItem))),
+            payload = ContextCompactionResult.Payload.OpaqueProviderState(state),
             origin = ContextCompactionResult.Origin.PROVIDER_AUTO,
             strategy = ContextCompactionResult.Strategy.PROVIDER_MANAGED,
             coverage = ContextCompactionResult.Coverage.ALL_PREVIOUS,

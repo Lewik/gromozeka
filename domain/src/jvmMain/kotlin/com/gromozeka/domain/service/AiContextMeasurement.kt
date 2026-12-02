@@ -12,6 +12,7 @@ import java.security.MessageDigest
 data class AiContextMeasurement(
     val version: Int,
     val estimatorId: String,
+    val portableEstimatorId: String,
     val connectionId: String,
     val configurationId: String,
     val model: String,
@@ -29,7 +30,8 @@ data class AiContextMeasurement(
     val portableOutputEstimate: Int,
 ) {
     init {
-        require(version == VERSION && estimatorId.isNotBlank() && sourceCount > 0 && outputCount > 0 &&
+        require(version == VERSION && estimatorId.isNotBlank() && portableEstimatorId.isNotBlank() &&
+            sourceCount > 0 && outputCount > 0 &&
             listOf(inputTokens, outputTokens, inputEstimate, outputEstimate, portableInputEstimate, portableOutputEstimate).all { it >= 0 }) {
             "Invalid stored context measurement"
         }
@@ -46,7 +48,7 @@ data class AiContextMeasurement(
 
     companion object {
         const val KEY = "gromozekaContextMeasurement"
-        private const val VERSION = 3
+        private const val VERSION = 4
         private val json = Json { encodeDefaults = true }
 
         fun prepare(runtime: ResolvedAiRuntime, request: AiRuntimeRequest): AiRuntimeRequest = request.copy(
@@ -63,12 +65,13 @@ data class AiContextMeasurement(
                 response.outcome.isFailure || response.messages.any { message ->
                     message.content.any { it is Conversation.Message.ContentItem.ContextCompactionResult }
                 }) return null
-            return AiContextMeasurement(VERSION, estimator.id, runtime.connection.id.value,
+            return AiContextMeasurement(VERSION, estimator.id, estimator.portableEstimatorId, runtime.connection.id.value,
                 runtime.modelConfiguration.id.value, runtime.modelConfiguration.providerModelId, thread,
                 semanticsHash(runtime, request), request.messages.size, sourceHash(request.messages),
                 response.messages.size, contentHash(response.messages.map { it.content }), usage.inputTokens, output,
                 estimator.input(request), estimator.output(response.messages),
-                AiRequestTokenEstimate.input(request), AiRequestTokenEstimate.output(response.messages))
+                AiRequestTokenEstimate.input(request, estimator::providerStateTokens, estimator::imageTokens),
+                AiRequestTokenEstimate.output(response.messages, estimator::providerStateTokens, estimator::imageTokens))
         }
 
         fun matching(runtime: ResolvedAiRuntime, request: AiRuntimeRequest): AiContextMeasurement? {
@@ -89,9 +92,18 @@ data class AiContextMeasurement(
             return measurement
         }
 
-        fun portableInspection(runtime: ResolvedAiRuntime, request: AiRuntimeRequest): AiContextInspection? {
+        fun portableInspection(
+            runtime: ResolvedAiRuntime,
+            request: AiRuntimeRequest,
+            estimator: AiRequestTokenEstimator = AiRequestTokenEstimate,
+        ): AiContextInspection? {
             val prepared = prepare(runtime, request)
-            return matching(runtime, prepared)?.estimate(AiRequestTokenEstimate.input(prepared), portable = true)
+            val measurement = matching(runtime, prepared)?.takeIf { it.portableEstimatorId == estimator.portableEstimatorId }
+                ?: return null
+            return measurement.estimate(
+                AiRequestTokenEstimate.input(prepared, estimator::providerStateTokens, estimator::imageTokens),
+                portable = true,
+            )
         }
 
         private fun semanticsHash(runtime: ResolvedAiRuntime, request: AiRuntimeRequest): String = hash(buildJsonObject {

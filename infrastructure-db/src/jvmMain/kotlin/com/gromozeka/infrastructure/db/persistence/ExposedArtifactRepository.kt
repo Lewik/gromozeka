@@ -35,6 +35,8 @@ class ExposedArtifactRepository : ArtifactRepository {
             it[fileName] = artifact.fileName
             it[mediaType] = artifact.mediaType
             it[sizeBytes] = artifact.sizeBytes
+            it[imagePixelWidth] = artifact.imageDimensions?.pixelWidth
+            it[imagePixelHeight] = artifact.imageDimensions?.pixelHeight
             it[contentSource] = Json.encodeToString(artifact.source)
             it[purpose] = artifact.purpose.name
             it[state] = artifact.state.name
@@ -75,6 +77,8 @@ class ExposedArtifactRepository : ArtifactRepository {
                     this[Artifacts.fileName] = artifact.fileName
                     this[Artifacts.mediaType] = artifact.mediaType
                     this[Artifacts.sizeBytes] = artifact.sizeBytes
+                    this[Artifacts.imagePixelWidth] = artifact.imageDimensions?.pixelWidth
+                    this[Artifacts.imagePixelHeight] = artifact.imageDimensions?.pixelHeight
                     this[Artifacts.contentSource] = Json.encodeToString(artifact.source)
                     this[Artifacts.purpose] = artifact.purpose.name
                     this[Artifacts.state] = artifact.state.name
@@ -148,18 +152,29 @@ class ExposedArtifactRepository : ArtifactRepository {
 
     private companion object { const val BATCH_SIZE = 256 }
 
-    private fun ResultRow.toArtifact(): Artifact = Artifact(
-        id = Artifact.Id(this[Artifacts.id]),
-        projectId = Project.Id(this[Artifacts.projectId]),
-        conversationId = Conversation.Id(this[Artifacts.conversationId]),
-        createdByUserId = this[Artifacts.createdByUserId]?.let(User::Id),
-        fileName = this[Artifacts.fileName],
-        mediaType = this[Artifacts.mediaType],
-        sizeBytes = this[Artifacts.sizeBytes],
-        source = Json.decodeFromString(this[Artifacts.contentSource]),
-        purpose = Artifact.Purpose.valueOf(this[Artifacts.purpose]),
-        state = Artifact.State.valueOf(this[Artifacts.state]),
-        createdAt = this[Artifacts.createdAt],
-        committedAt = this[Artifacts.committedAt],
-    )
+    private fun ResultRow.toArtifact(): Artifact {
+        val imagePixelWidth = this[Artifacts.imagePixelWidth]
+        val imagePixelHeight = this[Artifacts.imagePixelHeight]
+        val imageDimensions = when {
+            imagePixelWidth == null && imagePixelHeight == null -> null
+            imagePixelWidth != null && imagePixelHeight != null ->
+                Conversation.Message.ImageDimensions(imagePixelWidth, imagePixelHeight)
+            else -> error("Artifact ${this[Artifacts.id]} has incomplete image dimensions")
+        }
+        return Artifact(
+            id = Artifact.Id(this[Artifacts.id]),
+            projectId = Project.Id(this[Artifacts.projectId]),
+            conversationId = Conversation.Id(this[Artifacts.conversationId]),
+            createdByUserId = this[Artifacts.createdByUserId]?.let(User::Id),
+            fileName = this[Artifacts.fileName],
+            mediaType = this[Artifacts.mediaType],
+            sizeBytes = this[Artifacts.sizeBytes],
+            source = Json.decodeFromString(this[Artifacts.contentSource]),
+            purpose = Artifact.Purpose.valueOf(this[Artifacts.purpose]),
+            state = Artifact.State.valueOf(this[Artifacts.state]),
+            createdAt = this[Artifacts.createdAt],
+            committedAt = this[Artifacts.committedAt],
+            imageDimensions = imageDimensions,
+        )
+    }
 }

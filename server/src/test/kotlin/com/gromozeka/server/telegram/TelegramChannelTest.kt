@@ -55,12 +55,14 @@ class TelegramChannelTest {
             setOf(Conversation.Participant.User(connection.ownerUserId)), currentThread = Conversation.Thread.Id("t"), createdAt = instant, updatedAt = instant))
         val raw = JsonObject(message(99, "@grz ignored") + ("photo" to buildJsonArray { add(buildJsonObject {
             put("file_id", "download-id"); put("file_unique_id", "unique-id"); put("file_size", 24)
+            put("width", 1280); put("height", 720)
         }) }))
         val input = assertNotNull(TelegramInboundPolicy(identities, conversations).prepare(connection, update(1, raw)))
         assertTrue(input.routes.isEmpty())
         assertEquals(user.id, (input.message.author as Conversation.Message.Author.User).userId)
         assertEquals(identity.key, (input.message.author as Conversation.Message.Author.User).identityKey)
         assertEquals(Artifact.ContentSource.Telegram(connection.id, "download-id", "unique-id"), input.artifacts.single().source)
+        assertEquals(Conversation.Message.ImageDimensions(1280, 720), input.artifacts.single().imageDimensions)
         val edit = assertNotNull(TelegramInboundPolicy(identities, conversations).prepare(connection, update(2, raw, true)))
         assertEquals(input.message.id, edit.replaceOriginalId)
         assertNotEquals(input.message.id, edit.message.id)
@@ -372,6 +374,54 @@ class TelegramChannelTest {
         val large = request.copy(messages = listOf(foreign.copy(content = listOf(Conversation.Message.ContentItem.UserMessage("x".repeat(100_000)))), root))
         assertFalse(Json.encodeToString(enricher.materialize(invocation, model, large, setOf(root.id)).messages).contains("x".repeat(500)))
 
+    }
+
+    @Test fun `Telegram budgets supported media with portable fallbacks when a route has no image policy`() {
+        val enricher = TelegramRequestEnricher(Mockito.mock(TelegramChannelRepository::class.java), Mockito.mock(ConversationDomainService::class.java),
+            Mockito.mock(ConversationRuntimeCoordinator::class.java), TelegramBindingAccess { error("Not used in materialization") })
+        val model = AiModelSpec(
+            "claude-route",
+            AiProvider.ANTHROPIC,
+            setOf(AiModelCapability.TEXT_GENERATION, AiModelCapability.IMAGE_INPUT, AiModelCapability.DOCUMENT_INPUT),
+            AiModelSpec.Limits(textGeneration = AiModelSpec.Limits.TextGeneration(25_000, 1024)),
+            imageInputTokenization = null,
+        )
+        val media = listOf<Conversation.Message.ContentItem>(
+            Conversation.Message.ContentItem.ImageItem(
+                Conversation.Message.ImageSource.UrlImageSource("https://example.test/image.png"),
+            ),
+            Conversation.Message.ContentItem.DocumentItem(
+                Conversation.Message.DocumentSource.Base64DocumentSource("AQID", "application/pdf", "report.pdf"),
+            ),
+        )
+        for ((index, item) in media.withIndex()) {
+            val root = textMessage("media-$index", "", Conversation.Message.Role.USER).copy(content = listOf(
+                Conversation.Message.ContentItem.UserMessage("Inspect the attachment"),
+                item,
+            ))
+            val invocation = invocation().copy(rootMessageId = root.id)
+
+            val enriched = enricher.materialize(invocation, model, AiRuntimeRequest(emptyList(), listOf(root)), setOf(root.id))
+
+            assertTrue(enriched.messages.single().content.contains(item))
+        }
+
+        val old = textMessage("old-media-context", "Optional old context", Conversation.Message.Role.USER)
+        val root = textMessage("large-media", "", Conversation.Message.Role.USER).copy(content = listOf(
+            Conversation.Message.ContentItem.UserMessage("Inspect the attachment"),
+            media.last(),
+        ))
+        val smallWindow = model.copy(limits = AiModelSpec.Limits(
+            textGeneration = AiModelSpec.Limits.TextGeneration(5_000, 1_000),
+        ))
+        val enriched = enricher.materialize(
+            invocation().copy(rootMessageId = root.id),
+            smallWindow,
+            AiRuntimeRequest(emptyList(), listOf(old, root)),
+            setOf(root.id),
+        )
+
+        assertEquals(listOf(root.id), enriched.messages.map { it.id })
     }
 
     @Test fun `current turn Runtime messages keep the signed continuation prefix in chronological order`() {

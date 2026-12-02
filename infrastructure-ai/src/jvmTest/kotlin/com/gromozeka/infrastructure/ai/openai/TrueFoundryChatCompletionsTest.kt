@@ -394,6 +394,29 @@ class TrueFoundryChatCompletionsTest {
     }
 
     @Test
+    fun `Chat image estimation uses model policy and dimensions instead of base64 length`() {
+        val mapper = OpenAiSdkMessageMapper(
+            AiConnection.Kind.OPENAI_COMPATIBLE,
+            "gateway",
+            MODEL,
+            imageInputTokenization = AiModelSpec.ImageInputTokenization.Tiles(2_833, 5_667),
+        )
+        fun estimate(data: String): Int = mapper.input(request(listOf(user.copy(content = listOf(
+            ContentItem.UserMessage("Describe the image"),
+            ContentItem.ImageItem(
+                source = Message.ImageSource.Base64ImageSource(data, "image/png"),
+                imageDimensions = Message.ImageDimensions(1024, 1024),
+            ),
+        )))))
+
+        val small = estimate("AAAA")
+        val large = estimate("A".repeat(1_000_000))
+
+        assertEquals(small, large)
+        assertTrue(small > 25_501)
+    }
+
+    @Test
     fun `Chat input and output use the same mapped assistant representation`() {
         val mapper = OpenAiSdkMessageMapper(AiConnection.Kind.OPENAI_COMPATIBLE, "gateway", MODEL)
         val original = Json.parseToJsonElement(TOOL_MESSAGE).jsonObject

@@ -630,6 +630,13 @@ data: {"type":"error","sequence_number":1,"code":"subscription_sharing_unsupport
             ),
             continuations = state,
             quotaEnabled = false,
+            tokenEstimator = OpenAiProviderStateTokenEstimator(
+                provider = AiConnection.Kind.OPENAI_SIWC.name,
+                connectionId = connection.id.value,
+                modelConfigurationId = configuration.id.value,
+                modelName = MODEL,
+                imageInputTokenization = null,
+            ),
         )
     }
 

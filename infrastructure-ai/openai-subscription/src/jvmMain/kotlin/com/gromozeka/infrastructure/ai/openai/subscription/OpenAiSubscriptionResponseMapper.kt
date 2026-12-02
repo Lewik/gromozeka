@@ -9,6 +9,7 @@ import com.gromozeka.domain.model.ai.AiModelConfiguration
 import com.gromozeka.domain.model.ai.AiRuntimeResponse
 import com.gromozeka.domain.model.ai.AiStepOutcome
 import com.gromozeka.domain.model.ai.AiUsage
+import com.gromozeka.infrastructure.ai.openai.OpenAiProviderStateTokenEstimate
 import com.gromozeka.infrastructure.ai.parsers.AssistantResponseParser
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -36,6 +37,7 @@ class OpenAiSubscriptionResponseMapper {
         modelConfigurationId: String,
         modelName: String,
         assistantResponseFormat: AiModelConfiguration.AssistantResponseFormat,
+        measureCompactionOutput: Boolean = true,
     ): AiRuntimeResponse {
         val outcome = when {
             completed?.status == "incomplete" -> AiStepOutcome.INCOMPLETE
@@ -49,6 +51,12 @@ class OpenAiSubscriptionResponseMapper {
                 ?.get("phase")?.jsonPrimitive?.contentOrNull == "commentary" -> AiStepOutcome.CONTINUE
             else -> AiStepOutcome.COMPLETE
         }
+        val usage = completed?.usage?.toAiUsage()
+        val compactionOutputUpperBound = usage?.totalOutputTokens?.takeIf { measureCompactionOutput &&
+            outputItems.count { item ->
+                item["type"] in listOf(JsonPrimitive("compaction"), JsonPrimitive("compaction_summary"))
+            } == 1
+        }
         val messages = outputItems.filterNot {
             (outcome.isFailure || outcome == AiStepOutcome.REFUSED) && it["type"]?.jsonPrimitive?.contentOrNull == "function_call"
         }.mapNotNull {
@@ -59,13 +67,13 @@ class OpenAiSubscriptionResponseMapper {
                 modelConfigurationId = modelConfigurationId,
                 modelName = modelName,
                 progress = outcome != AiStepOutcome.COMPLETE,
+                compactionOutputUpperBound = compactionOutputUpperBound,
             )
         }
         val webSearchSourceUrls = outputItems
             .filter { it["type"]?.jsonPrimitive?.contentOrNull == "web_search_call" }
             .flatMap { it.webSearchSourceUrls() }
 
-        val usage = completed?.usage?.toAiUsage()
         return AiRuntimeResponse(
             messages = appendWebSearchSources(messages, webSearchSourceUrls),
             usage = usage,
@@ -109,6 +117,7 @@ class OpenAiSubscriptionResponseMapper {
         modelConfigurationId: String,
         modelName: String,
         progress: Boolean,
+        compactionOutputUpperBound: Int?,
     ): AiAssistantMessage? {
         return when (item["type"]?.jsonPrimitive?.contentOrNull) {
             "message" -> item.toOutputMessage(assistantResponseFormat, progress)
@@ -118,6 +127,7 @@ class OpenAiSubscriptionResponseMapper {
                 connectionId = connectionId,
                 modelConfigurationId = modelConfigurationId,
                 modelName = modelName,
+                outputTokenUpperBound = compactionOutputUpperBound,
             )
             else -> AiAssistantMessage(
                 content = listOf(AssistantResponseParser.providerBlock(item)),
@@ -259,18 +269,23 @@ class OpenAiSubscriptionResponseMapper {
         connectionId: String,
         modelConfigurationId: String,
         modelName: String,
+        outputTokenUpperBound: Int?,
     ): AiAssistantMessage? {
         val replayItem = toHiddenReasoningItem()
         if (replayItem["encrypted_content"]?.jsonPrimitive?.contentOrNull.isNullOrBlank()) return null
+        var state = buildJsonObject { put("replay_item", replayItem) }
+        outputTokenUpperBound?.let { tokens ->
+            state = OpenAiProviderStateTokenEstimate.attachInputTokenMeasurement(
+                state,
+                tokens,
+                OpenAiProviderStateTokenEstimate.MeasurementPrecision.USAGE_UPPER_BOUND,
+            )
+        }
 
         return AiAssistantMessage(
             content = listOf(
                 Conversation.Message.ContentItem.ContextCompactionResult(
-                    payload = Conversation.Message.ContentItem.ContextCompactionResult.Payload.OpaqueProviderState(
-                        state = buildJsonObject {
-                            put("replay_item", replayItem)
-                        }
-                    ),
+                    payload = Conversation.Message.ContentItem.ContextCompactionResult.Payload.OpaqueProviderState(state),
                     origin = Conversation.Message.ContentItem.ContextCompactionResult.Origin.PROVIDER_AUTO,
                     strategy = Conversation.Message.ContentItem.ContextCompactionResult.Strategy.PROVIDER_MANAGED,
                     coverage = Conversation.Message.ContentItem.ContextCompactionResult.Coverage.ALL_PREVIOUS,

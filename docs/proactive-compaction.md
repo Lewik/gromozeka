@@ -12,7 +12,7 @@ Compaction policy belongs to `AiModelConfiguration.compaction`:
 ```
 
 Both thresholds are fixed absolute token counts. The optional proactive threshold
-must be positive and lower than the blocking threshold. Its default is `null`
+must be positive and lower than the main threshold. Its default is `null`
 (disabled); existing installations are not opted in automatically. Settings and
 `grz_ai_model_configuration_upsert` expose the same policy. Resetting
 `compaction` to `{}` disables both triggers.
@@ -20,7 +20,7 @@ must be positive and lower than the blocking threshold. Its default is `null`
 ## Full versus selected compaction
 
 A full COMPACT keeps roughly 80,000 characters of recent text without
-summarizing that suffix. This applies to automatic blocking compaction,
+summarizing that suffix. This applies to automatic threshold compaction,
 proactive preparation, and manual COMPACT of the entire effective window.
 Full manual DISTILL and CONCATENATE instead consume the entire effective window.
 A partial explicit selection does not acquire an extra retained suffix;
@@ -39,12 +39,14 @@ inside a retained whole-message suffix stays intact. Archived sources remain
 available for history recovery.
 
 If all effective raw history belongs to the suffix, there is no older prefix to
-compact. Background preparation is skipped. A full COMPACT, whether manual or
-blocking, fails explicitly before inference instead of cutting a message, silently
-dropping the suffix or entering an endless compaction loop. The user can select
-older messages explicitly or adjust the blocking threshold. Full DISTILL and
-CONCATENATE are not suffix-retaining operations; CONCATENATE still requires at
-least two source messages and never calls a model.
+compact. Background preparation is skipped. Manual full COMPACT still fails rather
+than cutting a message or silently dropping the suffix. For automatic threshold
+checks, only an exact target-provider `PROVIDER_COUNT` enforces that failure;
+best-effort local, calibrated, and reference-model estimates allow ordinary
+inference to proceed without compaction. The user can select older messages
+explicitly or adjust the threshold. Full DISTILL and CONCATENATE are not
+suffix-retaining operations; CONCATENATE still requires at least two source
+messages and never calls a model.
 
 ## Preparation and application
 
@@ -101,11 +103,13 @@ prevent stale application. No synthetic user continuation is written or emitted.
 Credentials are not stored in preparation receipts; scope fingerprints are hashes, and public
 Runtime snapshots expose status, not prepared content.
 
-At the blocking threshold, a running preparation is awaited rather than duplicated.
-A confirmed preparation failure allows the ordinary blocking compact of the
-current history. A result that still leaves the next request over the blocking
-threshold causes an explicit error, not an unbounded loop or an oversized normal
-request. A finished preparation never initiates an unsolicited model answer.
+At the threshold, a running preparation is awaited rather than duplicated. A
+confirmed preparation failure allows one ordinary compact of the current history.
+After an applied compact, only an exact target-provider `PROVIDER_COUNT` may stop a
+request that remains above the threshold. Best-effort estimates do not cause an
+unbounded loop or a final rejection; ordinary inference proceeds and the provider
+remains authoritative. A finished preparation never initiates an unsolicited
+model answer.
 
 ## Cancellation, persistence and recovery
 
@@ -134,11 +138,13 @@ COW are copied into the new thread; complete tool pairs and original history
 remain intact.
 
 READY results survive a Server restart. A RUNNING receipt owned by the previous
-Server session becomes a visible failure with an unknown outcome; inference is
-not replayed. Unknown provider outcomes likewise do not trigger automatic fallback,
-even after a configuration change. Inspect the incident, or explicitly use Stop to
-discard that preparation before making a new request. Discarding the receipt does
-not assert that the old remote provider performed no work.
+Server session becomes a visible failure with an unknown outcome; the compaction
+call is never replayed. Unknown provider outcomes likewise do not trigger another
+compaction, even after a configuration change. If an exact target-provider count
+still exceeds the threshold, use Stop to discard the receipt before retrying.
+Best-effort pressure does not block ordinary inference; it proceeds while the
+unknown receipt remains visible. Discarding the receipt does not assert that the
+old remote provider performed no work.
 
 ## Native adapters
 

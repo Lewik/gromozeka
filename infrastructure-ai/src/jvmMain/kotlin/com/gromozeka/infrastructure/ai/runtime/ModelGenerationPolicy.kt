@@ -1,6 +1,8 @@
 package com.gromozeka.infrastructure.ai.runtime
 
+import com.gromozeka.domain.model.ai.AiImageInputTokenEstimate
 import com.gromozeka.domain.model.ai.AiRequestTokenEstimate
+import com.gromozeka.domain.model.ai.AiRequestTokenEstimationUnavailableException
 import com.gromozeka.domain.model.ai.AiRuntimeRequest
 import com.gromozeka.domain.model.ai.AiModelBehavior
 import com.gromozeka.domain.model.ai.AiModelSpec
@@ -14,8 +16,14 @@ internal class ModelGenerationPolicy(
     val behavior: AiModelBehavior = AiModelBehavior(),
     private val reasoningCapabilities: AiReasoningCapabilities? = null,
     private val limits: AiModelSpec.Limits.TextGeneration? = null,
+    private val imageInputTokenization: AiModelSpec.ImageInputTokenization? = null,
 ) {
-    constructor(spec: AiModelSpec) : this(spec.behavior, spec.reasoning, spec.limits.textGeneration)
+    constructor(spec: AiModelSpec) : this(
+        spec.behavior,
+        spec.reasoning,
+        spec.limits.textGeneration,
+        spec.imageInputTokenization,
+    )
 
     fun outputTokenLimit(options: AiRuntimeOptions): Int = options.maxOutputTokens ?: requireNotNull(limits?.maxOutputTokens) {
         "Required output budget needs a declared model output token limit"
@@ -25,7 +33,16 @@ internal class ModelGenerationPolicy(
         request.options.maxOutputTokens?.let { return it }
         val modelLimits = requireNotNull(limits) { "Required output budget needs explicit model limits" }
         val maximum = outputTokenLimit(request.options)
-        val remaining = modelLimits.contextWindowTokens - AiRequestTokenEstimate.input(request)
+        val remaining = try {
+            modelLimits.contextWindowTokens - AiRequestTokenEstimate.input(
+                request,
+                AiRequestTokenEstimate::providerStateTokens,
+            ) { dimensions -> AiImageInputTokenEstimate.tokens(imageInputTokenization, dimensions) }
+        } catch (_: AiRequestTokenEstimationUnavailableException) {
+            // Output limits are request caps, not a context measurement. If a modality has no local
+            // calculator, preserve the declared model cap and let the provider enforce its context.
+            return maximum
+        }
         require(remaining > 0) { "Request leaves no context budget for output" }
         return minOf(maximum, remaining)
     }

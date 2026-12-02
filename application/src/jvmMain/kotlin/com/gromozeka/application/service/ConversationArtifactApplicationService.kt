@@ -47,6 +47,8 @@ class ConversationArtifactApplicationService(
         require(fileName.isNotBlank()) { "Artifact file name must not be blank" }
         val mediaType = upload.mediaType.substringBefore(';').trim().lowercase()
         require(mediaType.matches(MEDIA_TYPE_PATTERN)) { "Invalid artifact media type" }
+        val imageDimensions = mediaType.takeIf { it.startsWith("image/") }
+            ?.let { ImageDimensionsReader.read(content, it) }
 
         val artifact = Artifact(
             id = artifactId,
@@ -59,6 +61,7 @@ class ConversationArtifactApplicationService(
             source = Artifact.ContentSource.Managed(content.sha256()),
             purpose = upload.purpose,
             createdAt = Clock.System.now(),
+            imageDimensions = imageDimensions,
         )
 
         val searchableText = if (upload.purpose == Artifact.Purpose.TOOL_OUTPUT) {
@@ -66,7 +69,14 @@ class ConversationArtifactApplicationService(
         } else null
         val existing = artifactRepository.findById(artifact.id)
         if (existing != null) {
-            require(existing.copy(state = artifact.state, committedAt = artifact.committedAt) == artifact.copy(createdAt = existing.createdAt)) {
+            require(
+                existing.copy(
+                    state = artifact.state,
+                    committedAt = artifact.committedAt,
+                ).withoutImageDimensions() == artifact.copy(
+                    createdAt = existing.createdAt,
+                ).withoutImageDimensions()
+            ) {
                 "Artifact id refers to different content or ownership"
             }
             contentStore.write(existing.id, content)
@@ -107,7 +117,12 @@ class ConversationArtifactApplicationService(
         require(artifact.source !is Artifact.ContentSource.Managed)
         val existing = artifactRepository.findById(artifact.id)
         if (existing != null) {
-            require(existing.copy(state = artifact.state, committedAt = artifact.committedAt) == artifact) {
+            require(
+                existing.copy(
+                    state = artifact.state,
+                    committedAt = artifact.committedAt,
+                ).withoutImageDimensions() == artifact.withoutImageDimensions()
+            ) {
                 "External artifact id collision"
             }
             return existing
@@ -528,10 +543,11 @@ class ConversationArtifactApplicationService(
                 Conversation.Message.ContentItem.UserMessage("[Attachment ${artifact.fileName}: $unavailableReason]")
             } else if (artifact.mediaType.startsWith("image/")) {
                 Conversation.Message.ContentItem.ImageItem(
-                    Conversation.Message.ImageSource.Base64ImageSource(
+                    source = Conversation.Message.ImageSource.Base64ImageSource(
                         data = encoded,
                         mediaType = artifact.mediaType,
-                    )
+                    ),
+                    imageDimensions = artifact.imageDimensions,
                 )
             } else {
                 Conversation.Message.ContentItem.DocumentItem(
@@ -551,6 +567,7 @@ class ConversationArtifactApplicationService(
                     data = encoded,
                     mediaType = Conversation.Message.MediaType.parse(artifact.mediaType),
                     fileName = artifact.fileName,
+                    imageDimensions = artifact.imageDimensions,
                 ))
                 add(Conversation.Message.ContentItem.ToolResult.Data.Text(
                     "[Saved output: artifact_id=${artifact.id.value}, file=${artifact.fileName}, bytes=${artifact.sizeBytes}. " +
@@ -589,6 +606,9 @@ class ConversationArtifactApplicationService(
         val hasMoreExpiredDrafts: Boolean,
     )
 }
+
+/** V110 image dimensions are derived metadata; retry identity keeps the stored record canonical. */
+private fun Artifact.withoutImageDimensions(): Artifact = copy(imageDimensions = null)
 
 private fun List<Conversation.Message.ContentItem>.contentArtifactReferences(): List<Artifact.Reference> =
     flatMap { item ->

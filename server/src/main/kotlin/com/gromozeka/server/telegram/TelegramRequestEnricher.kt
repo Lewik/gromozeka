@@ -2,6 +2,7 @@ package com.gromozeka.server.telegram
 
 import com.gromozeka.domain.model.*
 import com.gromozeka.application.service.ContextSnapshotUnavailableException
+import com.gromozeka.domain.model.ai.AiImageInputTokenEstimate
 import com.gromozeka.domain.model.ai.AiModelSpec
 import com.gromozeka.domain.model.ai.AiRequestTokenEstimate
 import com.gromozeka.domain.model.ai.AiRuntimeRequest
@@ -64,10 +65,19 @@ class TelegramRequestEnricher(
                 message.id in ownMessageIds || message.role == Conversation.Message.Role.RUNTIME
             },
         )
-        val mandatory = AiRequestTokenEstimate.input(fixedRequest).toLong() +
+        val imageTokens: (Conversation.Message.ImageDimensions?) -> Int = { dimensions ->
+            AiImageInputTokenEstimate.tokens(model.imageInputTokenization, dimensions)
+        }
+        val mandatory = AiRequestTokenEstimate.input(
+            fixedRequest,
+            AiRequestTokenEstimate::providerStateTokens,
+            imageTokens,
+        ).toLong() +
             outputReserve + window / 20 + 2048
-        check(mandatory < window) { "Telegram invocation exceeds the model context budget" }
-        var remaining = minOf(window.toLong() * invocation.route.contextPercent / 100, window - mandatory)
+        var remaining = minOf(
+            window.toLong() * invocation.route.contextPercent / 100,
+            (window.toLong() - mandatory).coerceAtLeast(0),
+        )
         val selected = mutableListOf<Conversation.Message>()
         for (message in request.messages.filter {
             it.id !in ownMessageIds && it.role != Conversation.Message.Role.RUNTIME
@@ -75,6 +85,8 @@ class TelegramRequestEnricher(
             val attachments = message.content.filterIsInstance<Conversation.Message.ContentItem.ArtifactItem>()
             val attachmentCost = if (attachments.isEmpty()) 0 else AiRequestTokenEstimate.message(
                 message.copy(content = attachments, instructions = emptyList()),
+                AiRequestTokenEstimate::providerStateTokens,
+                imageTokens,
             )
             val cost = AiRequestTokenEstimate.text(transcript(message).toString()).toLong() + attachmentCost + 32
             if (cost > remaining) break

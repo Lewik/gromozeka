@@ -33,7 +33,9 @@ class ProactiveCompactionTest {
             f.startTurn()
             f.pin = "new pin"
             if (background) {
-                f.service.prepareAfterResponse(f.task!!, f.executor, f.conversation, f.agent, activeRequest)
+                f.service.prepareAfterResponse(
+                    f.task!!, f.executor, f.conversation, f.agent, activeRequest, f.runtime.tokenEstimator,
+                )
                 assertEquals(ProactiveCompaction.Status.READY, f.preparation().status)
                 f.messages += f.message("append", "arrived after capture")
                 assertNotNull(f.applyReady(activeRequest.copy(messages = activeRequest.messages + f.messages.last())))
@@ -62,12 +64,128 @@ class ProactiveCompactionTest {
             f.startTurn()
 
             assertFalse(f.service.prepareAfterResponse(
-                f.task!!, f.executor, f.conversation, f.agent, f.request(),
+                f.task!!, f.executor, f.conversation, f.agent, f.request(), f.runtime.tokenEstimator,
             ))
 
             assertNull(f.coordinator.proactiveCompaction(f.conversation.id))
             assertEquals(0, f.nativeCalls)
             assertNull(f.nativeRequest)
+        }
+    }
+
+    @Test fun `post-response inspection reuses the active runtime estimator without resolving another runtime`() = runBlocking {
+        Fixture().use { f ->
+            f.messages = listOf(f.message("small", "Hello"))
+            f.startTurn()
+
+            assertFalse(f.service.prepareAfterResponse(
+                f.task!!,
+                f.executor,
+                f.conversation,
+                f.agent,
+                f.request(),
+                f.runtime.tokenEstimator,
+            ))
+
+            Mockito.verifyNoInteractions(f.providers)
+        }
+    }
+
+    @Test fun `portable media estimates keep proactive inspection below threshold without runtime counting`() = runBlocking {
+        val media = listOf<ContentItem>(
+            ContentItem.DocumentItem(Conversation.Message.DocumentSource.Base64DocumentSource(
+                data = "AQID",
+                mediaType = "application/pdf",
+                fileName = "report.pdf",
+            )),
+            ContentItem.ImageItem(
+                source = Conversation.Message.ImageSource.Base64ImageSource("AAAA", "image/png"),
+                imageDimensions = Conversation.Message.ImageDimensions(640, 480),
+            ),
+        )
+        for (item in media) Fixture().use { f ->
+            f.messages = listOf(f.message("media", "").copy(content = listOf(
+                ContentItem.UserMessage("Inspect the attachment"),
+                item,
+            )))
+            f.startTurn()
+
+            assertFalse(f.service.prepareAfterResponse(
+                f.task!!,
+                f.executor,
+                f.conversation,
+                f.agent,
+                f.request(),
+                f.runtime.tokenEstimator,
+            ))
+
+            assertNull(f.coordinator.proactiveCompaction(f.conversation.id))
+            Mockito.verifyNoInteractions(f.providers)
+        }
+    }
+
+    @Test fun `typed unavailable optional estimate cannot fail a completed media turn`() = runBlocking {
+        Fixture().use { f ->
+            f.tokenEstimator = object : PortableAiRequestTokenEstimator() {
+                override val id = "synthetic-unavailable-image"
+                override fun imageTokens(dimensions: Conversation.Message.ImageDimensions?): Int =
+                    throw AiRequestTokenEstimationUnavailableException("synthetic unavailable image estimate")
+            }
+            f.messages = listOf(f.message("image", "").copy(content = listOf(
+                ContentItem.ImageItem(Conversation.Message.ImageSource.UrlImageSource("https://example.test/image.png")),
+            )))
+            f.startTurn()
+
+            assertFalse(f.service.prepareAfterResponse(
+                f.task!!,
+                f.executor,
+                f.conversation,
+                f.agent,
+                f.request(),
+                f.runtime.tokenEstimator,
+            ))
+
+            assertNull(f.coordinator.proactiveCompaction(f.conversation.id))
+            Mockito.verifyNoInteractions(f.providers)
+        }
+    }
+
+    @Test fun `blocking local preflight estimates supported media without a provider counter`() = runBlocking {
+        val media = listOf<ContentItem>(
+            ContentItem.DocumentItem(Conversation.Message.DocumentSource.Base64DocumentSource(
+                data = "AQID",
+                mediaType = "application/pdf",
+                fileName = "report.pdf",
+            )),
+            ContentItem.ImageItem(
+                source = Conversation.Message.ImageSource.UrlImageSource("https://example.test/image.png"),
+                imageDimensions = null,
+            ),
+        )
+        for (item in media) Fixture().use { f ->
+            f.resolved = f.resolved.copy(modelConfiguration = f.resolved.modelConfiguration.copy(
+                compaction = f.resolved.modelConfiguration.compaction.copy(
+                    thresholdTokens = 1_000,
+                    proactiveThresholdTokens = null,
+                    tokenCounting = AiModelConfiguration.TokenCounting(AiModelConfiguration.TokenCounting.Mode.LOCAL),
+                ),
+            ))
+            f.messages = listOf(f.message("media", "").copy(content = listOf(
+                ContentItem.UserMessage("Inspect the attachment"),
+                item,
+            )))
+            f.startTurn()
+
+            assertNull(f.service.compactIfNeeded(
+                f.task!!,
+                f.conversation,
+                f.agent,
+                f.runtime,
+                f.request(),
+                alreadyCompacted = false,
+            ) {})
+
+            assertEquals(0, f.counts)
         }
     }
 
@@ -114,7 +232,8 @@ class ProactiveCompactionTest {
             )
             f.startTurn()
             assertTrue(f.service.prepareAfterResponse(
-                f.task!!, f.executor, f.conversation, f.agent, initial, promptScope = f.prompts,
+                f.task!!, f.executor, f.conversation, f.agent, initial, f.runtime.tokenEstimator,
+                promptScope = f.prompts,
             ))
             started.await()
             val changed = initial.copy(
@@ -481,6 +600,28 @@ class ProactiveCompactionTest {
         }
     }
 
+    @Test fun `unknown proactive outcome cannot block inference on a best effort estimate`() = runBlocking {
+        Fixture().use { f ->
+            f.resolved = f.resolved.copy(modelConfiguration = f.resolved.modelConfiguration.copy(
+                compaction = AiModelConfiguration.Compaction(
+                    thresholdTokens = 10_000,
+                    proactiveThresholdTokens = 5_000,
+                    tokenCounting = AiModelConfiguration.TokenCounting(AiModelConfiguration.TokenCounting.Mode.LOCAL),
+                ),
+            ))
+            f.generate = { throw AiCallException(AiCallFailure(AiCallFailure.Kind.TRANSPORT, AiCallFailure.Outcome.UNKNOWN, 1)) }
+            f.startTurn()
+            f.prepare()
+            assertTrue(f.preparation().outcomeUnknown)
+
+            assertNull(f.apply())
+
+            assertEquals(1, f.generations)
+            assertEquals(0, f.commits)
+            assertEquals(ProactiveCompaction.Status.FAILED, f.preparation().status)
+        }
+    }
+
     @Test fun `blocking generation also rechecks permissions and pins before publication`() = runBlocking {
         for (revoke in listOf(false, true)) Fixture().use { f ->
             f.startTurn(); f.inputTokens = 160_000
@@ -568,8 +709,10 @@ class ProactiveCompactionTest {
         var nativeRequest: AiRuntimeRequest? = null
         val summaryRequests = mutableListOf<AiRuntimeRequest>()
         var generate: suspend () -> String = { "handoff" }
+        var tokenEstimator: AiRequestTokenEstimator = AiRequestTokenEstimate
         val runtime = object : AiRuntime {
             override val capabilities = AiRuntimeCapabilities(supportsNativeCompaction = native, supportsDetachedNativeCompaction = native)
+            override val tokenEstimator: AiRequestTokenEstimator get() = this@Fixture.tokenEstimator
             override suspend fun inspectContext(request: AiRuntimeRequest, allowProviderCount: Boolean): AiContextInspection {
                 if (allowProviderCount) counts++
                 return AiContextInspection(inputTokens, AiContextInspection.Precision.PROVIDER_COUNT, native)
@@ -662,7 +805,9 @@ class ProactiveCompactionTest {
             service.applyPreparedIfReady(task!!, conversation, agent, prompts, request) {
             check(coordinator.confirmActiveTaskOwner(conversation.id, task!!.id, executor))
         }
-        suspend fun prepare() = service.prepareAfterResponse(task!!, executor, conversation, agent, request())
+        suspend fun prepare() = service.prepareAfterResponse(
+            task!!, executor, conversation, agent, request(), runtime.tokenEstimator,
+        )
         suspend fun preparation() = assertNotNull(coordinator.proactiveCompaction(conversation.id))
         suspend fun apply() = service.compactIfNeeded(task!!, conversation, agent, runtime, request(), false) {
             check(coordinator.confirmActiveTaskOwner(conversation.id, task!!.id, executor))

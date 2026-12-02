@@ -44,12 +44,23 @@ class TelegramInboundPolicy(
                 "sticker" -> if (file.boolean("is_video")) "video/webm" else if (file.boolean("is_animated")) "application/x-tgsticker" else "image/webp"
                 else -> "application/octet-stream"
             }
+            val imageDimensions = if (mediaType.startsWith("image/")) {
+                val width = file.long("width")
+                val height = file.long("height")
+                when {
+                    width == null && height == null -> null
+                    width != null && height != null ->
+                        Conversation.Message.ImageDimensions(Math.toIntExact(width), Math.toIntExact(height))
+                    else -> throw IllegalArgumentException("Telegram image $fileId has incomplete pixel dimensions")
+                }
+            } else null
             Artifact(id = Artifact.Id(telegramId(messageId.value, uniqueId)), projectId = conversation.projectId,
                 conversationId = conversation.id, createdByUserId = user?.id,
                 fileName = file.string("file_name")?.take(256) ?: "$kind-$sourceId.${mediaType.substringAfter('/').take(20)}",
                 mediaType = mediaType, sizeBytes = file.long("file_size")?.coerceAtLeast(0),
                 source = Artifact.ContentSource.Telegram(connection.id, fileId, uniqueId),
-                purpose = Artifact.Purpose.USER_ATTACHMENT, createdAt = timestamp)
+                purpose = Artifact.Purpose.USER_ATTACHMENT, createdAt = timestamp,
+                imageDimensions = imageDimensions)
         }
         val text = (message.string("text") ?: message.string("caption")).orEmpty().take(16000)
         val extra = listOfNotNull(

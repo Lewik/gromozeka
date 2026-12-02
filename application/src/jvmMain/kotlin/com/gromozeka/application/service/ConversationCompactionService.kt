@@ -111,9 +111,12 @@ class ConversationCompactionService internal constructor(
         val inspection = inspectContext(resolved, runtime, request)
         check(configurations.resolveAiRuntime(agent.runtimeSelection) == resolved) { "Model configuration changed during context counting" }
         val occupied = inspection.inputTokens.toLong()
+        val thresholdExceeded = occupied >= threshold
+        // Only an exact count from the target provider can prove that the configured threshold is a hard limit.
+        val hardThresholdExceeded = thresholdExceeded && inspection.precision == AiContextInspection.Precision.PROVIDER_COUNT
         if (alreadyCompacted) log.info { "COMPACTION phase=verified task=${task.id.value} inputTokens=$occupied precision=${inspection.precision}" }
         var prepared = runtimeCoordinator.proactiveCompaction(conversation.id)
-        if (occupied < threshold && prepared?.status != ProactiveCompaction.Status.READY) return null
+        if (!thresholdExceeded && prepared?.status != ProactiveCompaction.Status.READY) return null
         val sources = history.compactionWindowHeaders(conversation.currentThread)
         if (prepared != null && prepared.status != ProactiveCompaction.Status.APPLIED) {
             if (prepared.status == ProactiveCompaction.Status.READY && history.contains(conversation.currentThread, Conversation.Message.Id(prepared.id))) {
@@ -121,8 +124,15 @@ class ConversationCompactionService internal constructor(
                 publishHistoryChange(task)
                 return conversation
             }
-            check(!(prepared.status == ProactiveCompaction.Status.FAILED && prepared.outcomeUnknown && occupied >= threshold)) {
-                "Compaction outcome is unknown; inspect it or use Stop to discard the preparation before a new request"
+            if (prepared.status == ProactiveCompaction.Status.FAILED && prepared.outcomeUnknown && thresholdExceeded) {
+                if (!hardThresholdExceeded) {
+                    log.info {
+                        "COMPACTION phase=proceed task=${task.id.value} reason=best_effort_unknown_preparation " +
+                            "inputTokens=$occupied threshold=$threshold precision=${inspection.precision}"
+                    }
+                    return null
+                }
+                error("Compaction outcome is unknown; inspect it or use Stop to discard the preparation before a new request")
             }
             val scopedRequest = request.forPreparedPrefix(
                 prepared,
@@ -136,7 +146,7 @@ class ConversationCompactionService internal constructor(
             if (!valid) {
                 preparations.finish(prepared, ProactiveCompaction.Status.DISCARDED)
                 prepared = null
-            } else if (prepared.status == ProactiveCompaction.Status.RUNNING && occupied >= threshold) {
+            } else if (prepared.status == ProactiveCompaction.Status.RUNNING && thresholdExceeded) {
                 log.info { "COMPACTION phase=waiting id=${prepared.id} inputTokens=$occupied threshold=$threshold" }
                 val awaitedId = prepared.id
                 preparations.await(prepared)
@@ -151,19 +161,41 @@ class ConversationCompactionService internal constructor(
                 applyPreparedIfReady(task, conversation, agent, promptScope, request, beforeCommit)?.let { return it }
                 prepared = runtimeCoordinator.proactiveCompaction(conversation.id)
             }
-            if (prepared?.status == ProactiveCompaction.Status.FAILED && occupied >= threshold) {
+            if (prepared?.status == ProactiveCompaction.Status.FAILED && thresholdExceeded) {
                 log.info { "COMPACTION phase=fallback id=${prepared.id} mode=blocking reason=${prepared.failureCode}" }
             }
         }
-        if (occupied < threshold) return null
-        currentCoroutineContext().ensureActive()
-        beforeCommit()
-        check(!alreadyCompacted) {
-            "Context still exceeds compaction threshold after compaction ($occupied >= $threshold, ${inspection.precision}). Ordinary generation was not started."
+        if (!thresholdExceeded) return null
+        if (alreadyCompacted) {
+            currentCoroutineContext().ensureActive()
+            beforeCommit()
+            if (!hardThresholdExceeded) {
+                log.info {
+                    "COMPACTION phase=proceed task=${task.id.value} reason=best_effort_after_compaction " +
+                        "inputTokens=$occupied threshold=$threshold precision=${inspection.precision}"
+                }
+                return null
+            }
+            error(
+                "Context still exceeds compaction threshold after compaction " +
+                    "($occupied >= $threshold, ${inspection.precision}). Ordinary generation was not started."
+            )
         }
         val window = CompactionHistoryWindow(sources)
         val prefix = window.prefix(toolPairs)
-        require(prefix.isNotEmpty()) { "Context exceeds the blocking threshold but all history is inside the retained 80000-character suffix; select older messages explicitly or adjust the threshold" }
+        if (prefix.isEmpty() && !hardThresholdExceeded) {
+            log.info {
+                "COMPACTION phase=proceed task=${task.id.value} reason=best_effort_without_compactable_prefix " +
+                    "inputTokens=$occupied threshold=$threshold precision=${inspection.precision}"
+            }
+            return null
+        }
+        require(prefix.isNotEmpty()) {
+            "Context exceeds the hard compaction threshold but all history is inside the retained 80000-character suffix; " +
+                "select older messages explicitly or adjust the threshold"
+        }
+        currentCoroutineContext().ensureActive()
+        beforeCommit()
         val started = System.nanoTime()
         log.info { "COMPACTION phase=start id=${checkpointId.value} mode=blocking inputTokens=$occupied sources=${prefix.size} retained=${sources.size - prefix.size}" }
         val pins = preparationScope.pinPrompts(conversation)
@@ -199,6 +231,7 @@ class ConversationCompactionService internal constructor(
         conversation: Conversation,
         agent: AgentDefinition,
         request: AiRuntimeRequest,
+        tokenEstimator: AiRequestTokenEstimator,
         promptScope: List<String> = request.systemPrompts,
     ): Boolean {
         if (hasHistoryMutationWork(conversation.id, excludingActiveTaskId = task.id)) {
@@ -223,8 +256,19 @@ class ConversationCompactionService internal constructor(
         } else request.messages
         val pins = preparationScope.pinPrompts(conversation)
         val inspectionRequest = request.copy(systemPrompts = request.systemPrompts + pins, messages = textCompactions.materializeSnapshot(conversation.id, inspectionWindow))
-        val estimate = AiContextMeasurement.portableInspection(resolved, inspectionRequest)?.inputTokens
-            ?: AiRequestTokenEstimate.input(inspectionRequest.copy(messages = inspectionRequest.projectedMessages(resolved.connection.kind)))
+        val estimate = try {
+            AiContextMeasurement.portableInspection(resolved, inspectionRequest, tokenEstimator)?.inputTokens
+                ?: AiRequestTokenEstimate.input(
+                    inspectionRequest.copy(messages = inspectionRequest.projectedMessages(resolved.connection.kind)),
+                    tokenEstimator::providerStateTokens,
+                    tokenEstimator::imageTokens,
+                )
+        } catch (error: AiRequestTokenEstimationUnavailableException) {
+            log.debug {
+                "COMPACTION phase=skipped task=${task.id.value} reason=token_estimation_unavailable detail=${error.message}"
+            }
+            return false
+        }
         if (estimate < threshold) return false
         val sources = history.compactionWindowHeaders(conversation.currentThread)
         if (sources.isEmpty() || sources.any { it.streaming }) return false
@@ -406,10 +450,17 @@ class ConversationCompactionService internal constructor(
     }
 
     private suspend fun inspectContext(resolved: ResolvedAiRuntime, runtime: AiRuntime, request: AiRuntimeRequest): AiContextInspection {
-        AiContextMeasurement.portableInspection(resolved, request)?.let { return it }
+        AiContextMeasurement.portableInspection(resolved, request, runtime.tokenEstimator)?.let { return it }
         val policy = resolved.modelConfiguration.compaction.tokenCounting
         val projected = request.copy(messages = request.projectedMessages(resolved.connection.kind))
-        fun local() = AiContextInspection(AiRequestTokenEstimate.input(projected), AiContextInspection.Precision.ESTIMATE)
+        fun local() = AiContextInspection(
+            AiRequestTokenEstimate.input(
+                projected,
+                runtime.tokenEstimator::providerStateTokens,
+                runtime.tokenEstimator::imageTokens,
+            ),
+            AiContextInspection.Precision.ESTIMATE,
+        )
         return when (policy.mode) {
             AiModelConfiguration.TokenCounting.Mode.LOCAL -> local()
             AiModelConfiguration.TokenCounting.Mode.CURRENT ->
@@ -424,7 +475,11 @@ class ConversationCompactionService internal constructor(
                         item is Conversation.Message.ContentItem.Thinking ||
                             (item is Checkpoint && item.payload is Checkpoint.Payload.OpaqueProviderState)
                     }
-                    if (opaque.isNotEmpty()) opaqueTokens += AiRequestTokenEstimate.message(message.copy(content = opaque, instructions = emptyList()))
+                    if (opaque.isNotEmpty()) opaqueTokens += AiRequestTokenEstimate.message(
+                        message.copy(content = opaque, instructions = emptyList()),
+                        runtime.tokenEstimator::providerStateTokens,
+                        runtime.tokenEstimator::imageTokens,
+                    )
                     if (portable.isEmpty() && message.instructions.isEmpty()) null
                         else message.copy(content = portable).withoutProviderReplay()
                 }

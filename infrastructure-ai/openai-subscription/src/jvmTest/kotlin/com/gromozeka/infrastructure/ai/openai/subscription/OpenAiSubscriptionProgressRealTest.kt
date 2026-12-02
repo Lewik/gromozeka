@@ -4,6 +4,7 @@ import com.gromozeka.domain.model.Conversation
 import com.gromozeka.domain.model.CompactionMessageHeader
 import com.gromozeka.domain.model.recordRetainedOpenAiReplay
 import com.gromozeka.domain.model.ai.AI_REPLAY_THREAD_METADATA_KEY
+import com.gromozeka.domain.model.ai.AiConnection
 import com.gromozeka.domain.model.ai.AiModelConfiguration
 import com.gromozeka.domain.model.ai.AiReasoningConfig
 import com.gromozeka.domain.model.ai.AiReasoningEffort
@@ -12,6 +13,7 @@ import com.gromozeka.domain.model.ai.AiRuntimeOptions
 import com.gromozeka.domain.model.ai.AiRuntimeRequest
 import com.gromozeka.domain.model.ai.AiRuntimeResponse
 import com.gromozeka.domain.model.ai.AiStepOutcome
+import com.gromozeka.infrastructure.ai.openai.OpenAiProviderStateTokenEstimator
 import com.gromozeka.domain.tool.AiToolCallback
 import com.gromozeka.domain.tool.AiToolDefinition
 import com.gromozeka.domain.tool.ServerToolMetadata
@@ -62,6 +64,13 @@ class OpenAiSubscriptionProgressRealTest {
         val prefixMarker = "DETACHED_PREFIX_${UUID.randomUUID()}"
         val tailMarker = "DETACHED_TAIL_${UUID.randomUUID()}"
         val configuration = testModelConfiguration(connectionId, profile.slug, "live-compaction-${profile.slug}")
+        val tokenEstimator = OpenAiProviderStateTokenEstimator(
+            provider = AiConnection.Kind.OPENAI_SUBSCRIPTION.name,
+            connectionId = connectionId,
+            modelConfigurationId = configuration.id.value,
+            modelName = profile.slug,
+            imageInputTokenization = null,
+        )
         val options = AiRuntimeOptions(
             reasoning = AiReasoningConfig(effort = AiReasoningEffort.MAX),
             toolContext = mapOf(
@@ -139,7 +148,7 @@ class OpenAiSubscriptionProgressRealTest {
         val preparedCheckpoint = async {
             compactor.execute(
                 compactionRequest, compactionBody, profile, session,
-                compactionTransportKey, connectionId, configuration,
+                compactionTransportKey, connectionId, configuration, tokenEstimator,
             )
         }
 
@@ -177,8 +186,13 @@ class OpenAiSubscriptionProgressRealTest {
         assertTrue(foregroundResponse.toolCalls.isEmpty())
         val tail = listOf(tailUser) + persisted(
             compactor.recordContextUsage(
-                foregroundBody, foregroundParsed, foregroundResponse,
-                options.assistantResponseFormat, profile,
+                foregroundRequest,
+                foregroundBody,
+                foregroundParsed,
+                foregroundResponse,
+                options.assistantResponseFormat,
+                profile,
+                tokenEstimator,
             ),
             sourceThread,
         )
@@ -244,6 +258,14 @@ class OpenAiSubscriptionProgressRealTest {
         val model = requireNotNull(System.getenv("GROMOZEKA_OPENAI_SUBSCRIPTION_MODEL"))
         val profile = OpenAiSubscriptionModelsClient(baseUrl, clientVersion, 60_000, 30_000).getProfile(session, model)
         assertTrue(profile.useResponsesLite)
+        val configuration = testModelConfiguration(connectionId, model, "live-compaction-$model")
+        val tokenEstimator = OpenAiProviderStateTokenEstimator(
+            provider = AiConnection.Kind.OPENAI_SUBSCRIPTION.name,
+            connectionId = connectionId,
+            modelConfigurationId = configuration.id.value,
+            modelName = model,
+            imageInputTokenization = null,
+        )
         val requestMapper = OpenAiSubscriptionRequestMapper()
         val responseMapper = OpenAiSubscriptionResponseMapper()
         fun client() = OpenAiSubscriptionResponsesClient(responseMapper, requestMapper, baseUrl, clientVersion,
@@ -293,8 +315,16 @@ class OpenAiSubscriptionProgressRealTest {
         val initial = runtimeRequest()
         val mapped = requestMapper.toRequest(initial, profile, conversationId.value, connectionId = connectionId)
         val compactor = OpenAiSubscriptionCompaction(client(), requestMapper, responseMapper)
-        val compacted = assertNotNull(compactor.execute(initial, mapped, profile, session,
-            conversationId.value, connectionId, testModelConfiguration(connectionId, model, "live-compaction-$model")))
+        val compacted = assertNotNull(compactor.execute(
+            initial,
+            mapped,
+            profile,
+            session,
+            conversationId.value,
+            connectionId,
+            configuration,
+            tokenEstimator,
+        ))
         assertEquals(AiStepOutcome.CONTINUE, compacted.outcome)
         assertTrue(compacted.toolCalls.isEmpty())
         assertNull(compacted.contextUsage)
@@ -305,7 +335,7 @@ class OpenAiSubscriptionProgressRealTest {
             val replay = requestMapper.toRequest(next, profile, conversationId.value, connectionId = connectionId)
             assertTrue(replay.input.none { it.toString().contains("Build record 1000:") })
             assertTrue(compactor.estimateRequestTokens(replay) < 4_000, "Compacted replay should be smaller; this is an estimate")
-            val parsed = freshClient.create(testModelConfiguration(connectionId, model, "live-compaction-$model"), session, conversationId.value, replay, profile, options.assistantResponseFormat)
+            val parsed = freshClient.create(configuration, session, conversationId.value, replay, profile, options.assistantResponseFormat)
             val response = responseMapper.toRuntimeResponse(parsed.outputItems, parsed.completed, conversationId.value,
                 connectionId, "live-compaction-$model", model, options.assistantResponseFormat)
             assertEquals(AiStepOutcome.COMPLETE, response.outcome)
@@ -314,7 +344,15 @@ class OpenAiSubscriptionProgressRealTest {
                 .filterIsInstance<Conversation.Message.ContentItem.AssistantMessage>()
                 .any { fileMarker in it.structured.fullText }, "Compaction lost the tool result marker")
             println("Live compaction replay: model=$model iteration=$iteration inputTokens=${response.contextUsage?.inputTokens}")
-            persist(compactor.recordContextUsage(replay, parsed, response, options.assistantResponseFormat, profile))
+            persist(compactor.recordContextUsage(
+                next,
+                replay,
+                parsed,
+                response,
+                options.assistantResponseFormat,
+                profile,
+                tokenEstimator,
+            ))
             history += message(conversationId, Conversation.Message.Role.USER, listOf(
                 Conversation.Message.ContentItem.UserMessage("Repeat the same project marker. Do not use tools.")
             ))

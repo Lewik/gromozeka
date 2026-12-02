@@ -237,7 +237,15 @@ class ConversationEngineService(
             put(AI_ADMISSION_CONVERSATION_CONTEXT_KEY, conversation.id.value)
             put(AI_ADMISSION_TASK_CONTEXT_KEY, task.id.value)
         }))
-        compactions.prepareAfterResponse(task, executor, conversation, context.agent, captured, promptScope = context.runtimeSystemPrompts)
+        compactions.prepareAfterResponse(
+            task,
+            executor,
+            conversation,
+            context.agent,
+            captured,
+            context.runtime.tokenEstimator,
+            promptScope = context.runtimeSystemPrompts,
+        )
         // A fast preparation can become READY at this same boundary. A later result has its durable application task.
         return apply() ?: conversation
     }
@@ -340,6 +348,7 @@ class ConversationEngineService(
                     conversation = conversation,
                     agent = context.agent,
                     request = assembledRequest.request.copy(systemPrompts = assembledRequest.unpinnedPrompts),
+                    tokenEstimator = context.runtime.tokenEstimator,
                     promptScope = context.runtimeSystemPrompts,
                 )
             }

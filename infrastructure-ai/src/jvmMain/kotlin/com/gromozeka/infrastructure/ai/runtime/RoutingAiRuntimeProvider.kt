@@ -1,5 +1,6 @@
 package com.gromozeka.infrastructure.ai.runtime
 
+import com.gromozeka.domain.model.Conversation
 import com.gromozeka.domain.model.ai.AiContextInspection
 import com.gromozeka.domain.model.ai.AiRequestTokenEstimator
 import com.gromozeka.domain.model.ai.AiAssistantMessage
@@ -28,6 +29,12 @@ internal class RoutingAiRuntimeProvider(
         val backend = backendFor(runtime.connection.kind)
         return backend.capabilities(runtime.connection, runtime.modelConfiguration)
     }
+
+    override fun tokenEstimator(runtime: ResolvedAiRuntime): AiRequestTokenEstimator =
+        ModelDefaultTokenEstimator(
+            backendFor(runtime.connection.kind).tokenEstimator(runtime),
+            runtime.modelConfiguration.defaultParameters,
+        )
 
     override fun getRuntime(
         runtime: ResolvedAiRuntime,
@@ -99,6 +106,19 @@ class AiInputValidatingRuntime(
     }
 }
 
+private class ModelDefaultTokenEstimator(
+    private val delegate: AiRequestTokenEstimator,
+    private val defaults: AiModelConfiguration.DefaultParameters,
+) : AiRequestTokenEstimator {
+    override val id: String get() = delegate.id
+    override val portableEstimatorId: String get() = delegate.portableEstimatorId
+    override fun input(request: AiRuntimeRequest): Int = delegate.input(request.withModelDefaults(defaults))
+    override fun output(messages: List<AiAssistantMessage>): Int = delegate.output(messages)
+    override fun imageTokens(dimensions: Conversation.Message.ImageDimensions?): Int = delegate.imageTokens(dimensions)
+    override fun providerStateTokens(checkpoint: Conversation.Message.ContentItem.ContextCompactionResult): Int =
+        delegate.providerStateTokens(checkpoint)
+}
+
 class ModelDefaultAiRuntime(
     private val delegate: AiRuntime,
     private val defaults: AiModelConfiguration.DefaultParameters,
@@ -106,11 +126,7 @@ class ModelDefaultAiRuntime(
     override val capabilities: AiRuntimeCapabilities
         get() = delegate.capabilities
 
-    override val tokenEstimator: AiRequestTokenEstimator = object : AiRequestTokenEstimator {
-        override val id: String get() = delegate.tokenEstimator.id
-        override fun input(request: AiRuntimeRequest): Int = delegate.tokenEstimator.input(request.withModelDefaults(defaults))
-        override fun output(messages: List<AiAssistantMessage>): Int = delegate.tokenEstimator.output(messages)
-    }
+    override val tokenEstimator: AiRequestTokenEstimator = ModelDefaultTokenEstimator(delegate.tokenEstimator, defaults)
 
     override suspend fun inspectContext(request: AiRuntimeRequest, allowProviderCount: Boolean): AiContextInspection =
         delegate.inspectContext(request.withModelDefaults(defaults), allowProviderCount)
