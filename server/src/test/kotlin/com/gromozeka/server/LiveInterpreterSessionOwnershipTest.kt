@@ -324,6 +324,7 @@ class LiveInterpreterSessionOwnershipTest {
         val owner = owner("user-1", "connection-1")
         assertFalse(service.stop(owner, StopLiveInterpreterCommand("late-start")))
         assertFailsWith<IllegalStateException> { service.start(owner, user(owner.userId.value), request("late-start")) {} }
+        assertTrue(owner.canceledStarts.isEmpty())
         assertTrue(provider.opened.tryReceive().isFailure)
     }
 
@@ -342,8 +343,26 @@ class LiveInterpreterSessionOwnershipTest {
             val id = "immediate-$index"
             service.start(owner, user(owner.userId.value), request(id)) {}
             assertTrue(service.stop(owner, StopLiveInterpreterCommand(id)))
-            assertFailsWith<IllegalStateException> { service.start(owner, user(owner.userId.value), request(id)) {} }
         }
+        assertTrue(owner.canceledStarts.isEmpty())
+    }
+
+    @Test
+    fun `normal sequential sessions do not consume the stop before start budget`() = runBlocking {
+        val owner = owner("user-1", "connection-1")
+        repeat(1_025) { index ->
+            val id = "sequential-$index"
+            val events = Channel<ServerPayload>(Channel.UNLIMITED)
+            service.start(owner, user(owner.userId.value), request(id)) { events.send(it) }
+            val upstream = withTimeout(3_000) { provider.opened.receive() }
+            events.next<LiveInterpreterStatusEvent>()
+
+            assertTrue(service.stop(owner, StopLiveInterpreterCommand(id)))
+            events.next<LiveInterpreterStoppedEvent>()
+            assertEquals(AiAdmissionOutcome.SUCCEEDED, upstream.closed.await())
+        }
+        assertFalse(owner.closed)
+        assertTrue(owner.canceledStarts.isEmpty())
     }
 
     private fun request(id: String) = StartLiveInterpreterRequest(id, transcriptionRuntimeSelection = selection)

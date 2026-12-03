@@ -77,7 +77,7 @@ class LiveInterpreterApplicationService(
         check(user.canUseAi) { "AI access is not allowed for this user" }
         return synchronized(owner.lock) {
             check(!owner.closed) { "Live connection owner is closed" }
-            check(request.sessionId !in owner.canceledStarts) { "Live start was canceled" }
+            check(!owner.canceledStarts.remove(request.sessionId)) { "Live start was canceled" }
             val session = Session(owner, request, eventSink)
             check(sessions.putIfAbsent(request.sessionId, session) == null) { "Live session id is already in use" }
             try {
@@ -109,6 +109,9 @@ class LiveInterpreterApplicationService(
 
     internal fun stop(owner: LiveInterpreterSessionOwner, command: StopLiveInterpreterCommand): Boolean = synchronized(owner.lock) {
         if (owner.closed) return@synchronized false
+        val session = sessions[command.sessionId]?.takeIf { it.owner === owner }
+        if (session != null) return@synchronized session.stop()
+
         // Stop may overtake its Start RPC while that RPC is still being authorized.
         if (owner.canceledStarts.size >= 1_024 && command.sessionId !in owner.canceledStarts) {
             owner.closed = true
@@ -119,7 +122,7 @@ class LiveInterpreterApplicationService(
             return@synchronized false
         }
         owner.canceledStarts += command.sessionId
-        sessions[command.sessionId]?.takeIf { it.owner === owner }?.stop() ?: false
+        false
     }
 
     internal suspend fun stopOwnedBy(owner: LiveInterpreterSessionOwner): Int {
