@@ -115,30 +115,58 @@ internal class VoiceTestRecorder : ClientAudioRecorder {
 internal class VoiceTestStreamingDictation : StreamingDictationService {
     override val unavailableReason = null
     var preparation = CompletableDeferred(Unit)
+    val captures = Channel<VoiceTestStreamingDictationCapture>(Channel.UNLIMITED)
     val sessions = Channel<VoiceTestStreamingDictationSession>(Channel.UNLIMITED)
 
-    override suspend fun start(
-        scope: CoroutineScope,
+    override suspend fun startCapture(scope: CoroutineScope): ClientStreamingDictationCapture =
+        VoiceTestStreamingDictationCapture(this).also { captures.send(it) }
+}
+
+internal class VoiceTestStreamingDictationCapture(
+    private val owner: VoiceTestStreamingDictation,
+) : ClientStreamingDictationCapture {
+    override val failure = CompletableDeferred<Throwable>()
+    var stopped = false
+    var cancellations = 0
+    private var cancelled = false
+
+    override suspend fun confirm(
         sessionId: String,
         languages: List<String>,
     ): ClientStreamingDictationSession {
-        preparation.await()
-        return VoiceTestStreamingDictationSession(sessionId, languages).also { sessions.send(it) }
+        owner.preparation.await()
+        return VoiceTestStreamingDictationSession(sessionId, languages, this).also { owner.sessions.send(it) }
+    }
+
+    override suspend fun stop() {
+        stopped = true
+    }
+
+    override suspend fun cancel() {
+        if (!cancelled) {
+            cancelled = true
+            cancellations += 1
+        }
     }
 }
 
 internal class VoiceTestStreamingDictationSession(
     override val sessionId: String,
     val languages: List<String>,
+    private val capture: VoiceTestStreamingDictationCapture,
 ) : ClientStreamingDictationSession {
     override val failure = CompletableDeferred<Throwable>()
     private val transcript = CompletableDeferred<String>()
-    var cancellations = 0
+    val stopped: Boolean get() = capture.stopped
+    val cancellations: Int get() = capture.cancellations
 
-    override suspend fun stopAndTranscribe(): Deferred<String> = transcript
+    override suspend fun stopAndTranscribe(): Deferred<String> {
+        capture.stop()
+        return transcript
+    }
 
     override suspend fun cancel() {
-        cancellations += 1
+        capture.cancel()
     }
 
     fun complete(text: String) = transcript.complete(text)

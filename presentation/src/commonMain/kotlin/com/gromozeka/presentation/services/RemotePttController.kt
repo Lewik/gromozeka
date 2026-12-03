@@ -46,6 +46,7 @@ class RemotePttController(
     private val _state = MutableStateFlow(PttState.IDLE)
     private val _statusMessage = MutableStateFlow<LocalizedText?>(null)
     private val _unavailableReason = MutableStateFlow<LocalizedText?>(localizedText("voice.checkingAvailability"))
+    private var speculativeCaptureLifecycle: SpeculativeCaptureLifecycle? = null
     private var captureLifecycle: CaptureLifecycle? = null
 
     override val state: StateFlow<PttState> = _state
@@ -69,25 +70,115 @@ class RemotePttController(
 
     override fun initialize() = Unit
 
+    override suspend fun handlePTTPress(token: PttPressToken) {
+        val source = settingsService.userProfile.speechSettings.speechToText.audioSource
+        if (source != SpeechAudioSource.CurrentClient) return
+        val shouldStart = mutex.withLock {
+            if (!canRecord || captureLifecycle != null || speculativeCaptureLifecycle != null) {
+                false
+            } else {
+                speculativeCaptureLifecycle = SpeculativeCaptureLifecycle.Starting(token)
+                true
+            }
+        }
+        if (!shouldStart) return
+
+        val capture = try {
+            streamingDictationService.startCapture(scope)
+        } catch (error: CancellationException) {
+            mutex.withLock {
+                if (speculativeCaptureLifecycle == SpeculativeCaptureLifecycle.Starting(token)) {
+                    speculativeCaptureLifecycle = null
+                }
+            }
+            throw error
+        } catch (error: Throwable) {
+            mutex.withLock {
+                if (speculativeCaptureLifecycle == SpeculativeCaptureLifecycle.Starting(token)) {
+                    speculativeCaptureLifecycle = SpeculativeCaptureLifecycle.Failed(token, error)
+                }
+            }
+            return
+        }
+
+        val accepted = mutex.withLock {
+            if (speculativeCaptureLifecycle == SpeculativeCaptureLifecycle.Starting(token)) {
+                speculativeCaptureLifecycle = SpeculativeCaptureLifecycle.Ready(token, capture)
+                true
+            } else {
+                false
+            }
+        }
+        if (!accepted) capture.cancel()
+    }
+
+    override suspend fun handlePTTHold(token: PttPressToken): Boolean = handlePttPush(token)
+
+    override suspend fun cancelPTTPress(token: PttPressToken) {
+        val speculative = mutex.withLock {
+            speculativeCaptureLifecycle
+                ?.takeIf { it.token === token }
+                ?.also { speculativeCaptureLifecycle = null }
+        }
+        if (speculative is SpeculativeCaptureLifecycle.Ready) speculative.capture.cancel()
+    }
+
     override suspend fun handlePTTEvent(event: PTTEvent) {
         log.info { "PTT event received: event=$event state=${_state.value}" }
         when (event) {
-            PTTEvent.SINGLE_PUSH -> if (canRecord) {
-                val target = voiceInputDelivery.captureTarget(MessageInputContext.Source.PUSH_TO_TALK)
-                if (target == null) {
-                    reportError(localizedText("voice.noConversation"))
-                } else {
-                    beginRecording(
-                        settingsService.userProfile.speechSettings.speechToText.audioSource,
-                        target,
-                    )
-                }
-            }
+            PTTEvent.SINGLE_PUSH -> handlePttPush(token = null)
             PTTEvent.SINGLE_CLICK -> stopCurrentTts("single click")
             PTTEvent.DOUBLE_CLICK -> {
                 stopCurrentTts("double click")
                 interruptCurrentSession()
             }
+        }
+    }
+
+    private suspend fun handlePttPush(token: PttPressToken?): Boolean {
+        if (!canRecord) {
+            if (token != null) cancelPTTPress(token)
+            return false
+        }
+        val source = settingsService.userProfile.speechSettings.speechToText.audioSource
+        val (speculative, blockedByAnotherPress) = if (token == null) {
+            null to false
+        } else {
+            mutex.withLock {
+                val current = speculativeCaptureLifecycle
+                when {
+                    current == null -> null to false
+                    current.token === token -> current.also { speculativeCaptureLifecycle = null } to false
+                    else -> null to true
+                }
+            }
+        }
+        if (blockedByAnotherPress) return false
+        val speculativeCapture = when (speculative) {
+            null -> null
+            is SpeculativeCaptureLifecycle.Ready -> {
+                if (source == SpeechAudioSource.CurrentClient) speculative.capture
+                else {
+                    speculative.capture.cancel()
+                    null
+                }
+            }
+            is SpeculativeCaptureLifecycle.Failed -> {
+                if (source == SpeechAudioSource.CurrentClient) {
+                    reportError(localizedText("voice.microphoneFailed", "error" to speculative.error.localizedText()))
+                    return false
+                }
+                null
+            }
+            is SpeculativeCaptureLifecycle.Starting -> null
+        }
+        val target = voiceInputDelivery.captureTarget(MessageInputContext.Source.PUSH_TO_TALK)
+        return if (target == null) {
+            speculativeCapture?.cancel()
+            reportError(localizedText("voice.noConversation"))
+            false
+        } else {
+            beginRecording(source, target, speculativeCapture)
         }
     }
 
@@ -99,7 +190,7 @@ class RemotePttController(
                 is CaptureLifecycle.Preparing -> {
                     current.completionRequest = PreparationCompletion.RELEASE
                     _statusMessage.value = localizedText("voice.finishingRecording")
-                    ReleaseAction.AwaitPreparation
+                    ReleaseAction.AwaitPreparation(current.streamingCapture)
                 }
                 is CaptureLifecycle.Recording -> {
                     captureLifecycle = null
@@ -112,7 +203,15 @@ class RemotePttController(
 
         val capture = when (release) {
             ReleaseAction.None -> return
-            ReleaseAction.AwaitPreparation -> return
+            is ReleaseAction.AwaitPreparation -> {
+                release.streamingCapture?.let { capture ->
+                    runCatching { capture.stop() }
+                        .onFailure { error ->
+                            log.warn(error) { "PTT speculative capture stop failed: ${error.message}" }
+                        }
+                }
+                return
+            }
             is ReleaseAction.Transcribe -> release.capture
         }
 
@@ -182,7 +281,7 @@ class RemotePttController(
             CancelAction.None -> return
             is CancelAction.CancelPreparation -> {
                 withContext(NonCancellable) {
-                    cancelRemotePreparation(cancellation.preparation)
+                    cancelPreparationResources(cancellation.preparation)
                     cancellation.preparation.preparationJob?.join()
                     restoreSystemAudioAfterPtt(cancellation.preparation.systemAudioMuted)
                     finishPtt()
@@ -212,23 +311,32 @@ class RemotePttController(
         appViewModel.sendInterruptToCurrentSession()
     }
 
-    private suspend fun beginRecording(source: SpeechAudioSource, target: VoiceInputTarget) {
+    private suspend fun beginRecording(
+        source: SpeechAudioSource,
+        target: VoiceInputTarget,
+        streamingCapture: ClientStreamingDictationCapture?,
+    ): Boolean {
         val preparation = mutex.withLock {
             if (_state.value != PttState.IDLE || captureLifecycle != null) {
                 log.info { "PTT recording start skipped: state=${_state.value}" }
-                return
+                null
+            } else {
+                _target.value = target
+                _statusMessage.value = null
+                log.info { "PTT recording start requested" }
+                _state.value = PttState.PREPARING
+                CaptureLifecycle.Preparing(
+                    sessionId = uuid7(),
+                    source = source,
+                    target = target,
+                    systemAudioMuted = shouldMuteSystemAudioDuringPtt(),
+                    streamingCapture = streamingCapture,
+                ).also { captureLifecycle = it }
             }
-
-            _target.value = target
-            _statusMessage.value = null
-            log.info { "PTT recording start requested" }
-            _state.value = PttState.PREPARING
-            CaptureLifecycle.Preparing(
-                sessionId = uuid7(),
-                source = source,
-                target = target,
-                systemAudioMuted = shouldMuteSystemAudioDuringPtt(),
-            ).also { captureLifecycle = it }
+        }
+        if (preparation == null) {
+            streamingCapture?.cancel()
+            return false
         }
         val preparationJob = scope.launch(start = CoroutineStart.LAZY) {
             prepareRecording(preparation, source)
@@ -245,6 +353,7 @@ class RemotePttController(
         } else {
             preparationJob.cancel(CancellationException("PTT preparation cancelled before start"))
         }
+        return shouldStart
     }
 
     private suspend fun prepareRecording(
@@ -259,18 +368,32 @@ class RemotePttController(
             muteSystemAudioBeforePtt(preparation.systemAudioMuted)
             withTimeout(PREPARATION_TIMEOUT_MILLIS) {
                 session = when (source) {
-                    SpeechAudioSource.CurrentClient -> ActiveRecordingSession.Streaming(
-                        sessionId = preparation.sessionId,
-                        value = streamingDictationService.start(
-                            scope = scope,
+                    SpeechAudioSource.CurrentClient -> {
+                        val capture = preparation.streamingCapture ?: streamingDictationService.startCapture(scope)
+                        val completionRequest = mutex.withLock {
+                            if (preparation.streamingCapture == null) preparation.streamingCapture = capture
+                            preparation.completionRequest
+                        }
+                        when (completionRequest) {
+                            PreparationCompletion.CANCEL -> {
+                                capture.cancel()
+                                throw CancellationException("PTT preparation was cancelled")
+                            }
+                            PreparationCompletion.RELEASE -> capture.stop()
+                            null -> Unit
+                        }
+                        ActiveRecordingSession.Streaming(
                             sessionId = preparation.sessionId,
-                            languages = settingsService.userProfile.speechSettings.speechToText.mainLanguageCode
-                                .trim()
-                                .takeUnless { it.equals("auto", ignoreCase = true) }
-                                ?.let(::listOf)
-                                .orEmpty(),
-                        ),
-                    )
+                            value = capture.confirm(
+                                sessionId = preparation.sessionId,
+                                languages = settingsService.userProfile.speechSettings.speechToText.mainLanguageCode
+                                    .trim()
+                                    .takeUnless { it.equals("auto", ignoreCase = true) }
+                                    ?.let(::listOf)
+                                    .orEmpty(),
+                            ),
+                        )
+                    }
                     is SpeechAudioSource.WorkerInput -> {
                         audioTranscriptionService.startCapture(preparation.sessionId)
                         ActiveRecordingSession.Worker(preparation.sessionId)
@@ -358,7 +481,7 @@ class RemotePttController(
                     log.warn(cancelError) { "PTT prepared session cancel failed: ${cancelError.message}" }
                 }
         } else {
-            cancelRemotePreparation(preparation)
+            cancelPreparationResources(preparation)
         }
         if (!cleanupResult.ownsLifecycle) {
             log.info { "PTT recording preparation cancelled by its owner" }
@@ -428,15 +551,24 @@ class RemotePttController(
         }
     }
 
-    private suspend fun cancelRemotePreparation(preparation: CaptureLifecycle.Preparing) {
-        if (preparation.source !is SpeechAudioSource.WorkerInput) return
-        runCatching { audioTranscriptionService.cancelCapture(preparation.sessionId) }
-            .onFailure { error ->
-                log.warn(error) {
-                    "PTT remote preparation cancel failed: " +
-                        "session=${preparation.sessionId} error=${error.message}"
+    private suspend fun cancelPreparationResources(preparation: CaptureLifecycle.Preparing) {
+        when (preparation.source) {
+            SpeechAudioSource.CurrentClient -> runCatching { preparation.streamingCapture?.cancel() }
+                .onFailure { error ->
+                    log.warn(error) {
+                        "PTT speculative capture cancel failed: " +
+                            "session=${preparation.sessionId} error=${error.message}"
+                    }
                 }
-            }
+            is SpeechAudioSource.WorkerInput ->
+                runCatching { audioTranscriptionService.cancelCapture(preparation.sessionId) }
+                    .onFailure { error ->
+                        log.warn(error) {
+                            "PTT remote preparation cancel failed: " +
+                                "session=${preparation.sessionId} error=${error.message}"
+                        }
+                    }
+        }
     }
 
     private suspend fun muteSystemAudioBeforePtt(enabled: Boolean) {
@@ -491,6 +623,20 @@ class RemotePttController(
     private suspend fun refreshAvailability(): LocalizedText? =
         refreshAvailability(settingsService.userProfile.speechSettings.speechToText.audioSource)
 
+    private sealed interface SpeculativeCaptureLifecycle {
+        val token: PttPressToken
+
+        data class Starting(override val token: PttPressToken) : SpeculativeCaptureLifecycle
+        data class Ready(
+            override val token: PttPressToken,
+            val capture: ClientStreamingDictationCapture,
+        ) : SpeculativeCaptureLifecycle
+        data class Failed(
+            override val token: PttPressToken,
+            val error: Throwable,
+        ) : SpeculativeCaptureLifecycle
+    }
+
     private sealed interface CaptureLifecycle {
         val systemAudioMuted: Boolean
         val target: VoiceInputTarget
@@ -500,6 +646,7 @@ class RemotePttController(
             val source: SpeechAudioSource,
             override val target: VoiceInputTarget,
             override val systemAudioMuted: Boolean,
+            var streamingCapture: ClientStreamingDictationCapture? = null,
             var completionRequest: PreparationCompletion? = null,
             var preparationJob: Job? = null,
         ) : CaptureLifecycle
@@ -548,7 +695,9 @@ class RemotePttController(
     private sealed interface ReleaseAction {
         data object None : ReleaseAction
 
-        data object AwaitPreparation : ReleaseAction
+        data class AwaitPreparation(
+            val streamingCapture: ClientStreamingDictationCapture?,
+        ) : ReleaseAction
 
         data class Transcribe(
             val capture: CaptureLifecycle.Recording,

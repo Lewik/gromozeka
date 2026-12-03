@@ -2,6 +2,7 @@ package com.gromozeka.presentation.services
 
 import com.gromozeka.client.RealtimeTranscriptionClient
 import com.gromozeka.client.RealtimeTranscriptionRemoteSession
+import com.gromozeka.domain.model.PcmAudioChunk
 import com.gromozeka.domain.service.LiveTranscriptionException
 import com.gromozeka.presentation.services.translation.LocalizedText
 import com.gromozeka.presentation.services.translation.LocalizedTextException
@@ -20,6 +21,7 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
@@ -32,11 +34,21 @@ import kotlinx.coroutines.withTimeoutOrNull
 interface StreamingDictationService {
     val unavailableReason: LocalizedText?
 
-    suspend fun start(
-        scope: CoroutineScope,
-        sessionId: String,
-        languages: List<String>,
-    ): ClientStreamingDictationSession
+    suspend fun startCapture(scope: CoroutineScope): ClientStreamingDictationCapture
+}
+
+interface ClientStreamingDictationCapture {
+    val failure: Deferred<Throwable>
+    suspend fun confirm(sessionId: String, languages: List<String>): ClientStreamingDictationSession
+    suspend fun stop()
+    suspend fun cancel()
+}
+
+interface ClientStreamingDictationSession {
+    val sessionId: String
+    val failure: Deferred<Throwable>
+    suspend fun stopAndTranscribe(): Deferred<String>
+    suspend fun cancel()
 }
 
 class ClientStreamingDictationService(
@@ -45,12 +57,97 @@ class ClientStreamingDictationService(
 ) : StreamingDictationService {
     override val unavailableReason: LocalizedText? get() = audioStreamer.unavailableReason
 
-    override suspend fun start(
+    override suspend fun startCapture(scope: CoroutineScope): ClientStreamingDictationCapture {
+        unavailableReason?.let { throw LocalizedTextException(it) }
+        val spool = PcmAudioSpool()
+        val failure = CompletableDeferred<Throwable>()
+        val audio = audioStreamer.start(scope, spool::append)
+        val audioFailureMonitor = scope.launch {
+            val error = awaitFailure(audio.failure)
+            if (failure.complete(error)) spool.fail(error)
+        }
+        return Capture(scope, audio, audioFailureMonitor, spool, failure)
+    }
+
+    private inner class Capture(
+        private val scope: CoroutineScope,
+        private val audio: ClientPcmAudioStreamingSession,
+        private val audioFailureMonitor: Job,
+        private val spool: PcmAudioSpool,
+        override val failure: CompletableDeferred<Throwable>,
+    ) : ClientStreamingDictationCapture {
+        private val lifecycleMutex = Mutex()
+        private var confirmed = false
+        private var stopped = false
+        private var cancelled = false
+
+        override suspend fun confirm(
+            sessionId: String,
+            languages: List<String>,
+        ): ClientStreamingDictationSession {
+            lifecycleMutex.withLock {
+                check(!confirmed) { "Streaming dictation capture is already confirmed" }
+                check(!cancelled) { "Streaming dictation capture is cancelled" }
+                confirmed = true
+            }
+            return try {
+                if (failure.isCompleted) throw failure.await()
+                openRemoteSession(scope, this, spool, sessionId, languages)
+            } catch (error: Throwable) {
+                cancel()
+                throw error
+            }
+        }
+
+        override suspend fun stop() {
+            val shouldStop = lifecycleMutex.withLock {
+                if (stopped || cancelled) false else {
+                    stopped = true
+                    true
+                }
+            }
+            if (!shouldStop) return
+
+            var stopFailure: Throwable? = null
+            try {
+                audio.stop()
+            } catch (error: Throwable) {
+                stopFailure = error
+                recordFailure(error)
+            } finally {
+                spool.close()
+            }
+            stopFailure?.let { throw it }
+        }
+
+        override suspend fun cancel() {
+            val shouldCancel = lifecycleMutex.withLock {
+                if (cancelled) false else {
+                    cancelled = true
+                    true
+                }
+            }
+            if (!shouldCancel) return
+
+            withContext(NonCancellable) {
+                audioFailureMonitor.cancelAndJoin()
+                audio.cancel()
+                spool.cancel()
+            }
+        }
+
+        suspend fun recordFailure(error: Throwable) {
+            if (failure.complete(error)) spool.fail(error)
+        }
+    }
+
+    private suspend fun openRemoteSession(
         scope: CoroutineScope,
+        capture: Capture,
+        spool: PcmAudioSpool,
         sessionId: String,
         languages: List<String>,
     ): ClientStreamingDictationSession {
-        unavailableReason?.let { throw LocalizedTextException(it) }
         val remote = withTimeout(CONNECTION_TIMEOUT_MILLIS) {
             client.start(
                 languages = languages,
@@ -60,7 +157,6 @@ class ClientStreamingDictationService(
         }
         val ready = CompletableDeferred<Unit>()
         val stopped = CompletableDeferred<Unit>()
-        val failure = CompletableDeferred<Throwable>()
         val finishRequested = CompletableDeferred<Unit>()
         val cancelRequested = CompletableDeferred<Unit>()
         val completedTranscript = CompletableDeferred<String>()
@@ -109,32 +205,40 @@ class ClientStreamingDictationService(
                     "Realtime transcription connection ended without a stop event"
                 }
             } catch (error: CancellationException) {
-                if (!cancelRequested.isCompleted) recordFailure(error, failure, ready)
+                if (!cancelRequested.isCompleted) {
+                    capture.recordFailure(error)
+                    ready.completeExceptionally(error)
+                }
             } catch (error: Throwable) {
-                recordFailure(error, failure, ready)
+                capture.recordFailure(error)
+                ready.completeExceptionally(error)
             }
         }
 
-        var audio: ClientPcmAudioStreamingSession? = null
+        var sender: Job? = null
         try {
             withTimeout(CONNECTION_TIMEOUT_MILLIS) {
                 select<Unit> {
                     ready.onAwait { }
-                    failure.onAwait { throw it }
+                    capture.failure.onAwait { throw it }
                 }
             }
-            audio = audioStreamer.start(scope) { remote.sendAudioChunk(it) }
-            val audioSession = audio
-            val audioFailureMonitor = scope.launch {
-                failure.complete(audioSession.failure.await())
+            sender = scope.launch {
+                try {
+                    spool.drain(remote::sendAudioChunk)
+                } catch (error: CancellationException) {
+                    if (!cancelRequested.isCompleted) capture.recordFailure(error)
+                } catch (error: Throwable) {
+                    capture.recordFailure(error)
+                }
             }
             return StreamingSession(
                 scope = scope,
+                capture = capture,
                 remote = remote,
-                audio = audioSession,
                 reader = reader,
-                audioFailureMonitor = audioFailureMonitor,
-                failure = failure,
+                sender = sender,
+                failure = capture.failure,
                 stopped = stopped,
                 finishRequested = finishRequested,
                 cancelRequested = cancelRequested,
@@ -143,7 +247,7 @@ class ClientStreamingDictationService(
         } catch (error: Throwable) {
             withContext(NonCancellable) {
                 cancelRequested.complete(Unit)
-                audio?.cancel()
+                sender?.cancelAndJoin()
                 reader.cancelAndJoin()
                 withTimeoutOrNull(CLOSE_TIMEOUT_MILLIS) { remote.close() }
             }
@@ -153,10 +257,10 @@ class ClientStreamingDictationService(
 
     private class StreamingSession(
         private val scope: CoroutineScope,
+        private val capture: ClientStreamingDictationCapture,
         private val remote: RealtimeTranscriptionRemoteSession,
-        private val audio: ClientPcmAudioStreamingSession,
         private val reader: Job,
-        private val audioFailureMonitor: Job,
+        private val sender: Job,
         override val failure: Deferred<Throwable>,
         private val stopped: Deferred<Unit>,
         private val finishRequested: CompletableDeferred<Unit>,
@@ -173,9 +277,7 @@ class ClientStreamingDictationService(
             finishRequested.complete(Unit)
             val result = CompletableDeferred<String>()
             try {
-                audio.stop()
-                if (failure.isCompleted) throw failure.await()
-                remote.stop()
+                capture.stop()
             } catch (error: Throwable) {
                 runCatching { cleanup() }
                 result.completeExceptionally(error)
@@ -186,6 +288,9 @@ class ClientStreamingDictationService(
                 var terminalFailure: Throwable? = null
                 try {
                     text = withTimeout(FINISH_TIMEOUT_MILLIS) {
+                        sender.join()
+                        if (failure.isCompleted) throw failure.await()
+                        remote.stop()
                         select<Unit> {
                             stopped.onAwait { }
                             failure.onAwait { throw it }
@@ -214,8 +319,8 @@ class ClientStreamingDictationService(
 
         private suspend fun cleanup() = withContext(NonCancellable) {
             cancelRequested.complete(Unit)
-            audioFailureMonitor.cancelAndJoin()
-            audio.cancel()
+            sender.cancelAndJoin()
+            capture.cancel()
             reader.cancelAndJoin()
             withTimeoutOrNull(CLOSE_TIMEOUT_MILLIS) { remote.close() }
         }
@@ -223,27 +328,76 @@ class ClientStreamingDictationService(
 
     private companion object {
         const val CONNECTION_TIMEOUT_MILLIS = 25_000L
-        const val FINISH_TIMEOUT_MILLIS = 20_000L
+        const val FINISH_TIMEOUT_MILLIS = 35_000L
         const val CLOSE_TIMEOUT_MILLIS = 3_000L
     }
 }
 
-interface ClientStreamingDictationSession {
-    val sessionId: String
-    val failure: Deferred<Throwable>
-    suspend fun stopAndTranscribe(): Deferred<String>
-    suspend fun cancel()
+private class PcmAudioSpool(
+    private val maximumBufferedBytes: Long = MAXIMUM_BUFFERED_BYTES,
+) {
+    private val channel = Channel<PcmAudioChunk>(Channel.UNLIMITED)
+    private val mutex = Mutex()
+    private var bufferedBytes = 0L
+    private var closed = false
+
+    suspend fun append(chunk: PcmAudioChunk) = mutex.withLock {
+        check(!closed) { "PCM spool is closed" }
+        val nextBufferedBytes = bufferedBytes + chunk.data.size
+        if (nextBufferedBytes > maximumBufferedBytes) {
+            throw LiveTranscriptionException(
+                "Streaming dictation audio spool exceeded $MAXIMUM_BUFFERED_SECONDS seconds",
+                retryable = true,
+            )
+        }
+        check(channel.trySend(chunk).isSuccess) { "PCM spool rejected audio while open" }
+        bufferedBytes = nextBufferedBytes
+    }
+
+    suspend fun drain(send: suspend (PcmAudioChunk) -> Unit) {
+        for (chunk in channel) {
+            mutex.withLock {
+                bufferedBytes -= chunk.data.size
+                check(bufferedBytes >= 0) { "PCM spool byte accounting became negative" }
+            }
+            send(chunk)
+        }
+    }
+
+    suspend fun close() = mutex.withLock {
+        if (closed) return@withLock
+        closed = true
+        channel.close()
+    }
+
+    suspend fun fail(error: Throwable) = mutex.withLock {
+        if (closed) return@withLock
+        closed = true
+        channel.close(error)
+    }
+
+    suspend fun cancel() = mutex.withLock {
+        closed = true
+        bufferedBytes = 0
+        channel.cancel(CancellationException("Streaming dictation audio spool cancelled"))
+    }
+
+    private companion object {
+        const val MAXIMUM_BUFFERED_SECONDS = 60
+        const val PCM_BYTES_PER_SECOND = 16_000 * 1 * 2
+        const val MAXIMUM_BUFFERED_BYTES = MAXIMUM_BUFFERED_SECONDS.toLong() * PCM_BYTES_PER_SECOND
+    }
 }
+
+private suspend fun awaitFailure(failure: Deferred<Throwable>): Throwable =
+    try {
+        failure.await()
+    } catch (error: CancellationException) {
+        throw error
+    } catch (error: Throwable) {
+        error
+    }
 
 private fun requireSession(remote: RealtimeTranscriptionRemoteSession, eventSessionId: String) {
     check(eventSessionId == remote.sessionId) { "Realtime transcription session mismatch" }
-}
-
-private fun recordFailure(
-    error: Throwable,
-    failure: CompletableDeferred<Throwable>,
-    ready: CompletableDeferred<Unit>,
-) {
-    failure.complete(error)
-    ready.completeExceptionally(error)
 }

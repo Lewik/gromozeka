@@ -31,14 +31,13 @@ class ClientStreamingDictationServiceTest {
         val client = FakeRealtimeClient()
         val microphone = FakePcmStreamer()
         val service = ClientStreamingDictationService(client, microphone)
-        val starting = async {
-            service.start(backgroundScope, "dictation-1", listOf("ru"))
-        }
+        val capture = service.startCapture(backgroundScope)
+        microphone.emit(PcmAudioChunk(0, byteArrayOf(1, 2)))
+        val starting = async { capture.confirm("dictation-1", listOf("ru")) }
         runCurrent()
         val session = starting.await()
         val remote = client.remote
 
-        microphone.emit(PcmAudioChunk(0, byteArrayOf(1, 2)))
         remote.output.send(RealtimeTranscriptionCompletedEvent(remote.sessionId, "Hello world."))
         runCurrent()
 
@@ -53,18 +52,29 @@ class ClientStreamingDictationServiceTest {
     }
 
     @Test
-    fun `release stops the microphone before the provider finishes the transcript`() = runTest {
-        val client = FakeRealtimeClient()
+    fun `release before remote readiness preserves and drains speculative audio`() = runTest {
+        val client = FakeRealtimeClient().apply { startGate = CompletableDeferred() }
         val microphone = FakePcmStreamer()
         val service = ClientStreamingDictationService(client, microphone)
-        val starting = async { service.start(backgroundScope, "dictation-delayed", listOf("en")) }
+        val capture = service.startCapture(backgroundScope)
+        val first = PcmAudioChunk(0, byteArrayOf(1, 2))
+        val second = PcmAudioChunk(1, byteArrayOf(3, 4))
+        microphone.emit(first)
+        val starting = async { capture.confirm("dictation-delayed", listOf("en")) }
+        runCurrent()
+        microphone.emit(second)
+        capture.stop()
+
+        assertTrue(microphone.session.stopped)
+        client.startGate.complete(Unit)
         runCurrent()
         val session = starting.await()
         client.remote.stopAction = { }
+        assertEquals(listOf(0, 1), client.remote.chunks.map { it.sequenceNumber })
+        assertContentEquals(first.data, client.remote.chunks[0].data)
+        assertContentEquals(second.data, client.remote.chunks[1].data)
 
         val transcript = session.stopAndTranscribe()
-
-        assertTrue(microphone.session.stopped)
         assertTrue(client.remote.stopped)
         assertTrue(!transcript.isCompleted)
         client.remote.output.send(RealtimeTranscriptionCompletedEvent(client.remote.sessionId, "Delayed final"))
@@ -78,7 +88,8 @@ class ClientStreamingDictationServiceTest {
     fun `provider failure is exposed and finalization fails explicitly`() = runTest {
         val client = FakeRealtimeClient()
         val service = ClientStreamingDictationService(client, FakePcmStreamer())
-        val starting = async { service.start(backgroundScope, "dictation-2", listOf("en")) }
+        val capture = service.startCapture(backgroundScope)
+        val starting = async { capture.confirm("dictation-2", listOf("en")) }
         runCurrent()
         val session = starting.await()
 
@@ -95,11 +106,27 @@ class ClientStreamingDictationServiceTest {
     }
 
     @Test
+    fun `cancelling speculative capture never opens a remote session`() = runTest {
+        val client = FakeRealtimeClient()
+        val microphone = FakePcmStreamer()
+        val service = ClientStreamingDictationService(client, microphone)
+        val capture = service.startCapture(backgroundScope)
+        microphone.emit(PcmAudioChunk(0, byteArrayOf(1, 2)))
+
+        capture.cancel()
+
+        assertTrue(microphone.session.cancelled)
+        assertTrue(!capture.failure.isCompleted)
+        assertEquals(0, client.starts)
+    }
+
+    @Test
     fun `cancelling dictation stops local capture and closes the remote session`() = runTest {
         val client = FakeRealtimeClient()
         val microphone = FakePcmStreamer()
         val service = ClientStreamingDictationService(client, microphone)
-        val starting = async { service.start(backgroundScope, "dictation-3", emptyList()) }
+        val capture = service.startCapture(backgroundScope)
+        val starting = async { capture.confirm("dictation-3", emptyList()) }
         runCurrent()
         val session = starting.await()
 
@@ -114,6 +141,8 @@ class ClientStreamingDictationServiceTest {
         var languages: List<String> = emptyList()
         var requestedSessionId: String? = null
         var resultMode: RealtimeTranscriptionResultMode? = null
+        var startGate = CompletableDeferred(Unit)
+        var starts = 0
 
         override suspend fun start(
             languages: List<String>,
@@ -122,6 +151,8 @@ class ClientStreamingDictationServiceTest {
             resultMode: RealtimeTranscriptionResultMode,
             sessionId: String,
         ): RealtimeTranscriptionRemoteSession {
+            starts += 1
+            startGate.await()
             this.languages = languages
             requestedSessionId = sessionId
             this.resultMode = resultMode

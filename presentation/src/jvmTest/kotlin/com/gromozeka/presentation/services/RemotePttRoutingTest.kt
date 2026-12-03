@@ -8,6 +8,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
@@ -30,6 +31,157 @@ class RemotePttRoutingTest {
     @Test fun `recording without a target never sends to a later selection`() = missingTarget(true)
     @Test fun `cancelled preparation cannot replace the next recording draft target`() = cancelledPreparation(false)
     @Test fun `cancelled preparation cannot replace the next recording auto send target`() = cancelledPreparation(true)
+
+    @Test
+    fun `short click discards speculative capture without opening realtime`() = runTest {
+        val fixture = VoiceInputTestFixture(backgroundScope, autoSend = false)
+        fixture.open("a")
+        runCurrent()
+        val controller = fixture.controller(backgroundScope)
+        runCurrent()
+        val detector = UnifiedGestureDetector(controller, backgroundScope) { testScheduler.currentTime }
+
+        detector.onGestureDown()
+        detector.onGestureUp()
+        runCurrent()
+
+        assertEquals(1, fixture.streaming.captures.receive().cancellations)
+        assertEquals(true, fixture.streaming.sessions.tryReceive().isFailure)
+    }
+
+    @Test
+    fun `double click discards both speculative captures without opening realtime`() = runTest {
+        val fixture = VoiceInputTestFixture(backgroundScope, autoSend = false)
+        fixture.open("a")
+        runCurrent()
+        val controller = fixture.controller(backgroundScope)
+        runCurrent()
+        val detector = UnifiedGestureDetector(controller, backgroundScope) { testScheduler.currentTime }
+
+        detector.onGestureDown()
+        detector.onGestureUp()
+        runCurrent()
+        advanceTimeBy(100)
+        detector.onGestureDown()
+        detector.onGestureUp()
+        runCurrent()
+
+        assertEquals(1, fixture.streaming.captures.receive().cancellations)
+        assertEquals(1, fixture.streaming.captures.receive().cancellations)
+        assertEquals(true, fixture.streaming.sessions.tryReceive().isFailure)
+    }
+
+    @Test
+    fun `confirmed hold reuses speculative capture`() = runTest {
+        val fixture = VoiceInputTestFixture(backgroundScope, autoSend = false)
+        fixture.open("a")
+        runCurrent()
+        val controller = fixture.controller(backgroundScope)
+        runCurrent()
+        val detector = UnifiedGestureDetector(controller, backgroundScope) { testScheduler.currentTime }
+
+        detector.onGestureDown()
+        runCurrent()
+        val capture = fixture.streaming.captures.receive()
+        assertEquals(true, fixture.streaming.sessions.tryReceive().isFailure)
+        advanceTimeBy(150)
+        runCurrent()
+        val session = fixture.streaming.sessions.receive()
+        assertEquals(false, capture.stopped)
+
+        detector.onGestureUp()
+        runCurrent()
+        assertEquals(true, capture.stopped)
+        session.complete("Held phrase")
+        runCurrent()
+        assertEquals("Held phrase", fixture.app.tabState.value.tabs.single().userInput)
+    }
+
+    @Test
+    fun `release before remote readiness stops capture and later drains the phrase`() = runTest {
+        val fixture = VoiceInputTestFixture(backgroundScope, autoSend = false)
+        fixture.streaming.preparation = CompletableDeferred()
+        fixture.open("a")
+        runCurrent()
+        val controller = fixture.controller(backgroundScope)
+        runCurrent()
+        val detector = UnifiedGestureDetector(controller, backgroundScope) { testScheduler.currentTime }
+
+        detector.onGestureDown()
+        runCurrent()
+        val capture = fixture.streaming.captures.receive()
+        advanceTimeBy(150)
+        runCurrent()
+        detector.onGestureUp()
+        runCurrent()
+
+        assertEquals(true, capture.stopped)
+        assertEquals(true, fixture.streaming.sessions.tryReceive().isFailure)
+        fixture.streaming.preparation.complete(Unit)
+        runCurrent()
+        val session = fixture.streaming.sessions.receive()
+        session.complete("Buffered phrase")
+        runCurrent()
+        assertEquals(PttState.IDLE, controller.state.value)
+        assertEquals("Buffered phrase", fixture.app.tabState.value.tabs.single().userInput)
+    }
+
+    @Test
+    fun `cancel before remote readiness discards capture and never delivers`() = runTest {
+        val fixture = VoiceInputTestFixture(backgroundScope, autoSend = false)
+        fixture.streaming.preparation = CompletableDeferred()
+        fixture.open("a")
+        runCurrent()
+        val controller = fixture.controller(backgroundScope)
+        runCurrent()
+        val detector = UnifiedGestureDetector(controller, backgroundScope) { testScheduler.currentTime }
+
+        detector.onGestureDown()
+        runCurrent()
+        val capture = fixture.streaming.captures.receive()
+        advanceTimeBy(150)
+        runCurrent()
+        detector.cancelGesture()
+        runCurrent()
+
+        assertEquals(1, capture.cancellations)
+        fixture.streaming.preparation.complete(Unit)
+        runCurrent()
+        assertEquals(true, fixture.streaming.sessions.tryReceive().isFailure)
+        assertEquals("", fixture.app.tabState.value.tabs.single().userInput)
+    }
+
+    @Test
+    fun `a competing gesture cannot release another gesture recording`() = runTest {
+        val fixture = VoiceInputTestFixture(backgroundScope, autoSend = false)
+        fixture.open("a")
+        runCurrent()
+        val controller = fixture.controller(backgroundScope)
+        runCurrent()
+        val owner = UnifiedGestureDetector(controller, backgroundScope) { testScheduler.currentTime }
+        val competitor = UnifiedGestureDetector(controller, backgroundScope) { testScheduler.currentTime }
+
+        owner.onGestureDown()
+        runCurrent()
+        val capture = fixture.streaming.captures.receive()
+        competitor.onGestureDown()
+        runCurrent()
+        advanceTimeBy(150)
+        runCurrent()
+        val session = fixture.streaming.sessions.receive()
+
+        competitor.onGestureUp()
+        runCurrent()
+        assertEquals(false, capture.stopped)
+        assertEquals(PttState.RECORDING, controller.state.value)
+
+        owner.onGestureUp()
+        runCurrent()
+        assertEquals(true, capture.stopped)
+        session.complete("Owned phrase")
+        runCurrent()
+        assertEquals("Owned phrase", fixture.app.tabState.value.tabs.single().userInput)
+    }
 
     @Test
     fun `next recording starts while the previous transcription is still pending`() = runTest {

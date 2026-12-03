@@ -203,9 +203,17 @@ enum class PTTEvent {
     SINGLE_PUSH,
 }
 
+class PttPressToken internal constructor()
+
 interface PttEventHandler {
     val canRecord: Boolean get() = true
     fun initialize()
+    suspend fun handlePTTPress(token: PttPressToken) = Unit
+    suspend fun handlePTTHold(token: PttPressToken): Boolean {
+        handlePTTEvent(PTTEvent.SINGLE_PUSH)
+        return true
+    }
+    suspend fun cancelPTTPress(token: PttPressToken) = Unit
     suspend fun handlePTTEvent(event: PTTEvent)
     suspend fun handlePTTRelease()
     suspend fun handlePTTCancel() = Unit

@@ -1,7 +1,9 @@
 package com.gromozeka.presentation.services
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.time.Clock
@@ -21,12 +23,17 @@ class UnifiedGestureDetector(
     private var lastClickAt: Long? = null
     private var lastClickOwner: Any? = null
     private var holdTimer: Job? = null
-    private var captureStart: Job? = null
+    private var pressToken: PttPressToken? = null
+    private var pressStart: Job? = null
+    private var captureStart: Deferred<Boolean>? = null
 
     fun onGestureDown(owner: Any = defaultOwner): Boolean {
         if (pressedAt != null) return false // Key-repeat or another control is not another press.
         activeOwner = owner
         pressedAt = currentTimeMillis()
+        val token = PttPressToken()
+        pressToken = token
+        pressStart = if (handler.canRecord) scope.launch { handler.handlePTTPress(token) } else null
         holdTimer = scope.launch {
             delay(holdThreshold)
             startHold()
@@ -50,12 +57,18 @@ class UnifiedGestureDetector(
             return
         }
 
+        val speculativeStart = pressStart
+        pressStart = null
+        val token = checkNotNull(pressToken)
+        pressToken = null
         val doubleClick = lastClickOwner === owner &&
             lastClickAt?.let { now - it <= doubleClickWindow.inWholeMilliseconds } == true
         lastClickAt = if (doubleClick) null else now
         lastClickOwner = if (doubleClick) null else owner
         scope.launch {
             handler.handlePTTEvent(if (doubleClick) PTTEvent.DOUBLE_CLICK else PTTEvent.SINGLE_CLICK)
+            speculativeStart?.join()
+            handler.cancelPTTPress(token)
         }
     }
 
@@ -67,20 +80,46 @@ class UnifiedGestureDetector(
         lastClickOwner = null
         holdTimer?.cancel()
         holdTimer = null
-        finishHold(cancel = true)
+        val token = pressToken
+        pressToken = null
+        if (captureStart != null) {
+            finishHold(cancel = true)
+        } else {
+            val speculativeStart = pressStart
+            pressStart = null
+            scope.launch {
+                speculativeStart?.join()
+                if (token != null) handler.cancelPTTPress(token)
+            }
+        }
     }
 
     private fun startHold() {
-        if (captureStart != null || !handler.canRecord) return
-        captureStart = scope.launch { handler.handlePTTEvent(PTTEvent.SINGLE_PUSH) }
+        if (captureStart != null || pressToken == null) return
+        val speculativeStart = pressStart
+        pressStart = null
+        val token = checkNotNull(pressToken)
+        pressToken = null
+        if (!handler.canRecord) {
+            scope.launch {
+                speculativeStart?.join()
+                handler.cancelPTTPress(token)
+            }
+            return
+        }
+        captureStart = scope.async {
+            speculativeStart?.join()
+            handler.handlePTTHold(token)
+        }
     }
 
     private fun finishHold(cancel: Boolean) {
         val start = captureStart ?: return
         captureStart = null
         scope.launch {
-            start.join()
-            if (cancel) handler.handlePTTCancel() else handler.handlePTTRelease()
+            if (start.await()) {
+                if (cancel) handler.handlePTTCancel() else handler.handlePTTRelease()
+            }
         }
     }
 }

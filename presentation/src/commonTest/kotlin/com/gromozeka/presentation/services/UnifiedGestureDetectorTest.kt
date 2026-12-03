@@ -18,10 +18,10 @@ class UnifiedGestureDetectorTest {
         val detector = detector(handler)
         detector.click()
         runCurrent()
-        assertEquals(listOf("event:SINGLE_CLICK"), handler.actions)
+        assertEquals(listOf("press", "event:SINGLE_CLICK", "cancel"), handler.actions)
         advanceTimeBy(500)
         runCurrent()
-        assertEquals(listOf("event:SINGLE_CLICK"), handler.actions)
+        assertEquals(listOf("press", "event:SINGLE_CLICK", "cancel"), handler.actions)
     }
 
     @Test
@@ -33,7 +33,7 @@ class UnifiedGestureDetectorTest {
         advanceTimeBy(100)
         detector.click()
         runCurrent()
-        assertEquals(listOf("event:SINGLE_CLICK", "event:DOUBLE_CLICK"), handler.actions)
+        assertEquals(listOf("press", "event:SINGLE_CLICK", "cancel", "press", "event:DOUBLE_CLICK", "cancel"), handler.actions)
     }
 
     @Test
@@ -45,7 +45,7 @@ class UnifiedGestureDetectorTest {
         advanceTimeBy(401)
         detector.click()
         runCurrent()
-        assertEquals(listOf("event:SINGLE_CLICK", "event:SINGLE_CLICK"), handler.actions)
+        assertEquals(listOf("press", "event:SINGLE_CLICK", "cancel", "press", "event:SINGLE_CLICK", "cancel"), handler.actions)
     }
 
     @Test
@@ -57,7 +57,7 @@ class UnifiedGestureDetectorTest {
         runCurrent()
         detector.onGestureUp()
         runCurrent()
-        assertEquals(listOf("event:SINGLE_PUSH", "release"), handler.actions)
+        assertEquals(listOf("press", "event:SINGLE_PUSH", "release"), handler.actions)
     }
 
     @Test
@@ -72,7 +72,7 @@ class UnifiedGestureDetectorTest {
         detector.onGestureDown()
         detector.onGestureUp()
         runCurrent()
-        assertEquals(listOf("event:SINGLE_PUSH", "release"), handler.actions)
+        assertEquals(listOf("press", "event:SINGLE_PUSH", "release"), handler.actions)
     }
 
     @Test
@@ -84,7 +84,7 @@ class UnifiedGestureDetectorTest {
         runCurrent()
         detector.cancelGesture()
         runCurrent()
-        assertEquals(listOf("event:SINGLE_PUSH", "cancel"), handler.actions)
+        assertEquals(listOf("press", "event:SINGLE_PUSH", "cancel"), handler.actions)
     }
 
     @Test
@@ -96,7 +96,7 @@ class UnifiedGestureDetectorTest {
         detector.onGestureUp()
         advanceTimeBy(500)
         runCurrent()
-        assertEquals(emptyList(), handler.actions)
+        assertEquals(listOf("press", "cancel"), handler.actions)
     }
 
     @Test
@@ -109,7 +109,7 @@ class UnifiedGestureDetectorTest {
         now = 180
         detector.onGestureUp()
         runCurrent()
-        assertEquals(listOf("event:SINGLE_PUSH", "release"), handler.actions)
+        assertEquals(listOf("press", "event:SINGLE_PUSH", "release"), handler.actions)
     }
 
     @Test
@@ -125,10 +125,10 @@ class UnifiedGestureDetectorTest {
         detector.onGestureUp(second)
         detector.cancelGesture(second)
         runCurrent()
-        assertEquals(listOf("event:SINGLE_PUSH"), handler.actions)
+        assertEquals(listOf("press", "event:SINGLE_PUSH"), handler.actions)
         detector.onGestureUp(first)
         runCurrent()
-        assertEquals(listOf("event:SINGLE_PUSH", "release"), handler.actions)
+        assertEquals(listOf("press", "event:SINGLE_PUSH", "release"), handler.actions)
     }
 
     @Test
@@ -144,7 +144,7 @@ class UnifiedGestureDetectorTest {
         detector.onGestureDown(second)
         detector.onGestureUp(second)
         runCurrent()
-        assertEquals(listOf("event:SINGLE_CLICK", "event:SINGLE_CLICK"), handler.actions)
+        assertEquals(listOf("press", "event:SINGLE_CLICK", "cancel", "press", "event:SINGLE_CLICK", "cancel"), handler.actions)
     }
 
     @Test
@@ -180,7 +180,20 @@ class UnifiedGestureDetectorTest {
 
     private class RecordingPttEventHandler(override val canRecord: Boolean = true) : PttEventHandler {
         val actions = mutableListOf<String>()
+        private val speculativeTokens = mutableSetOf<PttPressToken>()
         override fun initialize() = Unit
+        override suspend fun handlePTTPress(token: PttPressToken) {
+            speculativeTokens += token
+            actions += "press"
+        }
+        override suspend fun handlePTTHold(token: PttPressToken): Boolean {
+            speculativeTokens.remove(token)
+            handlePTTEvent(PTTEvent.SINGLE_PUSH)
+            return true
+        }
+        override suspend fun cancelPTTPress(token: PttPressToken) {
+            if (speculativeTokens.remove(token)) actions += "cancel"
+        }
         override suspend fun handlePTTEvent(event: PTTEvent) { actions += "event:$event" }
         override suspend fun handlePTTRelease() { actions += "release" }
         override suspend fun handlePTTCancel() { actions += "cancel" }
