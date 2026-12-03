@@ -2,7 +2,7 @@ package com.gromozeka.presentation.services
 
 import com.gromozeka.domain.model.MessageInputContext
 import com.gromozeka.domain.model.SpeechAudioSource
-import com.gromozeka.domain.model.WorkerAudioInput
+import com.gromozeka.domain.model.AudioInput
 import com.gromozeka.domain.service.ConversationRuntimeWorkerId
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -421,7 +421,7 @@ class RemotePttRoutingTest {
         val fixture = VoiceInputTestFixture(backgroundScope, autoSend)
         if (switchPoint == SwitchPoint.WORKER_RECORDING) fixture.settings.saveSettings { copy(userProfile = userProfile.copy(
             speechSettings = userProfile.speechSettings.copy(speechToText = userProfile.speechSettings.speechToText.copy(
-                audioSource = SpeechAudioSource.WorkerInput(ConversationRuntimeWorkerId("worker"), WorkerAudioInput.SystemDefault.id),
+                audioSource = SpeechAudioSource.WorkerInput(ConversationRuntimeWorkerId("worker"), AudioInput.SystemDefault.id),
             )),
         )) }
         fixture.open("a")

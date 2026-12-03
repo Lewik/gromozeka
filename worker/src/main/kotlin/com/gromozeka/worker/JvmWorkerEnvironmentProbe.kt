@@ -80,7 +80,7 @@ internal interface WorkerHost {
 
     fun isExecutableAvailable(name: String): Boolean
 
-    fun audioInputs() = emptyList<com.gromozeka.domain.model.WorkerAudioInput>()
+    fun audioInputs() = emptyList<com.gromozeka.domain.model.AudioInput>()
 
     fun workspaceStorage(mount: WorkspaceMount): WorkerWorkspaceStorage
 }

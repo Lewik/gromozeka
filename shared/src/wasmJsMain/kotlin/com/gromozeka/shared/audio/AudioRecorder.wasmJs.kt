@@ -5,7 +5,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 
 actual class AudioRecorder {
-    actual fun launchRecording(scope: CoroutineScope, config: AudioConfig): RecordingSession =
+    actual fun launchRecording(scope: CoroutineScope, config: AudioConfig, inputId: String?): RecordingSession =
         UnsupportedRecordingSession
 }
 

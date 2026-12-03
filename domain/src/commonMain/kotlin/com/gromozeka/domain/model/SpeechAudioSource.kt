@@ -15,30 +15,30 @@ sealed interface SpeechAudioSource {
     @SerialName("worker_input")
     data class WorkerInput(
         val workerId: ConversationRuntimeWorkerId,
-        val inputId: WorkerAudioInput.Id,
+        val inputId: AudioInput.Id,
     ) : SpeechAudioSource
 }
 
 @Serializable
-data class WorkerAudioInput(
+data class AudioInput(
     val id: Id,
     val displayName: String,
     val isDefault: Boolean = false,
 ) {
     init {
-        require(displayName.isNotBlank()) { "Worker audio input display name must not be blank" }
+        require(displayName.isNotBlank()) { "Audio input display name must not be blank" }
     }
 
     @Serializable
     @JvmInline
     value class Id(val value: String) {
         init {
-            require(value.isNotBlank()) { "Worker audio input id must not be blank" }
+            require(value.isNotBlank()) { "Audio input id must not be blank" }
         }
     }
 
     companion object {
-        val SystemDefault = WorkerAudioInput(
+        val SystemDefault = AudioInput(
             id = Id("system-default"),
             displayName = "System default microphone",
             isDefault = true,

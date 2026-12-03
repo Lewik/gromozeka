@@ -54,7 +54,7 @@ import com.gromozeka.domain.model.Settings
 import com.gromozeka.domain.model.SpeechAudioSource
 import com.gromozeka.domain.model.UserDeviceSettings
 import com.gromozeka.domain.model.UserProfile
-import com.gromozeka.domain.model.WorkerAudioInput
+import com.gromozeka.domain.model.AudioInput
 import com.gromozeka.domain.model.ai.AiConnection
 import com.gromozeka.domain.model.ai.AiCatalogSecretMutation
 import com.gromozeka.domain.model.ai.AiCatalogSecretSlot
@@ -431,7 +431,7 @@ fun SettingsPanel(
                                         val input = worker?.environmentProfile?.audioInputs
                                             ?.firstOrNull { it.isDefault }
                                             ?: worker?.environmentProfile?.audioInputs?.firstOrNull()
-                                            ?: WorkerAudioInput.SystemDefault
+                                            ?: AudioInput.SystemDefault
                                         SpeechAudioSource.WorkerInput(
                                             ConversationRuntimeWorkerId(workerId),
                                             input.id,
@@ -457,7 +457,7 @@ fun SettingsPanel(
                                     addAll(selectedWorker?.environmentProfile?.audioInputs.orEmpty())
                                     if (none { it.id == selectedWorkerSource.inputId }) {
                                         add(
-                                            WorkerAudioInput(
+                                            AudioInput(
                                                 id = selectedWorkerSource.inputId,
                                                 displayName = translation.text("settingsUi.unavailableInput", "input" to selectedWorkerSource.inputId.value),
                                             )
@@ -472,8 +472,8 @@ fun SettingsPanel(
                                     optionLabel = { id ->
                                         audioInputs.first { it.id == id }.let { input ->
                                             val name = if (
-                                                input.id == WorkerAudioInput.SystemDefault.id &&
-                                                input.displayName == WorkerAudioInput.SystemDefault.displayName
+                                                input.id == AudioInput.SystemDefault.id &&
+                                                input.displayName == AudioInput.SystemDefault.displayName
                                             ) translation.text("settingsUi.systemDefaultMicrophone") else input.displayName
                                             if (input.isDefault) translation.text("settingsUi.defaultInput", "input" to name) else name
                                         }

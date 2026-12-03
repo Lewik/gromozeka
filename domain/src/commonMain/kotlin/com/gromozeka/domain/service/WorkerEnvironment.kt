@@ -1,7 +1,7 @@
 package com.gromozeka.domain.service
 
 import com.gromozeka.domain.model.WorkspaceMount
-import com.gromozeka.domain.model.WorkerAudioInput
+import com.gromozeka.domain.model.AudioInput
 import kotlin.time.Instant
 import kotlinx.serialization.Serializable
 
@@ -16,7 +16,7 @@ data class WorkerEnvironmentProfile(
     val logicalProcessorCount: Int,
     val totalMemoryBytes: Long?,
     val availableExecutables: List<String>,
-    val audioInputs: List<WorkerAudioInput> = emptyList(),
+    val audioInputs: List<AudioInput> = emptyList(),
 ) {
     init {
         require(architecture.isNotBlank()) { "Worker architecture must not be blank" }
