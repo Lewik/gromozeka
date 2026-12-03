@@ -206,6 +206,71 @@ class LiveInterpreterSessionOwnershipTest {
     }
 
     @Test
+    fun `provider stall buffers ten seconds and drains PCM in order`() = runBlocking {
+        provider.turnDetection = LiveTranscriptionTurnDetection.PROVIDER
+        val owner = owner("user-1", "connection-1")
+        val events = Channel<ServerPayload>(Channel.UNLIMITED)
+        service.start(owner, user(owner.userId.value), request("buffered")) { events.send(it) }
+        val upstream = withTimeout(3_000) { provider.opened.receive() }
+        events.next<LiveInterpreterStatusEvent>()
+        val gate = CompletableDeferred<Unit>()
+        upstream.appendAction = { pcm ->
+            gate.await()
+            upstream.audio.send(pcm.copyOf())
+        }
+
+        repeat(100) { sequence ->
+            val pcm = ByteArray(3_200).also { it[0] = sequence.toByte() }
+            assertTrue(service.append(
+                owner,
+                user(owner.userId.value),
+                LiveInterpreterAudioChunkCommand("buffered", PcmAudioChunk(sequence, pcm)),
+            ))
+        }
+        assertTrue(upstream.audio.tryReceive().isFailure)
+
+        gate.complete(Unit)
+        repeat(100) { sequence ->
+            val pcm = withTimeout(3_000) { upstream.audio.receive() }
+            assertEquals(sequence.toByte(), pcm[0])
+        }
+        assertTrue(service.stop(owner, StopLiveInterpreterCommand("buffered")))
+        events.next<LiveInterpreterStoppedEvent>()
+        assertEquals(AiAdmissionOutcome.SUCCEEDED, upstream.closed.await())
+    }
+
+    @Test
+    fun `provider stall fails explicitly only after one minute of buffered PCM`() = runBlocking {
+        provider.turnDetection = LiveTranscriptionTurnDetection.PROVIDER
+        val owner = owner("user-1", "connection-1")
+        val events = Channel<ServerPayload>(Channel.UNLIMITED)
+        service.start(owner, user(owner.userId.value), request("overflow")) { events.send(it) }
+        val upstream = withTimeout(3_000) { provider.opened.receive() }
+        events.next<LiveInterpreterStatusEvent>()
+        val gate = CompletableDeferred<Unit>()
+        upstream.appendAction = { gate.await() }
+
+        repeat(60) { sequence ->
+            assertTrue(service.append(
+                owner,
+                user(owner.userId.value),
+                LiveInterpreterAudioChunkCommand("overflow", PcmAudioChunk(sequence, ByteArray(32_000))),
+            ))
+        }
+        assertFalse(service.append(
+            owner,
+            user(owner.userId.value),
+            LiveInterpreterAudioChunkCommand("overflow", PcmAudioChunk(60, ByteArray(32_000))),
+        ))
+
+        val failure = events.next<LiveInterpreterFailedEvent>()
+        assertTrue(failure.retryable)
+        assertTrue(failure.message.contains("60 seconds"))
+        events.next<LiveInterpreterStoppedEvent>()
+        assertEquals(AiAdmissionOutcome.FAILED, upstream.closed.await())
+    }
+
+    @Test
     fun `provider failure is explicit and does not stop another session`() = runBlocking {
         val owner = owner("user-1", "connection-1")
         val events = Channel<ServerPayload>(Channel.UNLIMITED)
@@ -323,8 +388,9 @@ class LiveInterpreterSessionOwnershipTest {
         val audio = Channel<ByteArray>(Channel.UNLIMITED)
         val closed = CompletableDeferred<AiAdmissionOutcome>()
         val commits = Channel<Unit>(Channel.UNLIMITED)
+        var appendAction: suspend (ByteArray) -> Unit = { audio.send(it.copyOf()) }
         var finishAction: suspend () -> Unit = { output.close() }
-        override suspend fun appendAudio(pcm: ByteArray) { audio.send(pcm.copyOf()) }
+        override suspend fun appendAudio(pcm: ByteArray) = appendAction(pcm)
         override suspend fun commit() { commits.send(Unit) }
         override suspend fun finishInput() = finishAction()
         override suspend fun close(outcome: AiAdmissionOutcome) { closed.complete(outcome); output.close() }

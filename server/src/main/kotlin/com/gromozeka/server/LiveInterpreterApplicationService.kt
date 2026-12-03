@@ -23,6 +23,7 @@ import com.gromozeka.domain.model.PcmByteOrder
 import com.gromozeka.remote.protocol.ServerPayload
 import com.gromozeka.remote.protocol.StartLiveInterpreterRequest
 import com.gromozeka.remote.protocol.StopLiveInterpreterCommand
+import com.gromozeka.shared.audio.SpeechPcmWav
 import klog.KLoggers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -137,7 +138,7 @@ class LiveInterpreterApplicationService(
         private val eventSink: suspend (ServerPayload) -> Unit,
     ) {
         val id = request.sessionId
-        private val input = Channel<PcmAudioChunk>(64)
+        private val input = LivePcmAudioSpool()
         private val accepting = AtomicBoolean(true)
         private val listening = AtomicBoolean(false)
         private val inputFailure = AtomicReference<Exception?>(null)
@@ -167,10 +168,17 @@ class LiveInterpreterApplicationService(
 
         private fun enqueue(value: PcmAudioChunk): Boolean {
             if (!accepting.get()) return false
-            val result = input.trySend(value)
-            if (result.isSuccess) return true
-            if (!result.isClosed) abort(LiveTranscriptionException("Live audio buffer overflow; some audio was lost", retryable = true))
-            return false
+            return when (input.tryAppend(value)) {
+                LivePcmAudioSpool.AppendResult.ACCEPTED -> true
+                LivePcmAudioSpool.AppendResult.CLOSED -> false
+                LivePcmAudioSpool.AppendResult.OVERFLOW -> {
+                    abort(LiveTranscriptionException(
+                        "Live audio buffer exceeded $LIVE_AUDIO_BUFFER_SECONDS seconds; some audio was lost",
+                        retryable = true,
+                    ))
+                    false
+                }
+            }
         }
 
         fun stop(): Boolean {
@@ -218,7 +226,7 @@ class LiveInterpreterApplicationService(
                     val detector = if (connection.turnDetection == LiveTranscriptionTurnDetection.CLIENT)
                         LiveAudioTurnDetector() else null
                     var nextSequence = 0
-                    for (chunk in input) {
+                    input.drain { chunk ->
                         require(chunk.sequenceNumber == nextSequence) { "Live audio chunk sequence is not contiguous" }
                         require(chunk.sampleRate == 16_000 && chunk.channels == 1 && chunk.byteOrder == PcmByteOrder.BIG_ENDIAN) {
                             "Live requires mono 16 kHz big-endian PCM16 microphone audio"
@@ -279,6 +287,64 @@ class LiveInterpreterApplicationService(
                 log.warn { "Live terminal event could not be delivered: session=$id type=${error::class.simpleName}" }
             }
         }
+    }
+}
+
+private const val LIVE_AUDIO_BUFFER_SECONDS = 60
+private val LIVE_AUDIO_BUFFER_BYTES = LIVE_AUDIO_BUFFER_SECONDS.toLong() *
+    SpeechPcmWav.SAMPLE_RATE * SpeechPcmWav.CHANNELS * (SpeechPcmWav.BITS_PER_SAMPLE / 8)
+
+private class LivePcmAudioSpool(
+    private val maximumBufferedBytes: Long = LIVE_AUDIO_BUFFER_BYTES,
+) {
+    private val lock = Any()
+    private val channel = Channel<PcmAudioChunk>(Channel.UNLIMITED)
+    private var bufferedBytes = 0L
+    private var closed = false
+    private var discarded = false
+
+    fun tryAppend(chunk: PcmAudioChunk): AppendResult = synchronized(lock) {
+        if (closed) return@synchronized AppendResult.CLOSED
+        val nextBufferedBytes = bufferedBytes + chunk.data.size
+        if (nextBufferedBytes > maximumBufferedBytes) return@synchronized AppendResult.OVERFLOW
+        check(channel.trySend(chunk).isSuccess) { "Live PCM spool rejected audio while open" }
+        bufferedBytes = nextBufferedBytes
+        AppendResult.ACCEPTED
+    }
+
+    suspend fun drain(send: suspend (PcmAudioChunk) -> Unit) {
+        for (chunk in channel) {
+            send(chunk)
+            synchronized(lock) {
+                if (!discarded) {
+                    bufferedBytes -= chunk.data.size
+                    check(bufferedBytes >= 0) { "Live PCM spool byte accounting became negative" }
+                }
+            }
+        }
+    }
+
+    fun close() {
+        synchronized(lock) {
+            if (closed) return
+            closed = true
+            channel.close()
+        }
+    }
+
+    fun cancel() {
+        synchronized(lock) {
+            closed = true
+            discarded = true
+            bufferedBytes = 0
+            channel.cancel()
+        }
+    }
+
+    enum class AppendResult {
+        ACCEPTED,
+        CLOSED,
+        OVERFLOW,
     }
 }
 
