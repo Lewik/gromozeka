@@ -11,6 +11,7 @@ import com.gromozeka.remote.protocol.LiveInterpreterNativeTranslationEvent
 import com.gromozeka.remote.protocol.LiveInterpreterStatusEvent
 import com.gromozeka.remote.protocol.LiveInterpreterStoppedEvent
 import com.gromozeka.remote.protocol.LiveInterpreterTranscriptEvent
+import com.gromozeka.remote.protocol.RealtimeTranscriptionResultMode
 import com.gromozeka.domain.model.PcmAudioChunk
 import com.gromozeka.remote.protocol.ServerPayload
 import kotlinx.coroutines.CompletableDeferred
@@ -378,6 +379,7 @@ class LiveInterpreterControllerTest {
             languages: List<String>,
             selection: AiRuntimeSelection?,
             nativeTranslationLanguage: String?,
+            resultMode: RealtimeTranscriptionResultMode,
             sessionId: String,
         ): RealtimeTranscriptionRemoteSession {
             starts += 1
@@ -430,8 +432,9 @@ class LiveInterpreterControllerTest {
     }
 
     private class FakeCapture(scope: CoroutineScope) : ClientPcmAudioStreamingSession {
-        val failure = CompletableDeferred<Unit>()
-        private val job: Job = scope.launch { failure.await() }
+        override val failure = CompletableDeferred<Throwable>()
+        private val gate = CompletableDeferred<Unit>()
+        private val job: Job = scope.launch { gate.await() }
         var cancelled = false
         var stopped = false
         override suspend fun stop() { stopped = true; job.cancelAndJoin() }

@@ -16,6 +16,8 @@ import com.gromozeka.remote.protocol.LiveInterpreterStartedResponse
 import com.gromozeka.remote.protocol.LiveInterpreterStatusEvent
 import com.gromozeka.remote.protocol.LiveInterpreterStoppedEvent
 import com.gromozeka.remote.protocol.LiveInterpreterTranscriptEvent
+import com.gromozeka.remote.protocol.RealtimeTranscriptionCompletedEvent
+import com.gromozeka.remote.protocol.RealtimeTranscriptionResultMode
 import com.gromozeka.domain.model.PcmAudioChunk
 import com.gromozeka.domain.model.PcmByteOrder
 import com.gromozeka.remote.protocol.ServerPayload
@@ -205,8 +207,12 @@ class LiveInterpreterApplicationService(
                 emit(LiveInterpreterStatusEvent(id, "interpreter.status.listening"))
                 coroutineScope {
                     val timeline = LiveTranscriptTimeline(id)
+                    val emitSegments = request.resultMode == RealtimeTranscriptionResultMode.SEGMENTS
                     val collector = launch {
-                        connection.events.collect { event -> timeline.accept(event).forEach { emit(it) } }
+                        connection.events.collect { event ->
+                            val projected = timeline.accept(event)
+                            if (emitSegments) projected.forEach { emit(it) }
+                        }
                         if (accepting.get()) throw LiveTranscriptionException("Live transcription stream ended unexpectedly", retryable = true)
                     }
                     val detector = if (connection.turnDetection == LiveTranscriptionTurnDetection.CLIENT)
@@ -224,6 +230,9 @@ class LiveInterpreterApplicationService(
                     connection.finishInput()
                     collector.join()
                     timeline.requireDrained()
+                    if (!emitSegments) {
+                        emit(RealtimeTranscriptionCompletedEvent(id, timeline.completeTranscript()))
+                    }
                 }
                 outcome = AiAdmissionOutcome.SUCCEEDED
             } catch (error: CancellationException) {
@@ -333,7 +342,29 @@ internal class LiveTranscriptTimeline(private val sessionId: String) {
         check(latestTranslations.values.none { !it.isFinal }) { "Live stream ended with an incomplete native translation" }
         check(latestTranslations.keys.all { it in positions }) { "Live stream ended with an uncommitted native translation" }
     }
+
+    fun completeTranscript(): String {
+        requireDrained()
+        val ordered = positions.entries.sortedBy { it.value }.mapNotNull { latest[it.key]?.text }
+        return combineRealtimeTranscriptSegments(ordered)
+    }
 }
+
+internal fun combineRealtimeTranscriptSegments(segments: List<String>): String {
+    val combined = buildString {
+        segments.forEach { segment ->
+            if (segment.isEmpty()) return@forEach
+            val needsSpace = isNotEmpty() && !last().isWhitespace() && !segment.first().isWhitespace() &&
+                !last().isCjkCharacter() && !segment.first().isCjkCharacter()
+            if (needsSpace) append(' ')
+            append(segment)
+            check(length <= 65_536) { "Complete realtime transcript is too long" }
+        }
+    }
+    return combined.trim()
+}
+
+private fun Char.isCjkCharacter(): Boolean = code in 0x3400..0x9FFF || code in 0xF900..0xFAFF
 
 internal class LiveAudioTurnDetector(
     private val silenceMillis: Long = 1_500,

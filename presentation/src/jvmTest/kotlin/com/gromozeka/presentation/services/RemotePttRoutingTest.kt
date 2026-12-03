@@ -43,9 +43,9 @@ class RemotePttRoutingTest {
 
         controller.handlePTTEvent(PTTEvent.SINGLE_PUSH)
         runCurrent()
+        val first = fixture.streaming.sessions.receive()
         controller.handlePTTRelease()
         runCurrent()
-        val first = fixture.transcription.requests.receive()
         assertEquals(PttState.IDLE, controller.state.value)
         assertEquals(true, controller.canRecord)
 
@@ -53,15 +53,14 @@ class RemotePttRoutingTest {
         runCurrent()
         controller.handlePTTEvent(PTTEvent.SINGLE_PUSH)
         runCurrent()
+        val second = fixture.streaming.sessions.receive()
         controller.handlePTTRelease()
         runCurrent()
         assertEquals(PttState.IDLE, controller.state.value)
         assertEquals(true, controller.canRecord)
-        assertEquals(true, fixture.transcription.requests.tryReceive().isFailure)
 
         first.complete("First phrase")
         runCurrent()
-        val second = fixture.transcription.requests.receive()
         second.complete("Second phrase")
         runCurrent()
 
@@ -70,24 +69,49 @@ class RemotePttRoutingTest {
     }
 
     @Test
-    fun `capture finalization failure returns to idle and remains visible`() = runTest {
+    fun `streaming connection failure returns to idle and remains visible`() = runTest {
         val fixture = VoiceInputTestFixture(backgroundScope, autoSend = false)
         fixture.open("a")
         runCurrent()
-        fixture.recorder.stopFailure = IllegalStateException("synthetic failure")
         val controller = fixture.controller(backgroundScope)
         runCurrent()
 
         controller.handlePTTEvent(PTTEvent.SINGLE_PUSH)
         runCurrent()
-        controller.handlePTTRelease()
+        val session = fixture.streaming.sessions.receive()
+        session.failure.complete(IllegalStateException("synthetic failure"))
         runCurrent()
 
         assertEquals(PttState.IDLE, controller.state.value)
         assertEquals(true, controller.canRecord)
         assertNotNull(controller.statusMessage.value)
-        assertEquals(1, fixture.recorder.cancellations)
+        assertEquals(1, session.cancellations)
         assertEquals(true, fixture.transcription.requests.tryReceive().isFailure)
+    }
+
+    @Test
+    fun `automatic language selection omits realtime language hints`() = runTest {
+        val fixture = VoiceInputTestFixture(backgroundScope, autoSend = false)
+        fixture.settings.saveSettings {
+            copy(userProfile = userProfile.copy(
+                speechSettings = userProfile.speechSettings.copy(
+                    speechToText = userProfile.speechSettings.speechToText.copy(mainLanguageCode = "auto"),
+                ),
+            ))
+        }
+        fixture.open("a")
+        runCurrent()
+        val controller = fixture.controller(backgroundScope)
+        runCurrent()
+
+        controller.handlePTTEvent(PTTEvent.SINGLE_PUSH)
+        runCurrent()
+        val session = fixture.streaming.sessions.receive()
+
+        assertEquals(emptyList(), session.languages)
+        controller.handlePTTCancel()
+        runCurrent()
+        assertEquals(1, session.cancellations)
     }
 
     private fun missingTarget(autoSend: Boolean) = runTest {
@@ -116,7 +140,7 @@ class RemotePttRoutingTest {
         fixture.app.selectTab(0)
         runCurrent()
         val cancelled = CompletableDeferred<Unit>()
-        fixture.recorder.preparation = cancelled
+        fixture.streaming.preparation = cancelled
         val controller = fixture.controller(backgroundScope)
         runCurrent()
         controller.handlePTTEvent(PTTEvent.SINGLE_PUSH)
@@ -125,15 +149,15 @@ class RemotePttRoutingTest {
         runCurrent()
         fixture.app.selectTab(1)
         runCurrent()
-        fixture.recorder.preparation = CompletableDeferred(Unit)
+        fixture.streaming.preparation = CompletableDeferred(Unit)
         controller.handlePTTEvent(PTTEvent.SINGLE_PUSH)
         runCurrent()
         cancelled.complete(Unit)
         runCurrent()
-        val release = launch { controller.handlePTTRelease() }
+        val session = fixture.streaming.sessions.receive()
+        controller.handlePTTRelease()
         runCurrent()
-        fixture.transcription.requests.receive().complete("New recording")
-        release.join()
+        session.complete("New recording")
         runCurrent()
         val tabs = fixture.app.tabState.value.tabs
         assertEquals("", tabs[0].userInput)
@@ -158,7 +182,7 @@ class RemotePttRoutingTest {
         other.updateUserInput("Other draft")
         val controller = fixture.controller(backgroundScope)
         runCurrent()
-        if (switchPoint == SwitchPoint.PREPARING) fixture.recorder.preparation = CompletableDeferred()
+        if (switchPoint == SwitchPoint.PREPARING) fixture.streaming.preparation = CompletableDeferred()
         controller.handlePTTEvent(PTTEvent.SINGLE_PUSH)
         runCurrent()
         if (switchPoint in setOf(SwitchPoint.PREPARING, SwitchPoint.RECORDING, SwitchPoint.WORKER_RECORDING)) {
@@ -171,12 +195,16 @@ class RemotePttRoutingTest {
         }
         val release = launch { controller.handlePTTRelease() }
         runCurrent()
-        fixture.recorder.preparation.complete(Unit)
+        fixture.streaming.preparation.complete(Unit)
         runCurrent()
-        val recognition = fixture.transcription.requests.receive()
+        val completeRecognition: (String) -> Unit = if (switchPoint == SwitchPoint.WORKER_RECORDING) {
+            fixture.transcription.requests.receive()::complete
+        } else {
+            fixture.streaming.sessions.receive()::complete
+        }
         if (switchPoint == SwitchPoint.RECOGNITION) { fixture.app.selectTab(1); runCurrent() }
         if (switchPoint == SwitchPoint.CLOSED) { fixture.app.closeTab(0); fixture.app.selectTab(0); runCurrent() }
-        recognition.complete("Dictated text")
+        completeRecognition("Dictated text")
         release.join()
         runCurrent()
 
@@ -203,7 +231,7 @@ class RemotePttRoutingTest {
         val queue = VoiceTranscriptionQueue(transcription, delivery, settings, feedback, scope)
         return RemotePttController(
             appViewModel = app,
-            audioRecorder = recorder,
+            streamingDictationService = streaming,
             audioTranscriptionService = transcription,
             transcriptionQueue = queue,
             ttsQueue = NoOpTtsQueue(),

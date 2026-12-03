@@ -9,7 +9,6 @@ import com.gromozeka.presentation.services.translation.LocalizedText
 import com.gromozeka.presentation.services.translation.LocalizedTextException
 import com.gromozeka.presentation.services.translation.localizedText
 import com.gromozeka.presentation.ui.viewmodel.AppViewModel
-import com.gromozeka.remote.protocol.RemoteAudioRecording
 import com.gromozeka.shared.uuid.uuid7
 import klog.KLoggers
 import kotlinx.coroutines.CancellationException
@@ -30,7 +29,7 @@ import kotlinx.coroutines.withTimeout
 
 class RemotePttController(
     private val appViewModel: AppViewModel,
-    private val audioRecorder: ClientAudioRecorder,
+    private val streamingDictationService: StreamingDictationService,
     private val audioTranscriptionService: AudioTranscriptionService,
     private val transcriptionQueue: VoiceTranscriptionQueue,
     private val ttsQueue: TtsQueue,
@@ -123,10 +122,22 @@ class RemotePttController(
     private suspend fun finalizeAndQueue(capture: CaptureLifecycle.Recording) {
         var failure: LocalizedText? = null
         try {
-            val recording = try {
+            try {
                 when (val session = capture.session) {
-                    is ActiveRecordingSession.Local -> stopLocalRecording(session)
-                    is ActiveRecordingSession.Worker -> audioTranscriptionService.stopCapture(session.sessionId)
+                    is ActiveRecordingSession.Streaming -> {
+                        session.failureMonitor?.cancel()
+                        val transcript = session.value.stopAndTranscribe()
+                        withContext(NonCancellable) {
+                            transcriptionQueue.submitStreaming(session.sessionId, transcript, capture.target)
+                        }
+                    }
+
+                    is ActiveRecordingSession.Worker -> {
+                        val recording = audioTranscriptionService.stopCapture(session.sessionId)
+                        withContext(NonCancellable) {
+                            transcriptionQueue.submit(recording, capture.target)
+                        }
+                    }
                 }
             } catch (error: CancellationException) {
                 cancelAfterFailedFinalization(capture.session)
@@ -136,12 +147,6 @@ class RemotePttController(
                 cancelAfterFailedFinalization(capture.session)
                 log.warn(error) {
                     "PTT recording finalization failed: session=${capture.session.sessionId} error=${error.message}"
-                }
-                null
-            }
-            if (recording != null) {
-                withContext(NonCancellable) {
-                    transcriptionQueue.submit(recording, capture.target)
                 }
             }
         } finally {
@@ -249,14 +254,22 @@ class RemotePttController(
         var session: ActiveRecordingSession? = null
         try {
             if (source == SpeechAudioSource.CurrentClient) {
-                audioRecorder.unavailableReason?.let { throw LocalizedTextException(it) }
+                streamingDictationService.unavailableReason?.let { throw LocalizedTextException(it) }
             }
             muteSystemAudioBeforePtt(preparation.systemAudioMuted)
             withTimeout(PREPARATION_TIMEOUT_MILLIS) {
                 session = when (source) {
-                    SpeechAudioSource.CurrentClient -> ActiveRecordingSession.Local(
+                    SpeechAudioSource.CurrentClient -> ActiveRecordingSession.Streaming(
                         sessionId = preparation.sessionId,
-                        value = audioRecorder.start(scope),
+                        value = streamingDictationService.start(
+                            scope = scope,
+                            sessionId = preparation.sessionId,
+                            languages = settingsService.userProfile.speechSettings.speechToText.mainLanguageCode
+                                .trim()
+                                .takeUnless { it.equals("auto", ignoreCase = true) }
+                                ?.let(::listOf)
+                                .orEmpty(),
+                        ),
                     )
                     is SpeechAudioSource.WorkerInput -> {
                         audioTranscriptionService.startCapture(preparation.sessionId)
@@ -292,6 +305,11 @@ class RemotePttController(
                         null -> {
                             captureLifecycle = recording
                             _state.value = PttState.RECORDING
+                            if (preparedSession is ActiveRecordingSession.Streaming) {
+                                preparedSession.failureMonitor = scope.launch {
+                                    failStreamingRecording(recording, preparedSession.value.failure.await())
+                                }
+                            }
                             PreparedAction.Recording
                         }
                         PreparationCompletion.CANCEL -> PreparedAction.Cancel
@@ -359,9 +377,40 @@ class RemotePttController(
         }
     }
 
+    private suspend fun failStreamingRecording(
+        capture: CaptureLifecycle.Recording,
+        error: Throwable,
+    ) {
+        val ownsCapture = mutex.withLock {
+            if (captureLifecycle !== capture) {
+                false
+            } else {
+                captureLifecycle = null
+                true
+            }
+        }
+        if (!ownsCapture) return
+
+        withContext(NonCancellable) {
+            runCatching { (capture.session as ActiveRecordingSession.Streaming).value.cancel() }
+                .onFailure { cancelError ->
+                    log.warn(cancelError) { "Failed streaming dictation cleanup failed: ${cancelError.message}" }
+                }
+            restoreSystemAudioAfterPtt(capture.systemAudioMuted)
+            finishPtt()
+        }
+        reportError(localizedText("voice.recognitionFailed", "error" to error.localizedText()))
+        log.warn(error) {
+            "PTT streaming dictation failed: session=${capture.session.sessionId} error=${error.message}"
+        }
+    }
+
     private suspend fun cancelSession(session: ActiveRecordingSession) {
         when (session) {
-            is ActiveRecordingSession.Local -> session.value.cancel()
+            is ActiveRecordingSession.Streaming -> {
+                session.failureMonitor?.cancel()
+                session.value.cancel()
+            }
             is ActiveRecordingSession.Worker ->
                 audioTranscriptionService.cancelCapture(session.sessionId)
         }
@@ -426,13 +475,9 @@ class RemotePttController(
     }
 
     private suspend fun refreshAvailability(source: SpeechAudioSource): LocalizedText? {
-        val localReason = when (source) {
-            SpeechAudioSource.CurrentClient -> audioRecorder.unavailableReason
-            is SpeechAudioSource.WorkerInput -> null
-        }
-        val reason = when {
-            localReason != null -> localReason
-            else -> runCatching {
+        val reason = when (source) {
+            SpeechAudioSource.CurrentClient -> streamingDictationService.unavailableReason
+            is SpeechAudioSource.WorkerInput -> runCatching {
                 audioTranscriptionService.captureUnavailableReason()?.localizedText()
             }.getOrElse { error ->
                 if (error is CancellationException) throw error
@@ -445,18 +490,6 @@ class RemotePttController(
 
     private suspend fun refreshAvailability(): LocalizedText? =
         refreshAvailability(settingsService.userProfile.speechSettings.speechToText.audioSource)
-
-    private suspend fun stopLocalRecording(session: ActiveRecordingSession.Local): RemoteAudioRecording {
-        val recording = session.value.stop()
-        if (recording.byteSize == 0) {
-            throw LocalizedTextException(localizedText("voice.emptyRecording"))
-        }
-        log.info {
-            "PTT recording captured: session=${session.sessionId} " +
-                "bytes=${recording.byteSize} format=${recording.format}"
-        }
-        return recording.toRemoteRecording(session.sessionId)
-    }
 
     private sealed interface CaptureLifecycle {
         val systemAudioMuted: Boolean
@@ -481,9 +514,10 @@ class RemotePttController(
     private sealed interface ActiveRecordingSession {
         val sessionId: String
 
-        data class Local(
+        data class Streaming(
             override val sessionId: String,
-            val value: ClientAudioRecordingSession,
+            val value: ClientStreamingDictationSession,
+            var failureMonitor: Job? = null,
         ) : ActiveRecordingSession
 
         data class Worker(

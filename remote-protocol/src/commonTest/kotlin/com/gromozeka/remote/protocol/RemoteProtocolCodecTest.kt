@@ -631,6 +631,7 @@ class RemoteProtocolCodecTest {
         assertEquals("live-session-1", start.sessionId)
         assertEquals(listOf("he", "en", "ru"), start.languages)
         assertEquals("ru", start.nativeTranslationLanguage)
+        assertEquals(RealtimeTranscriptionResultMode.SEGMENTS, start.resultMode)
         val bytes = ByteArray(128) { it.toByte() }
         val audioEnvelope = GromozekaClientEnvelope("live-audio-1", LiveInterpreterAudioChunkCommand(
             "live-session-1", PcmAudioChunk(7, bytes),
@@ -661,6 +662,14 @@ class RemoteProtocolCodecTest {
         assertEquals("he", final.language)
         assertEquals(100L, final.startMillis)
         assertEquals(900L, final.endMillis)
+        val completedEnvelope = GromozekaServerEnvelope(
+            "completed",
+            RealtimeTranscriptionCompletedEvent("live-session-1", "Complete phrase"),
+        )
+        val completed = RemoteProtocolCodec.decodeServerBinary(
+            RemoteProtocolCodec.encodeServerBinary(completedEnvelope),
+        ).payload as RealtimeTranscriptionCompletedEvent
+        assertEquals("Complete phrase", completed.text)
         val nativeEnvelope = GromozekaServerEnvelope("native", LiveInterpreterNativeTranslationEvent(
             "live-session-1", "segment-1", 0, "Привет, мир", true,
             targetLanguage = "ru", sourceLanguage = "he", speakerId = "2",

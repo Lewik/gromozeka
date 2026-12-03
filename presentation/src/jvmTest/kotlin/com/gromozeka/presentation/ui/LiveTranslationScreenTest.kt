@@ -40,12 +40,14 @@ import com.gromozeka.remote.protocol.LiveInterpreterFailedEvent
 import com.gromozeka.remote.protocol.LiveInterpreterStatusEvent
 import com.gromozeka.remote.protocol.LiveInterpreterStoppedEvent
 import com.gromozeka.remote.protocol.LiveInterpreterTranscriptEvent
+import com.gromozeka.remote.protocol.RealtimeTranscriptionResultMode
 import com.gromozeka.remote.protocol.LiveTextTranslatedResponse
 import com.gromozeka.domain.model.PcmAudioChunk
 import com.gromozeka.remote.protocol.ServerPayload
 import com.gromozeka.remote.protocol.TranslateLiveTextRequest
 import com.gromozeka.remote.protocol.TranslatedLiveBlock
 import com.gromozeka.shared.localization.BundledTranslations
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -281,6 +283,7 @@ class LiveTranslationScreenTest {
             languages: List<String>,
             selection: AiRuntimeSelection?,
             nativeTranslationLanguage: String?,
+            resultMode: RealtimeTranscriptionResultMode,
             sessionId: String,
         ): RealtimeTranscriptionRemoteSession {
             nativeTranslationLanguages += nativeTranslationLanguage
@@ -311,6 +314,7 @@ class LiveTranslationScreenTest {
         override val unavailableReason: LocalizedText? = null
         override suspend fun start(scope: CoroutineScope, onChunk: suspend (PcmAudioChunk) -> Unit) =
             object : ClientPcmAudioStreamingSession {
+                override val failure = CompletableDeferred<Throwable>()
                 override suspend fun stop() { stops += 1 }
                 override fun cancel() { cancels += 1 }
             }

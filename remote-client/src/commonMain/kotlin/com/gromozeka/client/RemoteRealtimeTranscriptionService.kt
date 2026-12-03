@@ -3,6 +3,7 @@ package com.gromozeka.client
 import com.gromozeka.domain.model.PcmAudioChunk
 import com.gromozeka.domain.model.ai.AiRuntimeSelection
 import com.gromozeka.domain.service.LiveTranscriptionException
+import com.gromozeka.remote.protocol.RealtimeTranscriptionResultMode
 import com.gromozeka.remote.protocol.ServerPayload
 import com.gromozeka.remote.protocol.StartLiveInterpreterRequest
 import com.gromozeka.shared.uuid.uuid7
@@ -15,6 +16,7 @@ interface RealtimeTranscriptionClient {
         languages: List<String>,
         selection: AiRuntimeSelection? = null,
         nativeTranslationLanguage: String? = null,
+        resultMode: RealtimeTranscriptionResultMode = RealtimeTranscriptionResultMode.SEGMENTS,
         sessionId: String = uuid7(),
     ): RealtimeTranscriptionRemoteSession
 }
@@ -34,6 +36,7 @@ class RemoteRealtimeTranscriptionService internal constructor(
         languages: List<String>,
         selection: AiRuntimeSelection?,
         nativeTranslationLanguage: String?,
+        resultMode: RealtimeTranscriptionResultMode,
         sessionId: String,
     ): RealtimeTranscriptionRemoteSession {
         val session = try {
@@ -42,6 +45,7 @@ class RemoteRealtimeTranscriptionService internal constructor(
                 languages = languages,
                 transcriptionRuntimeSelection = selection,
                 nativeTranslationLanguage = nativeTranslationLanguage,
+                resultMode = resultMode,
             ))
         } catch (error: RemoteConnectionLostException) {
             throw LiveTranscriptionException("Realtime connection to Gromozeka was lost", retryable = true, cause = error)

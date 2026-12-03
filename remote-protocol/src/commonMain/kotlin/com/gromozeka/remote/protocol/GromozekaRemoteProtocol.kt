@@ -806,17 +806,27 @@ data class SynthesizeSpeechRequest(
 private val liveSessionIdPattern = Regex("[A-Za-z0-9._:-]{1,128}")
 
 @Serializable
+enum class RealtimeTranscriptionResultMode {
+    SEGMENTS,
+    COMPLETE_TRANSCRIPT,
+}
+
+@Serializable
 @SerialName("start_live_interpreter")
 data class StartLiveInterpreterRequest(
     val sessionId: String,
     val languages: List<String> = listOf("he", "en", "ru"),
     val transcriptionRuntimeSelection: AiRuntimeSelection? = null,
     val nativeTranslationLanguage: String? = null,
+    val resultMode: RealtimeTranscriptionResultMode = RealtimeTranscriptionResultMode.SEGMENTS,
 ) : ClientRequest {
     init {
         require(liveSessionIdPattern.matches(sessionId)) { "Invalid Live session id" }
         require(nativeTranslationLanguage == null || nativeTranslationLanguage.matches(Regex("[a-z]{2}"))) {
             "Live native translation requires a two-letter ISO 639-1 language code"
+        }
+        require(resultMode == RealtimeTranscriptionResultMode.SEGMENTS || nativeTranslationLanguage == null) {
+            "Complete realtime transcripts do not support native translation"
         }
     }
 }
@@ -1714,6 +1724,17 @@ data class LiveInterpreterTranscriptEvent(
             (startMillis == null || startMillis >= 0 && endMillis!! >= startMillis)) {
             "Live transcript audio range is invalid"
         }
+    }
+}
+
+@Serializable
+@SerialName("realtime_transcription_completed")
+data class RealtimeTranscriptionCompletedEvent(
+    val sessionId: String,
+    val text: String,
+) : ServerPayload {
+    init {
+        require(text.length <= 65_536) { "Complete realtime transcript is too long" }
     }
 }
 

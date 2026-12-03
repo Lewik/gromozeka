@@ -11,6 +11,7 @@ import com.gromozeka.presentation.services.AssistantAudioPresentationService
 import com.gromozeka.presentation.services.ClientAudioPlayer
 import com.gromozeka.presentation.services.ClientAudioRecorder
 import com.gromozeka.presentation.services.ClientSideSpeechToTextService
+import com.gromozeka.presentation.services.ClientStreamingDictationService
 import com.gromozeka.presentation.services.ClientFeedbackService
 import com.gromozeka.presentation.services.GlobalHotkeyController
 import com.gromozeka.presentation.services.LiveVoiceInputController
@@ -158,9 +159,14 @@ suspend fun createRemoteAppComponents(
         uiFeedbackController = uiFeedbackController,
         scope = scope,
     )
+    val pcmAudioStreamer = SequencedPcmAudioStreamer(audioRecorder)
+    val streamingDictationService = ClientStreamingDictationService(
+        client = remoteServices.realtimeTranscriptionService,
+        audioStreamer = pcmAudioStreamer,
+    )
     val pttController = RemotePttController(
         appViewModel = appViewModel,
-        audioRecorder = audioRecorder,
+        streamingDictationService = streamingDictationService,
         audioTranscriptionService = remoteServices.audioTranscriptionService,
         transcriptionQueue = voiceTranscriptionQueue,
         ttsQueue = ttsQueue,
@@ -229,7 +235,7 @@ suspend fun createRemoteAppComponents(
             realtimeTranscriptionService = remoteServices.realtimeTranscriptionService,
             liveTranslationService = remoteServices.liveTranslationService,
             clientSideSpeechToTextService = clientSideSpeechToTextService,
-            pcmAudioStreamer = SequencedPcmAudioStreamer(audioRecorder),
+            pcmAudioStreamer = pcmAudioStreamer,
             globalHotkeyController = globalHotkeyController,
             pttEventRouter = pttController,
             pttService = pttController,

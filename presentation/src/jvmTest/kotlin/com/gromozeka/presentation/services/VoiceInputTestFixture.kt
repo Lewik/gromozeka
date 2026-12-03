@@ -11,6 +11,7 @@ import java.lang.reflect.Proxy
 import kotlin.time.Instant
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.*
 
@@ -25,6 +26,7 @@ internal class VoiceInputTestFixture(scope: CoroutineScope, autoSend: Boolean) {
     ))
     val submitted = mutableListOf<Conversation.Message>()
     val recorder = VoiceTestRecorder()
+    val streaming = VoiceTestStreamingDictation()
     val transcription = VoiceTestTranscription()
     val app = AppViewModel(
         currentUserAuthor = Conversation.Message.Author.User(User.Id("user"), "User"),
@@ -96,25 +98,51 @@ internal class VoiceTestSettings(initial: Settings) : SettingsService {
 }
 
 internal class VoiceTestRecorder : ClientAudioRecorder {
-    var preparation = CompletableDeferred(Unit)
-    var stopFailure: Throwable? = null
     val chunks = MutableSharedFlow<ByteArray>(extraBufferCapacity = 32)
     var cancellations = 0
     override val supportsStreamingAudioChunks = true
-    override suspend fun start(scope: CoroutineScope): ClientAudioRecordingSession {
-        preparation.await()
-        return object : ClientAudioRecordingSession {
+    override suspend fun start(scope: CoroutineScope): ClientAudioRecordingSession =
+        object : ClientAudioRecordingSession {
             override val audioChunks = chunks
-            override suspend fun stop(): ClientRecordedAudio {
-                stopFailure?.let { throw it }
-                return ClientRecordedAudio(
-                    SpeechPcmWav.encode(ByteArray(640)),
-                    SpeechAudioFormat.WAV_PCM_S16LE_MONO_16_KHZ,
-                )
-            }
+            override suspend fun stop(): ClientRecordedAudio = ClientRecordedAudio(
+                SpeechPcmWav.encode(ByteArray(640)),
+                SpeechAudioFormat.WAV_PCM_S16LE_MONO_16_KHZ,
+            )
             override fun cancel() { cancellations++ }
         }
+}
+
+internal class VoiceTestStreamingDictation : StreamingDictationService {
+    override val unavailableReason = null
+    var preparation = CompletableDeferred(Unit)
+    val sessions = Channel<VoiceTestStreamingDictationSession>(Channel.UNLIMITED)
+
+    override suspend fun start(
+        scope: CoroutineScope,
+        sessionId: String,
+        languages: List<String>,
+    ): ClientStreamingDictationSession {
+        preparation.await()
+        return VoiceTestStreamingDictationSession(sessionId, languages).also { sessions.send(it) }
     }
+}
+
+internal class VoiceTestStreamingDictationSession(
+    override val sessionId: String,
+    val languages: List<String>,
+) : ClientStreamingDictationSession {
+    override val failure = CompletableDeferred<Throwable>()
+    private val transcript = CompletableDeferred<String>()
+    var cancellations = 0
+
+    override suspend fun stopAndTranscribe(): Deferred<String> = transcript
+
+    override suspend fun cancel() {
+        cancellations += 1
+    }
+
+    fun complete(text: String) = transcript.complete(text)
+    fun fail(error: Throwable) = transcript.completeExceptionally(error)
 }
 
 internal class VoiceTestTranscription : AudioTranscriptionService {

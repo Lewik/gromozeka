@@ -15,6 +15,8 @@ import com.gromozeka.remote.protocol.LiveInterpreterFailedEvent
 import com.gromozeka.remote.protocol.LiveInterpreterStatusEvent
 import com.gromozeka.remote.protocol.LiveInterpreterStoppedEvent
 import com.gromozeka.remote.protocol.LiveInterpreterTranscriptEvent
+import com.gromozeka.remote.protocol.RealtimeTranscriptionCompletedEvent
+import com.gromozeka.remote.protocol.RealtimeTranscriptionResultMode
 import com.gromozeka.domain.model.PcmAudioChunk
 import com.gromozeka.remote.protocol.ServerPayload
 import com.gromozeka.remote.protocol.StartLiveInterpreterRequest
@@ -38,6 +40,7 @@ import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertFailsWith
+import kotlin.test.assertIs
 import kotlin.test.assertTrue
 import kotlin.time.Instant
 
@@ -150,6 +153,31 @@ class LiveInterpreterSessionOwnershipTest {
         assertEquals(0, final.sequenceNumber)
         assertTrue(final.isFinal)
         assertTrue(service.stop(owner, StopLiveInterpreterCommand("live-1")))
+        events.next<LiveInterpreterStoppedEvent>()
+        assertEquals(AiAdmissionOutcome.SUCCEEDED, upstream.closed.await())
+    }
+
+    @Test
+    fun `complete transcript mode assembles finals on the Server without segment events`() = runBlocking {
+        provider.turnDetection = LiveTranscriptionTurnDetection.PROVIDER
+        val owner = owner("user-1", "connection-1")
+        val events = Channel<ServerPayload>(Channel.UNLIMITED)
+        service.start(
+            owner,
+            user(owner.userId.value),
+            request("dictation").copy(resultMode = RealtimeTranscriptionResultMode.COMPLETE_TRANSCRIPT),
+        ) { events.send(it) }
+        val upstream = withTimeout(3_000) { provider.opened.receive() }
+        events.next<LiveInterpreterStatusEvent>()
+        upstream.output.send(LiveTranscriptionEvent.Committed("a", null))
+        upstream.output.send(LiveTranscriptionEvent.Committed("b", "a"))
+        upstream.output.send(LiveTranscriptionEvent.Transcript("b", "world.", true))
+        upstream.output.send(LiveTranscriptionEvent.Transcript("a", "Hello", true))
+
+        assertTrue(service.stop(owner, StopLiveInterpreterCommand("dictation")))
+
+        val completed = assertIs<RealtimeTranscriptionCompletedEvent>(withTimeout(3_000) { events.receive() })
+        assertEquals("Hello world.", completed.text)
         events.next<LiveInterpreterStoppedEvent>()
         assertEquals(AiAdmissionOutcome.SUCCEEDED, upstream.closed.await())
     }

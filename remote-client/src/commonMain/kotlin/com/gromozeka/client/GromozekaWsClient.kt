@@ -33,6 +33,7 @@ import com.gromozeka.remote.protocol.LiveInterpreterStartedResponse
 import com.gromozeka.remote.protocol.LiveInterpreterStatusEvent
 import com.gromozeka.remote.protocol.LiveInterpreterStoppedEvent
 import com.gromozeka.remote.protocol.LiveInterpreterTranscriptEvent
+import com.gromozeka.remote.protocol.RealtimeTranscriptionCompletedEvent
 import com.gromozeka.remote.protocol.LiveVoiceProviderVadAudioChunkCommand
 import com.gromozeka.remote.protocol.LiveVoiceProviderVadFailedEvent
 import com.gromozeka.remote.protocol.LiveVoiceProviderVadSpeechStartedEvent
@@ -736,6 +737,7 @@ internal class GromozekaWsClient(
                     is SpeechSynthesisFailedEvent -> routeStreamEvent(payload.streamId, payload)
                     is LiveInterpreterStatusEvent -> routeRealtimeTranscriptionEvent(payload.sessionId, payload)
                     is LiveInterpreterTranscriptEvent -> routeRealtimeTranscriptionEvent(payload.sessionId, payload)
+                    is RealtimeTranscriptionCompletedEvent -> routeRealtimeTranscriptionEvent(payload.sessionId, payload)
                     is LiveInterpreterNativeTranslationEvent -> routeRealtimeTranscriptionEvent(payload.sessionId, payload)
                     is LiveInterpreterStoppedEvent -> {
                         routeRealtimeTranscriptionEvent(payload.sessionId, payload)

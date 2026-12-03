@@ -77,6 +77,24 @@ class SequencedPcmAudioStreamerTest {
     }
 
     @Test
+    fun `downstream send failure is exposed and stop does not hide it`() = runTest {
+        val capture = FakeCapture()
+        val recorder = object : ClientAudioRecorder {
+            override val supportsStreamingAudioChunks = true
+            override suspend fun start(scope: CoroutineScope): ClientAudioRecordingSession = error("Must not retain audio")
+            override suspend fun startStreaming(scope: CoroutineScope): ClientAudioCaptureSession = capture
+        }
+        val expected = IllegalStateException("synthetic downstream failure")
+        val session = SequencedPcmAudioStreamer(recorder).start(backgroundScope) { throw expected }
+
+        capture.chunks.send(byteArrayOf(1, 2))
+        runCurrent()
+
+        assertEquals(expected, session.failure.await())
+        assertEquals(expected, assertFailsWith<IllegalStateException> { session.stop() })
+    }
+
+    @Test
     fun `unsupported capture does not fall back to segmented recording`() = runTest {
         val recorder = object : ClientAudioRecorder {
             override suspend fun start(scope: CoroutineScope): ClientAudioRecordingSession = error("Segmented fallback must not run")

@@ -14,6 +14,7 @@ import com.gromozeka.remote.protocol.LiveInterpreterStartedResponse
 import com.gromozeka.remote.protocol.LiveInterpreterStatusEvent
 import com.gromozeka.remote.protocol.RemoteClientPlatform
 import com.gromozeka.domain.model.PcmAudioChunk
+import com.gromozeka.remote.protocol.RealtimeTranscriptionResultMode
 import com.gromozeka.remote.protocol.RemoteProtocolCodec
 import com.gromozeka.remote.protocol.ServerPayload
 import com.gromozeka.remote.protocol.StartLiveInterpreterRequest
@@ -183,6 +184,7 @@ class RemoteLiveServicesTransportTest {
                 incoming.receive()
                 val request = incoming.receive().envelope()
                 val start = request.payload as StartLiveInterpreterRequest
+                assertEquals(RealtimeTranscriptionResultMode.COMPLETE_TRANSCRIPT, start.resultMode)
                 sendPayload(request.id, LiveInterpreterStartedResponse(start.sessionId))
                 sendPayload("ready", LiveInterpreterStatusEvent(start.sessionId, "interpreter.status.listening"))
                 observed.complete((0 until 3).map { incoming.receive().envelope().payload })
@@ -196,7 +198,11 @@ class RemoteLiveServicesTransportTest {
         )
         try {
             withTimeout(10_000) {
-                val session = RemoteRealtimeTranscriptionService(client).start(listOf("en"), selection)
+                val session = RemoteRealtimeTranscriptionService(client).start(
+                    listOf("en"),
+                    selection,
+                    resultMode = RealtimeTranscriptionResultMode.COMPLETE_TRANSCRIPT,
+                )
                 session.events.first()
                 val first = PcmAudioChunk(0, byteArrayOf(0, 1))
                 val second = PcmAudioChunk(1, byteArrayOf(0, 2))

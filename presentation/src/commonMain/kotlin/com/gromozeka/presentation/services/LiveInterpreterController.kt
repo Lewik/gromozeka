@@ -23,6 +23,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -305,13 +306,17 @@ class LiveInterpreterController(
                         stopRequested.onAwait { false }
                     }
                 }
-                if (canCapture && !stopRequested.isCompleted) {
+                val audioFailureMonitor = if (canCapture && !stopRequested.isCompleted) {
                     audio = audioStreamer.start(this) { connected.sendAudioChunk(it) }
                     mutableState.update { it.copy(phase = LiveInterpreterPhase.LISTENING, status = localizedText("interpreter.status.listening")) }
-                    stopRequested.await()
+                    launch { throw requireNotNull(audio).failure.await() }
+                } else {
+                    null
                 }
+                if (audioFailureMonitor != null) stopRequested.await()
                 withTimeout(20_000) {
                     audio?.stop()
+                    audioFailureMonitor?.cancelAndJoin()
                     connected.stop()
                     stopped.await()
                     reader.join()

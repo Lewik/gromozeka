@@ -41,6 +41,7 @@ class LiveTranscriptTimelineTest {
         assertEquals(1, second.sequenceNumber)
         assertEquals(0, first.sequenceNumber)
         timeline.requireDrained()
+        assertEquals("first second", timeline.completeTranscript())
     }
 
     @Test
@@ -74,6 +75,17 @@ class LiveTranscriptTimelineTest {
         assertFailsWith<IllegalStateException> {
             timeline.accept(LiveTranscriptionEvent.Translation("a", "Здравствуйте", false, "ru"))
         }
+    }
+
+    @Test
+    fun `complete transcript does not invent spaces between CJK segments`() {
+        val timeline = LiveTranscriptTimeline("session")
+        timeline.accept(LiveTranscriptionEvent.Committed("a", null))
+        timeline.accept(LiveTranscriptionEvent.Transcript("a", "你好。", true))
+        timeline.accept(LiveTranscriptionEvent.Committed("b", "a"))
+        timeline.accept(LiveTranscriptionEvent.Transcript("b", "世界。", true))
+
+        assertEquals("你好。世界。", timeline.completeTranscript())
     }
 
     @Test

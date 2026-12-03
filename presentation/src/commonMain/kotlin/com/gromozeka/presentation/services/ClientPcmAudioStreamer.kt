@@ -3,8 +3,10 @@ package com.gromozeka.presentation.services
 import com.gromozeka.domain.model.PcmAudioChunk
 import com.gromozeka.presentation.services.translation.LocalizedText
 import com.gromozeka.presentation.services.translation.LocalizedTextException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 
@@ -14,6 +16,7 @@ interface ClientPcmAudioStreamer {
 }
 
 interface ClientPcmAudioStreamingSession {
+    val failure: Deferred<Throwable>
     suspend fun stop()
     fun cancel()
 }
@@ -28,18 +31,28 @@ class SequencedPcmAudioStreamer(private val recorder: ClientAudioRecorder) : Cli
         unavailableReason?.let { throw LocalizedTextException(it) }
         val capture = recorder.startStreaming(scope)
         val stopping = CompletableDeferred<Unit>()
+        val streamFailure = CompletableDeferred<Throwable>()
         val sender = scope.launch {
-            var sequence = 0
-            capture.audioChunks.collect { pcm ->
-                if (pcm.isNotEmpty()) onChunk(PcmAudioChunk(sequenceNumber = sequence++, data = pcm))
+            try {
+                var sequence = 0
+                capture.audioChunks.collect { pcm ->
+                    if (pcm.isNotEmpty()) onChunk(PcmAudioChunk(sequenceNumber = sequence++, data = pcm))
+                }
+                check(stopping.isCompleted) { "Microphone PCM stream ended unexpectedly" }
+            } catch (error: Throwable) {
+                if (error !is CancellationException || !stopping.isCompleted) {
+                    streamFailure.complete(error)
+                }
             }
-            check(stopping.isCompleted) { "Microphone PCM stream ended unexpectedly" }
         }
         return object : ClientPcmAudioStreamingSession {
+            override val failure: Deferred<Throwable> = streamFailure
+
             override suspend fun stop() {
                 stopping.complete(Unit)
                 capture.stop()
                 sender.join()
+                if (streamFailure.isCompleted) throw streamFailure.await()
             }
 
             override fun cancel() {
