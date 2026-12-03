@@ -12,6 +12,10 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 
 interface ClientAudioRecorder {
+    suspend fun isMicrophonePermissionGranted(): Boolean = true
+
+    suspend fun requestMicrophonePermission(): Boolean = true
+
     val unavailableReason: LocalizedText?
         get() = null
 

@@ -909,6 +909,7 @@
     "client.voice.audioReadFailed": "تعذّرت قراءة الصوت من الميكروفون: {code}",
     "client.voice.audioReadFailedGeneric": "تعذّرت قراءة الصوت من الميكروفون",
     "client.voice.microphoneDenied": "رُفض إذن الميكروفون",
+    "client.voice.microphonePermissionRequired": "اضغط للسماح بالوصول إلى الميكروفون",
     "client.voice.microphoneFormatUnsupported": "الميكروفون لا يدعم التسجيل أحادي القناة بصيغة PCM16 ومعدل 16 kHz",
     "client.voice.microphoneInitializationFailed": "تعذّرت تهيئة الميكروفون",
     "client.voice.recordedFileMissing": "الملف الصوتي المسجّل غير متاح",

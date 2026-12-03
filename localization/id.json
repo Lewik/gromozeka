@@ -814,6 +814,7 @@
     "client.voice.audioReadFailed": "Tidak dapat membaca audio mikrofon: {code}",
     "client.voice.audioReadFailedGeneric": "Tidak dapat membaca audio mikrofon",
     "client.voice.microphoneDenied": "Izin mikrofon ditolak",
+    "client.voice.microphonePermissionRequired": "Tekan untuk mengizinkan akses mikrofon",
     "client.voice.microphoneFormatUnsupported": "Mikrofon tidak mendukung perekaman mono PCM16 pada 16 kHz",
     "client.voice.microphoneInitializationFailed": "Tidak dapat menginisialisasi mikrofon",
     "client.voice.recordedFileMissing": "File audio rekaman tidak tersedia",

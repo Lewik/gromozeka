@@ -13,7 +13,9 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class RemotePttRoutingTest {
@@ -31,6 +33,52 @@ class RemotePttRoutingTest {
     @Test fun `recording without a target never sends to a later selection`() = missingTarget(true)
     @Test fun `cancelled preparation cannot replace the next recording draft target`() = cancelledPreparation(false)
     @Test fun `cancelled preparation cannot replace the next recording auto send target`() = cancelledPreparation(true)
+
+    @Test
+    fun `permission press grants access without entering PTT lifecycle`() = runTest {
+        val fixture = VoiceInputTestFixture(backgroundScope, autoSend = false)
+        fixture.streaming.microphonePermissionGranted = false
+        fixture.open("a")
+        runCurrent()
+        val controller = fixture.controller(backgroundScope)
+        runCurrent()
+        val detector = UnifiedGestureDetector(controller, backgroundScope) { testScheduler.currentTime }
+
+        assertTrue(controller.microphonePermissionRequired)
+        assertFalse(controller.canRecord)
+        detector.onGestureDown()
+        advanceTimeBy(500)
+        detector.onGestureUp()
+        runCurrent()
+
+        assertEquals(1, fixture.streaming.permissionRequests)
+        assertFalse(controller.microphonePermissionRequired)
+        assertTrue(controller.canRecord)
+        assertTrue(fixture.streaming.captures.tryReceive().isFailure)
+        assertTrue(fixture.streaming.sessions.tryReceive().isFailure)
+    }
+
+    @Test
+    fun `denied permission press remains outside PTT lifecycle`() = runTest {
+        val fixture = VoiceInputTestFixture(backgroundScope, autoSend = false)
+        fixture.streaming.microphonePermissionGranted = false
+        fixture.streaming.permissionRequestResult = false
+        fixture.open("a")
+        runCurrent()
+        val controller = fixture.controller(backgroundScope)
+        runCurrent()
+        val detector = UnifiedGestureDetector(controller, backgroundScope) { testScheduler.currentTime }
+
+        detector.onGestureDown()
+        detector.onGestureUp()
+        runCurrent()
+
+        assertEquals(1, fixture.streaming.permissionRequests)
+        assertTrue(controller.microphonePermissionRequired)
+        assertFalse(controller.canRecord)
+        assertNotNull(controller.statusMessage.value)
+        assertTrue(fixture.streaming.captures.tryReceive().isFailure)
+    }
 
     @Test
     fun `short click discards speculative capture without opening realtime`() = runTest {

@@ -871,6 +871,7 @@
     "client.voice.audioReadFailed": "Не удалось прочитать звук с микрофона: {code}",
     "client.voice.audioReadFailedGeneric": "Не удалось прочитать звук с микрофона",
     "client.voice.microphoneDenied": "Доступ к микрофону запрещён",
+    "client.voice.microphonePermissionRequired": "Нажмите, чтобы разрешить доступ к микрофону",
     "client.voice.microphoneFormatUnsupported": "Микрофон не поддерживает запись монофонического звука PCM16 с частотой 16 kHz",
     "client.voice.microphoneInitializationFailed": "Не удалось инициализировать микрофон",
     "client.voice.recordedFileMissing": "Файл с записанным звуком недоступен",

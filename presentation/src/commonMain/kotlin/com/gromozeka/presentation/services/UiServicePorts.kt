@@ -207,6 +207,8 @@ class PttPressToken internal constructor()
 
 interface PttEventHandler {
     val canRecord: Boolean get() = true
+    val microphonePermissionRequired: Boolean get() = false
+    suspend fun requestMicrophonePermission() = Unit
     fun initialize()
     suspend fun handlePTTPress(token: PttPressToken) = Unit
     suspend fun handlePTTHold(token: PttPressToken): Boolean {

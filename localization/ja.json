@@ -814,6 +814,7 @@
     "client.voice.audioReadFailed": "マイクの音声を読み取れませんでした：{code}",
     "client.voice.audioReadFailedGeneric": "マイクの音声を読み取れませんでした",
     "client.voice.microphoneDenied": "マイクへのアクセスが拒否されました",
+    "client.voice.microphonePermissionRequired": "押してマイクへのアクセスを許可",
     "client.voice.microphoneFormatUnsupported": "マイクは16 kHzのモノラルPCM16録音に対応していません",
     "client.voice.microphoneInitializationFailed": "マイクを初期化できませんでした",
     "client.voice.recordedFileMissing": "録音した音声ファイルを利用できません",

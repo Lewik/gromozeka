@@ -814,6 +814,7 @@
     "client.voice.audioReadFailed": "无法读取麦克风音频：{code}",
     "client.voice.audioReadFailedGeneric": "无法读取麦克风音频",
     "client.voice.microphoneDenied": "麦克风权限被拒绝",
+    "client.voice.microphonePermissionRequired": "按下以允许麦克风访问",
     "client.voice.microphoneFormatUnsupported": "麦克风不支持 16 kHz 单声道 PCM16 录音",
     "client.voice.microphoneInitializationFailed": "无法初始化麦克风",
     "client.voice.recordedFileMissing": "录制的音频文件不可用",

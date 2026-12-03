@@ -44,6 +44,13 @@ class AndroidClientAudioRecorder(
 
     override val supportsStreamingAudioChunks: Boolean = true
 
+    override suspend fun isMicrophonePermissionGranted(): Boolean = hasMicrophonePermission()
+
+    override suspend fun requestMicrophonePermission(): Boolean {
+        if (hasMicrophonePermission()) return true
+        return permissionRequester.requestMicrophonePermission() && hasMicrophonePermission()
+    }
+
     override suspend fun start(scope: CoroutineScope): ClientAudioRecordingSession = startSession(scope, retainRecording = true)
 
     override suspend fun startStreaming(scope: CoroutineScope): ClientAudioCaptureSession {
@@ -94,8 +101,7 @@ class AndroidClientAudioRecorder(
     }
 
     private suspend fun ensureMicrophonePermission() {
-        if (hasMicrophonePermission()) return
-        if (!permissionRequester.requestMicrophonePermission() || !hasMicrophonePermission()) {
+        if (!requestMicrophonePermission()) {
             throw LocalizedTextException(localizedText("client.voice.microphoneDenied"))
         }
     }

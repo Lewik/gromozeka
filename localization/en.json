@@ -833,6 +833,7 @@
     "client.voice.audioReadFailed": "Could not read microphone audio: {code}",
     "client.voice.audioReadFailedGeneric": "Could not read microphone audio",
     "client.voice.microphoneDenied": "Microphone permission denied",
+    "client.voice.microphonePermissionRequired": "Press to allow microphone access",
     "client.voice.microphoneFormatUnsupported": "The microphone does not support 16 kHz mono PCM16 recording",
     "client.voice.microphoneInitializationFailed": "Could not initialize the microphone",
     "client.voice.recordedFileMissing": "The recorded audio file is unavailable",

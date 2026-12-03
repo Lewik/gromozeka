@@ -95,6 +95,27 @@ class SequencedPcmAudioStreamerTest {
     }
 
     @Test
+    fun `microphone permission operations are delegated without starting capture`() = runTest {
+        var permissionGranted = false
+        var requests = 0
+        val recorder = object : ClientAudioRecorder {
+            override suspend fun isMicrophonePermissionGranted(): Boolean = permissionGranted
+            override suspend fun requestMicrophonePermission(): Boolean {
+                requests += 1
+                permissionGranted = true
+                return true
+            }
+            override suspend fun start(scope: CoroutineScope): ClientAudioRecordingSession = error("Capture must not start")
+        }
+        val streamer = SequencedPcmAudioStreamer(recorder)
+
+        assertTrue(!streamer.isMicrophonePermissionGranted())
+        assertTrue(streamer.requestMicrophonePermission())
+        assertTrue(streamer.isMicrophonePermissionGranted())
+        assertEquals(1, requests)
+    }
+
+    @Test
     fun `unsupported capture does not fall back to segmented recording`() = runTest {
         val recorder = object : ClientAudioRecorder {
             override suspend fun start(scope: CoroutineScope): ClientAudioRecordingSession = error("Segmented fallback must not run")

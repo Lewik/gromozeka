@@ -852,6 +852,7 @@
     "client.voice.audioReadFailed": "לא ניתן לקרוא אודיו מהמיקרופון: {code}",
     "client.voice.audioReadFailedGeneric": "לא ניתן לקרוא אודיו מהמיקרופון",
     "client.voice.microphoneDenied": "הגישה למיקרופון נדחתה",
+    "client.voice.microphonePermissionRequired": "לחצו כדי לאפשר גישה למיקרופון",
     "client.voice.microphoneFormatUnsupported": "המיקרופון אינו תומך בהקלטת מונו בפורמט PCM16 בתדר 16 kHz",
     "client.voice.microphoneInitializationFailed": "לא ניתן לאתחל את המיקרופון",
     "client.voice.recordedFileMissing": "קובץ האודיו שהוקלט אינו זמין",

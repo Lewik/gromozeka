@@ -5220,6 +5220,13 @@
     "description": "OS microphone permission was denied by the user/system.",
     "args": []
   },
+  "client.voice.microphonePermissionRequired": {
+    "description": "The microphone control is available, but the client still needs OS or browser microphone permission. The same control requests permission when pressed.",
+    "source": [
+      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/services/RemotePttController.kt"
+    ],
+    "args": []
+  },
   "client.voice.microphoneFormatUnsupported": {
     "description": "Microphone recording failed because the Android audio input cannot supply the required audio format. Preserve 16 kHz and PCM16 as technical literals; mono means one audio channel.",
     "source": [

@@ -852,6 +852,7 @@
     "client.voice.audioReadFailed": "No se pudo leer el audio del micrófono: {code}",
     "client.voice.audioReadFailedGeneric": "No se pudo leer el audio del micrófono",
     "client.voice.microphoneDenied": "Permiso de micrófono denegado",
+    "client.voice.microphonePermissionRequired": "Pulsa para permitir el acceso al micrófono",
     "client.voice.microphoneFormatUnsupported": "El micrófono no admite la grabación mono PCM16 a 16 kHz",
     "client.voice.microphoneInitializationFailed": "No se pudo inicializar el micrófono",
     "client.voice.recordedFileMissing": "El archivo de audio grabado no está disponible",

@@ -114,9 +114,20 @@ internal class VoiceTestRecorder : ClientAudioRecorder {
 
 internal class VoiceTestStreamingDictation : StreamingDictationService {
     override val unavailableReason = null
+    var microphonePermissionGranted = true
+    var permissionRequestResult = true
+    var permissionRequests = 0
     var preparation = CompletableDeferred(Unit)
     val captures = Channel<VoiceTestStreamingDictationCapture>(Channel.UNLIMITED)
     val sessions = Channel<VoiceTestStreamingDictationSession>(Channel.UNLIMITED)
+
+    override suspend fun isMicrophonePermissionGranted(): Boolean = microphonePermissionGranted
+
+    override suspend fun requestMicrophonePermission(): Boolean {
+        permissionRequests += 1
+        microphonePermissionGranted = permissionRequestResult
+        return microphonePermissionGranted
+    }
 
     override suspend fun startCapture(scope: CoroutineScope): ClientStreamingDictationCapture =
         VoiceTestStreamingDictationCapture(this).also { captures.send(it) }

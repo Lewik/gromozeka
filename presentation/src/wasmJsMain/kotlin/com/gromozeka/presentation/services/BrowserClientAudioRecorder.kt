@@ -10,8 +10,10 @@ import klog.KLoggers
 import kotlin.JsFun
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
+import kotlin.js.Promise
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.await
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.receiveAsFlow
@@ -19,21 +21,35 @@ import kotlinx.coroutines.flow.receiveAsFlow
 class BrowserClientAudioRecorder : ClientAudioRecorder {
     private val log = KLoggers.logger(this)
     private val manager = createBrowserAudioRecorderManager()
+    private var permissionGrantedByRecorder = false
 
     init {
         prewarmBrowserAudioRecorder(manager)
     }
 
+    override suspend fun isMicrophonePermissionGranted(): Boolean =
+        when (queryBrowserMicrophonePermission().await().toString()) {
+            "granted" -> true.also { permissionGrantedByRecorder = true }
+            "prompt", "denied" -> false.also { permissionGrantedByRecorder = false }
+            else -> permissionGrantedByRecorder
+        }
+
+    override suspend fun requestMicrophonePermission(): Boolean =
+        (requestBrowserMicrophonePermission().await().toString() == "true")
+            .also { permissionGrantedByRecorder = it }
+
     override suspend fun start(scope: CoroutineScope): ClientAudioRecordingSession {
         log.info { "Browser audio recorder session requested: ${browserAudioDebugInfo()}" }
         val session = BrowserClientAudioRecordingSession(manager)
         session.start()
+        permissionGrantedByRecorder = true
         return session
     }
 
     override suspend fun startStreaming(scope: CoroutineScope): ClientAudioCaptureSession {
         val session = BrowserClientAudioRecordingSession(manager, retainRecording = false)
         session.start()
+        permissionGrantedByRecorder = true
         return object : ClientAudioCaptureSession {
             override val audioChunks: Flow<ByteArray> = session.audioChunks
             override suspend fun stop() = session.stopCapture()
@@ -43,6 +59,36 @@ class BrowserClientAudioRecorder : ClientAudioRecorder {
 
     override val supportsStreamingAudioChunks: Boolean = true
 }
+
+@JsFun(
+    """
+    async () => {
+        try {
+            if (!navigator.permissions?.query) return "unsupported";
+            return (await navigator.permissions.query({ name: "microphone" })).state;
+        } catch (_) {
+            return "unsupported";
+        }
+    }
+    """
+)
+private external fun queryBrowserMicrophonePermission(): Promise<JsAny?>
+
+@JsFun(
+    """
+    async () => {
+        try {
+            if (!navigator.mediaDevices?.getUserMedia) return false;
+            const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+            stream.getTracks().forEach(track => track.stop());
+            return true;
+        } catch (_) {
+            return false;
+        }
+    }
+    """
+)
+private external fun requestBrowserMicrophonePermission(): Promise<JsAny?>
 
 @OptIn(ExperimentalEncodingApi::class)
 private class BrowserClientAudioRecordingSession(

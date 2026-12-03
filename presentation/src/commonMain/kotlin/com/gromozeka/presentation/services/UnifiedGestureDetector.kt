@@ -1,6 +1,7 @@
 package com.gromozeka.presentation.services
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -26,8 +27,17 @@ class UnifiedGestureDetector(
     private var pressToken: PttPressToken? = null
     private var pressStart: Job? = null
     private var captureStart: Deferred<Boolean>? = null
+    private var permissionRequest: Job? = null
 
     fun onGestureDown(owner: Any = defaultOwner): Boolean {
+        if (handler.microphonePermissionRequired) {
+            if (permissionRequest?.isActive != true) {
+                permissionRequest = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                    handler.requestMicrophonePermission()
+                }
+            }
+            return true
+        }
         if (pressedAt != null) return false // Key-repeat or another control is not another press.
         activeOwner = owner
         pressedAt = currentTimeMillis()

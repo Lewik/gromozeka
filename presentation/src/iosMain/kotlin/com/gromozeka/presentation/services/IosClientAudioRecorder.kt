@@ -30,6 +30,7 @@ import platform.AVFAudio.AVAudioPCMFormatFloat32
 import platform.AVFAudio.AVAudioPCMFormatInt16
 import platform.AVFAudio.AVAudioSession
 import platform.AVFAudio.AVAudioSessionCategoryRecord
+import platform.AVFAudio.AVAudioSessionRecordPermissionGranted
 import platform.AVFAudio.AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation
 import platform.AVFAudio.setActive
 import platform.Foundation.NSLock
@@ -41,6 +42,14 @@ class IosClientAudioRecorder : ClientAudioRecorder {
     private var activeSession: IosClientAudioRecordingSession? = null
 
     override val supportsStreamingAudioChunks: Boolean = true
+
+    override suspend fun isMicrophonePermissionGranted(): Boolean =
+        AVAudioSession.sharedInstance().recordPermission == AVAudioSessionRecordPermissionGranted
+
+    override suspend fun requestMicrophonePermission(): Boolean {
+        if (isMicrophonePermissionGranted()) return true
+        return requestSystemMicrophonePermission() && isMicrophonePermissionGranted()
+    }
 
     override suspend fun start(scope: CoroutineScope): ClientAudioRecordingSession =
         startSession(scope, retainRecording = true)
@@ -105,7 +114,7 @@ class IosClientAudioRecorder : ClientAudioRecorder {
         }
     }
 
-    private suspend fun requestMicrophonePermission(): Boolean =
+    private suspend fun requestSystemMicrophonePermission(): Boolean =
         suspendCancellableCoroutine { continuation: CancellableContinuation<Boolean> ->
             AVAudioSession.sharedInstance().requestRecordPermission { granted ->
                 if (continuation.isActive) continuation.resume(granted) { _, _, _ -> }

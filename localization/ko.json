@@ -814,6 +814,7 @@
     "client.voice.audioReadFailed": "마이크 음성을 읽지 못했습니다: {code}",
     "client.voice.audioReadFailedGeneric": "마이크 음성을 읽지 못했습니다",
     "client.voice.microphoneDenied": "마이크 권한이 거부되었습니다",
+    "client.voice.microphonePermissionRequired": "눌러서 마이크 접근 허용",
     "client.voice.microphoneFormatUnsupported": "마이크가 16 kHz 모노 PCM16 녹음을 지원하지 않습니다",
     "client.voice.microphoneInitializationFailed": "마이크를 초기화하지 못했습니다",
     "client.voice.recordedFileMissing": "녹음한 음성 파일을 사용할 수 없습니다",

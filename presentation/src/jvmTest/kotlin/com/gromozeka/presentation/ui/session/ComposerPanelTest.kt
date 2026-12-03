@@ -198,6 +198,30 @@ class ComposerPanelTest {
     }
 
     @Test
+    fun microphonePermissionClickRequestsAccessWithoutSendingPttEvent() = runComposeUiTest {
+        var requests = 0
+        val events = mutableListOf<PTTEvent>()
+        val handler = object : PttEventHandler by NoOpPttEventHandler {
+            override val microphonePermissionRequired = true
+            override suspend fun requestMicrophonePermission() { requests += 1 }
+            override suspend fun handlePTTEvent(event: PTTEvent) { events += event }
+        }
+        setContent {
+            GromozekaTheme {
+                TestMessageInput("", {}, voiceAvailable = true, pttHandler = handler)
+            }
+        }
+
+        onNodeWithTag(UiTestTag.PttButton.value)
+            .assertContentDescriptionEquals("Press to allow microphone access")
+            .performClick()
+        runOnIdle {
+            assertEquals(1, requests)
+            assertTrue(events.isEmpty())
+        }
+    }
+
+    @Test
     fun recordingKeepsPttSquareAndIconOnlyInBothDensities() = runComposeUiTest {
         mainClock.autoAdvance = false
         var density by mutableStateOf(UiDensity.COMPACT)

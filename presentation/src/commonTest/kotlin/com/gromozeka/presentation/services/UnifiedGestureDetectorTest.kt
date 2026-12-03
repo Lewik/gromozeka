@@ -148,6 +148,19 @@ class UnifiedGestureDetectorTest {
     }
 
     @Test
+    fun `permission gesture never enters PTT lifecycle and ignores release`() = runTest {
+        val handler = RecordingPttEventHandler(microphonePermissionRequired = true)
+        val detector = detector(handler)
+
+        detector.onGestureDown()
+        advanceTimeBy(500)
+        detector.onGestureUp()
+        runCurrent()
+
+        assertEquals(listOf("permission"), handler.actions)
+    }
+
+    @Test
     fun `unavailable microphone still allows single and double interruption gestures`() = runTest {
         val handler = RecordingPttEventHandler(canRecord = false)
         val detector = detector(handler)
@@ -178,9 +191,13 @@ class UnifiedGestureDetectorTest {
     private fun TestScope.detector(handler: PttEventHandler): UnifiedGestureDetector =
         UnifiedGestureDetector(handler, this) { testScheduler.currentTime }
 
-    private class RecordingPttEventHandler(override val canRecord: Boolean = true) : PttEventHandler {
+    private class RecordingPttEventHandler(
+        override val canRecord: Boolean = true,
+        override val microphonePermissionRequired: Boolean = false,
+    ) : PttEventHandler {
         val actions = mutableListOf<String>()
         private val speculativeTokens = mutableSetOf<PttPressToken>()
+        override suspend fun requestMicrophonePermission() { actions += "permission" }
         override fun initialize() = Unit
         override suspend fun handlePTTPress(token: PttPressToken) {
             speculativeTokens += token

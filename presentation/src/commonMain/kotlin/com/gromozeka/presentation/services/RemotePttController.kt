@@ -41,11 +41,13 @@ class RemotePttController(
 ) : PttEventHandler, PttRecordingService {
     private val log = KLoggers.logger(this)
     private val mutex = Mutex()
+    private val microphonePermissionMutex = Mutex()
     private val _target = MutableStateFlow<VoiceInputTarget?>(null)
     override val target: StateFlow<VoiceInputTarget?> = _target
     private val _state = MutableStateFlow(PttState.IDLE)
     private val _statusMessage = MutableStateFlow<LocalizedText?>(null)
     private val _unavailableReason = MutableStateFlow<LocalizedText?>(localizedText("voice.checkingAvailability"))
+    private val _microphonePermissionRequired = MutableStateFlow(false)
     private var speculativeCaptureLifecycle: SpeculativeCaptureLifecycle? = null
     private var captureLifecycle: CaptureLifecycle? = null
 
@@ -67,6 +69,33 @@ class RemotePttController(
     override val canRecord: Boolean
         get() = _state.value == PttState.IDLE && _unavailableReason.value == null &&
             settingsService.userProfile.speechSettings.speechToText.enabled
+
+    override val microphonePermissionRequired: Boolean
+        get() = _microphonePermissionRequired.value
+
+    override suspend fun requestMicrophonePermission() {
+        microphonePermissionMutex.withLock {
+            if (!_microphonePermissionRequired.value ||
+                settingsService.userProfile.speechSettings.speechToText.audioSource != SpeechAudioSource.CurrentClient
+            ) {
+                return
+            }
+            val granted = try {
+                streamingDictationService.requestMicrophonePermission()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                reportError(localizedText("voice.availabilityFailed", "error" to error.localizedText()))
+                return
+            }
+            if (!granted) {
+                _unavailableReason.value = localizedText("client.voice.microphoneDenied")
+                reportError(localizedText("client.voice.microphoneDenied"))
+                return
+            }
+            refreshAvailability()
+        }
+    }
 
     override fun initialize() = Unit
 
@@ -125,6 +154,10 @@ class RemotePttController(
 
     override suspend fun handlePTTEvent(event: PTTEvent) {
         log.info { "PTT event received: event=$event state=${_state.value}" }
+        if (event == PTTEvent.SINGLE_PUSH && microphonePermissionRequired) {
+            requestMicrophonePermission()
+            return
+        }
         when (event) {
             PTTEvent.SINGLE_PUSH -> handlePttPush(token = null)
             PTTEvent.SINGLE_CLICK -> stopCurrentTts("single click")
@@ -671,8 +704,20 @@ class RemotePttController(
     }
 
     private suspend fun refreshAvailability(source: SpeechAudioSource): LocalizedText? {
+        var permissionRequired = false
         val reason = when (source) {
-            SpeechAudioSource.CurrentClient -> streamingDictationService.unavailableReason
+            SpeechAudioSource.CurrentClient -> streamingDictationService.unavailableReason ?: runCatching {
+                streamingDictationService.isMicrophonePermissionGranted()
+            }.fold(
+                onSuccess = { granted ->
+                    permissionRequired = !granted
+                    if (granted) null else localizedText("client.voice.microphonePermissionRequired")
+                },
+                onFailure = { error ->
+                    if (error is CancellationException) throw error
+                    localizedText("voice.availabilityFailed", "error" to error.localizedText())
+                },
+            )
             is SpeechAudioSource.WorkerInput -> runCatching {
                 audioTranscriptionService.captureUnavailableReason()?.localizedText()
             }.getOrElse { error ->
@@ -680,6 +725,7 @@ class RemotePttController(
                 localizedText("voice.availabilityFailed", "error" to error.localizedText())
             }
         }
+        _microphonePermissionRequired.value = permissionRequired
         _unavailableReason.value = reason
         return reason
     }

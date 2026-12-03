@@ -35,6 +35,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 interface StreamingDictationService {
     val unavailableReason: LocalizedText?
 
+    suspend fun isMicrophonePermissionGranted(): Boolean = true
+    suspend fun requestMicrophonePermission(): Boolean = true
     suspend fun startCapture(scope: CoroutineScope): ClientStreamingDictationCapture
 }
 
@@ -57,6 +59,12 @@ class ClientStreamingDictationService(
     private val audioStreamer: ClientPcmAudioStreamer,
 ) : StreamingDictationService {
     override val unavailableReason: LocalizedText? get() = audioStreamer.unavailableReason
+
+    override suspend fun isMicrophonePermissionGranted(): Boolean =
+        audioStreamer.isMicrophonePermissionGranted()
+
+    override suspend fun requestMicrophonePermission(): Boolean =
+        audioStreamer.requestMicrophonePermission()
 
     override suspend fun startCapture(scope: CoroutineScope): ClientStreamingDictationCapture {
         unavailableReason?.let { throw LocalizedTextException(it) }

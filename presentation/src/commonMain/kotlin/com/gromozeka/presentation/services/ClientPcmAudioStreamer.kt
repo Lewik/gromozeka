@@ -12,6 +12,8 @@ import kotlinx.coroutines.launch
 
 interface ClientPcmAudioStreamer {
     val unavailableReason: LocalizedText?
+    suspend fun isMicrophonePermissionGranted(): Boolean = true
+    suspend fun requestMicrophonePermission(): Boolean = true
     suspend fun start(scope: CoroutineScope, onChunk: suspend (PcmAudioChunk) -> Unit): ClientPcmAudioStreamingSession
 }
 
@@ -23,6 +25,10 @@ interface ClientPcmAudioStreamingSession {
 
 class SequencedPcmAudioStreamer(private val recorder: ClientAudioRecorder) : ClientPcmAudioStreamer {
     override val unavailableReason: LocalizedText? get() = recorder.streamingUnavailableReason
+
+    override suspend fun isMicrophonePermissionGranted(): Boolean = recorder.isMicrophonePermissionGranted()
+
+    override suspend fun requestMicrophonePermission(): Boolean = recorder.requestMicrophonePermission()
 
     override suspend fun start(
         scope: CoroutineScope,
