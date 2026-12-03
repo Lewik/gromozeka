@@ -1626,6 +1626,8 @@
     "settingsUi.anyArchitecture": "すべてのアーキテクチャ",
     "settingsUi.anyDockerHost": "任意のDockerホスト",
     "settingsUi.audioSource": "音声入力元",
+    "settingsUi.clientAudioInput": "クライアントのマイク",
+    "settingsUi.selectMicrophoneForThisClient": "このクライアントで録音するときに使用するマイクです。",
     "settingsUi.autoApproveAllToolRequests": "すべてのツール実行要求を自動承認",
     "settingsUi.autoRecallMemory": "メモリを自動検索",
     "settingsUi.autoRememberThreads": "会話を自動で記憶",

@@ -1700,6 +1700,8 @@
     "settingsUi.anyArchitecture": "qualquer arquitetura",
     "settingsUi.anyDockerHost": "Qualquer host Docker",
     "settingsUi.audioSource": "Fonte de áudio",
+    "settingsUi.clientAudioInput": "Microfone do cliente",
+    "settingsUi.selectMicrophoneForThisClient": "Microfone usado para gravar neste cliente.",
     "settingsUi.autoApproveAllToolRequests": "Aprovar automaticamente todas as solicitações de ferramentas",
     "settingsUi.autoRecallMemory": "Consultar memória automaticamente",
     "settingsUi.autoRememberThreads": "Memorizar conversas automaticamente",

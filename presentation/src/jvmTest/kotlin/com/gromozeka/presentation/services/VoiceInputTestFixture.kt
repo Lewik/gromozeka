@@ -100,9 +100,11 @@ internal class VoiceTestSettings(initial: Settings) : SettingsService {
 internal class VoiceTestRecorder : ClientAudioRecorder {
     val chunks = MutableSharedFlow<ByteArray>(extraBufferCapacity = 32)
     var cancellations = 0
+    var selectedInputId: AudioInput.Id? = null
     override val supportsStreamingAudioChunks = true
-    override suspend fun start(scope: CoroutineScope): ClientAudioRecordingSession =
+    override suspend fun start(scope: CoroutineScope, inputId: AudioInput.Id): ClientAudioRecordingSession =
         object : ClientAudioRecordingSession {
+            init { selectedInputId = inputId }
             override val audioChunks = chunks
             override suspend fun stop(): ClientRecordedAudio = ClientRecordedAudio(
                 SpeechPcmWav.encode(ByteArray(640)),

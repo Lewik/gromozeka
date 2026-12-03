@@ -1626,6 +1626,8 @@
     "settingsUi.anyArchitecture": "任何架構",
     "settingsUi.anyDockerHost": "任何 Docker 主機",
     "settingsUi.audioSource": "音訊來源",
+    "settingsUi.clientAudioInput": "用戶端麥克風",
+    "settingsUi.selectMicrophoneForThisClient": "在此用戶端錄音時使用的麥克風。",
     "settingsUi.autoApproveAllToolRequests": "自動核准所有工具請求",
     "settingsUi.autoRecallMemory": "自動檢索記憶",
     "settingsUi.autoRememberThreads": "自動記住對話",

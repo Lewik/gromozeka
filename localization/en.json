@@ -1663,6 +1663,8 @@
     "settingsUi.anyArchitecture": "any architecture",
     "settingsUi.anyDockerHost": "Any Docker host",
     "settingsUi.audioSource": "Audio source",
+    "settingsUi.clientAudioInput": "Client microphone",
+    "settingsUi.selectMicrophoneForThisClient": "Microphone used when recording on this client.",
     "settingsUi.autoApproveAllToolRequests": "Auto-approve all tool requests",
     "settingsUi.autoRecallMemory": "Auto-recall memory",
     "settingsUi.autoRememberThreads": "Auto-remember threads",

@@ -9,6 +9,7 @@ import android.media.AudioRecord
 import android.media.MediaRecorder
 import com.gromozeka.presentation.services.translation.LocalizedTextException
 import com.gromozeka.presentation.services.translation.localizedText
+import com.gromozeka.domain.model.AudioInput
 import com.gromozeka.domain.model.SpeechAudioFormat
 import com.gromozeka.shared.audio.SpeechPcmWav
 import java.io.ByteArrayOutputStream
@@ -51,9 +52,13 @@ class AndroidClientAudioRecorder(
         return permissionRequester.requestMicrophonePermission() && hasMicrophonePermission()
     }
 
-    override suspend fun start(scope: CoroutineScope): ClientAudioRecordingSession = startSession(scope, retainRecording = true)
+    override suspend fun start(scope: CoroutineScope, inputId: AudioInput.Id): ClientAudioRecordingSession {
+        require(inputId == AudioInput.SystemDefault.id) { "Android microphone selection is not supported" }
+        return startSession(scope, retainRecording = true)
+    }
 
-    override suspend fun startStreaming(scope: CoroutineScope): ClientAudioCaptureSession {
+    override suspend fun startStreaming(scope: CoroutineScope, inputId: AudioInput.Id): ClientAudioCaptureSession {
+        require(inputId == AudioInput.SystemDefault.id) { "Android microphone selection is not supported" }
         val session = startSession(scope, retainRecording = false)
         return object : ClientAudioCaptureSession {
             override val audioChunks: Flow<ByteArray> = session.audioChunks

@@ -159,7 +159,9 @@ suspend fun createRemoteAppComponents(
         uiFeedbackController = uiFeedbackController,
         scope = scope,
     )
-    val pcmAudioStreamer = SequencedPcmAudioStreamer(audioRecorder)
+    val pcmAudioStreamer = SequencedPcmAudioStreamer(audioRecorder) {
+        remoteServices.settingsService.userDeviceSettings.voiceInputSettings.audioInputId
+    }
     val streamingDictationService = ClientStreamingDictationService(
         client = remoteServices.realtimeTranscriptionService,
         audioStreamer = pcmAudioStreamer,

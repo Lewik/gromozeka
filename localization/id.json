@@ -1626,6 +1626,8 @@
     "settingsUi.anyArchitecture": "arsitektur apa pun",
     "settingsUi.anyDockerHost": "Host Docker apa pun",
     "settingsUi.audioSource": "Sumber audio",
+    "settingsUi.clientAudioInput": "Mikrofon klien",
+    "settingsUi.selectMicrophoneForThisClient": "Mikrofon yang digunakan saat merekam pada klien ini.",
     "settingsUi.autoApproveAllToolRequests": "Setujui semua permintaan alat secara otomatis",
     "settingsUi.autoRecallMemory": "Ambil memori otomatis",
     "settingsUi.autoRememberThreads": "Ingat percakapan otomatis",

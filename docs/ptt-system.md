@@ -4,8 +4,15 @@
 
 Speech input has two independent choices:
 
-- the audio source is either the current client or one exact Worker audio input;
+- the audio source is either one audio input on the current client or one exact Worker audio input;
 - the transcription backend is either the model assigned to `SPEECH_TO_TEXT` in the AI catalog or local Whisper.
+
+The current-client source defaults to the operating system's default microphone.
+Desktop and browser clients can instead select an exact microphone in Voice
+settings. That selection is device-local and is shared by PTT, Live Interpreter,
+and live voice input. A missing selected microphone remains selected and fails
+explicitly; Gromozeka does not silently fall back to another input. Browser device
+identifiers are origin-scoped and may change when the browser's site data is reset.
 
 An offline Worker remains selected and is shown as unavailable. Gromozeka does
 not choose another Worker, retry on another machine, or silently change the
@@ -99,8 +106,9 @@ and results use authenticated protocols.
 
 ## Verification
 
-Focused tests cover codec round trips, capture ownership, starting a new
-recording while prior transcription is pending, global FIFO order, independent
-tab lanes, same-tab order, failures that release the queue, and Local Whisper
-concurrency. Real microphone verification remains a manual smoke test because
-permissions, devices, and host audio stacks are platform-specific.
+Focused tests cover codec round trips, capture ownership, selected current-client
+input routing, browser exact-device constraints, starting a new recording while
+prior transcription is pending, global FIFO order, independent tab lanes,
+same-tab order, failures that release the queue, and Local Whisper concurrency.
+Real microphone verification remains a manual smoke test because permissions,
+devices, and host audio stacks are platform-specific.

@@ -1,5 +1,6 @@
 package com.gromozeka.presentation.services
 
+import com.gromozeka.domain.model.AudioInput
 import com.gromozeka.domain.model.PcmAudioChunk
 import com.gromozeka.presentation.services.translation.LocalizedText
 import com.gromozeka.presentation.services.translation.LocalizedTextException
@@ -14,6 +15,7 @@ interface ClientPcmAudioStreamer {
     val unavailableReason: LocalizedText?
     suspend fun isMicrophonePermissionGranted(): Boolean = true
     suspend fun requestMicrophonePermission(): Boolean = true
+    suspend fun availableAudioInputs(): List<AudioInput> = listOf(AudioInput.SystemDefault)
     suspend fun start(scope: CoroutineScope, onChunk: suspend (PcmAudioChunk) -> Unit): ClientPcmAudioStreamingSession
 }
 
@@ -23,19 +25,24 @@ interface ClientPcmAudioStreamingSession {
     fun cancel()
 }
 
-class SequencedPcmAudioStreamer(private val recorder: ClientAudioRecorder) : ClientPcmAudioStreamer {
+class SequencedPcmAudioStreamer(
+    private val recorder: ClientAudioRecorder,
+    private val selectedInputId: () -> AudioInput.Id = { AudioInput.SystemDefault.id },
+) : ClientPcmAudioStreamer {
     override val unavailableReason: LocalizedText? get() = recorder.streamingUnavailableReason
 
     override suspend fun isMicrophonePermissionGranted(): Boolean = recorder.isMicrophonePermissionGranted()
 
     override suspend fun requestMicrophonePermission(): Boolean = recorder.requestMicrophonePermission()
 
+    override suspend fun availableAudioInputs(): List<AudioInput> = recorder.availableAudioInputs()
+
     override suspend fun start(
         scope: CoroutineScope,
         onChunk: suspend (PcmAudioChunk) -> Unit,
     ): ClientPcmAudioStreamingSession {
         unavailableReason?.let { throw LocalizedTextException(it) }
-        val capture = recorder.startStreaming(scope)
+        val capture = recorder.startStreaming(scope, selectedInputId())
         val stopping = CompletableDeferred<Unit>()
         val streamFailure = CompletableDeferred<Throwable>()
         val sender = scope.launch {

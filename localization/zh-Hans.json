@@ -1626,6 +1626,8 @@
     "settingsUi.anyArchitecture": "任意架构",
     "settingsUi.anyDockerHost": "任意 Docker 主机",
     "settingsUi.audioSource": "音频来源",
+    "settingsUi.clientAudioInput": "客户端麦克风",
+    "settingsUi.selectMicrophoneForThisClient": "在此客户端录音时使用的麦克风。",
     "settingsUi.autoApproveAllToolRequests": "自动批准所有工具请求",
     "settingsUi.autoRecallMemory": "自动检索记忆",
     "settingsUi.autoRememberThreads": "自动记住对话",

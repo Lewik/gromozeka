@@ -89,10 +89,12 @@ import com.gromozeka.presentation.services.translation.TranslationService
 import com.gromozeka.presentation.services.translation.data.Translation
 import klog.KLoggers
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.catch
 
 private val log = KLoggers.logger("SettingsPanel")
+private const val CLIENT_AUDIO_INPUT_REFRESH_MILLIS = 5_000L
 
 enum class SettingsPanelContentMode {
     Quick,
@@ -132,6 +134,7 @@ fun SettingsPanel(
     aiUsageReportService: AiUsageReportService,
     runtimeCatalogTemplateService: RuntimeCatalogTemplateService,
     workerCatalogService: WorkerCatalogService,
+    clientAudioInputs: suspend () -> List<AudioInput> = { listOf(AudioInput.SystemDefault) },
     mcpServerService: RemoteMcpServerService,
     distributionService: RemoteDistributionService,
     deviceConnectionService: RemoteDeviceConnectionClient,
@@ -172,6 +175,7 @@ fun SettingsPanel(
     var availableQuickTextAgents by remember { mutableStateOf(emptyList<AgentDefinition>()) }
     val aiCatalogSnapshot by aiConfigurationService.snapshotFlow.collectAsState()
     var workers by remember { mutableStateOf(emptyList<WorkerCatalogEntry>()) }
+    var localAudioInputs by remember { mutableStateOf(listOf(AudioInput.SystemDefault)) }
     var selectedSection by remember(contentMode) {
         mutableStateOf(SettingsSection.AiRuntime)
     }
@@ -203,6 +207,22 @@ fun SettingsPanel(
                 .collect { observedWorkers ->
                     workers = observedWorkers
                 }
+        }
+    }
+
+    LaunchedEffect(isVisible, selectedSection, clientPlatform) {
+        if (!isVisible || selectedSection != SettingsSection.Voice ||
+            clientPlatform != ClientPlatform.DESKTOP && !clientPlatform.isBrowser
+        ) {
+            return@LaunchedEffect
+        }
+        while (true) {
+            localAudioInputs = runCatching { clientAudioInputs() }
+                .onFailure { failure ->
+                    log.warn(failure) { "Failed to list client audio inputs: ${failure.message}" }
+                }
+                .getOrDefault(listOf(AudioInput.SystemDefault))
+            delay(CLIENT_AUDIO_INPUT_REFRESH_MILLIS)
         }
     }
 
@@ -448,6 +468,55 @@ fun SettingsPanel(
                                     )
                                 },
                             )
+
+                            if (selectedWorkerSource == null &&
+                                (clientPlatform == ClientPlatform.DESKTOP || clientPlatform.isBrowser)
+                            ) {
+                                val selectedInputId = voiceInputSettings.audioInputId
+                                val audioInputs = buildList {
+                                    addAll(localAudioInputs)
+                                    if (none { it.id == selectedInputId }) {
+                                        add(
+                                            AudioInput(
+                                                id = selectedInputId,
+                                                displayName = translation.text(
+                                                    "settingsUi.unavailableInput",
+                                                    "input" to selectedInputId.value,
+                                                ),
+                                            )
+                                        )
+                                    }
+                                }
+                                DropdownSettingItem(
+                                    label = translation.text("settingsUi.clientAudioInput"),
+                                    description = translation.text("settingsUi.selectMicrophoneForThisClient"),
+                                    value = selectedInputId,
+                                    options = audioInputs.map { it.id },
+                                    optionLabel = { id ->
+                                        audioInputs.first { it.id == id }.let { input ->
+                                            val name = if (input.id == AudioInput.SystemDefault.id) {
+                                                translation.text("settingsUi.systemDefaultMicrophone")
+                                            } else {
+                                                input.displayName
+                                            }
+                                            if (input.isDefault) {
+                                                translation.text("settingsUi.defaultInput", "input" to name)
+                                            } else {
+                                                name
+                                            }
+                                        }
+                                    },
+                                    onValueChange = { inputId ->
+                                        onSettingsChange(
+                                            settings.copy(
+                                                userDeviceSettings = deviceSettings.withVoiceInputSettings(
+                                                    voiceInputSettings.copy(audioInputId = inputId)
+                                                )
+                                            )
+                                        )
+                                    },
+                                )
+                            }
 
                             if (selectedWorkerSource != null) {
                                 val selectedWorker = workers.firstOrNull {

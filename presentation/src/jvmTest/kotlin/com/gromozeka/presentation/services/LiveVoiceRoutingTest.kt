@@ -3,6 +3,7 @@ package com.gromozeka.presentation.services
 import com.gromozeka.client.NoOpLiveVoiceProviderVadService
 import com.gromozeka.client.LiveVoiceProviderVadService
 import com.gromozeka.client.LiveVoiceProviderVadSession
+import com.gromozeka.domain.model.AudioInput
 import com.gromozeka.domain.model.MessageInputContext
 import com.gromozeka.domain.model.PcmAudioChunk
 import com.gromozeka.domain.model.UserDeviceSettings
@@ -20,6 +21,29 @@ class LiveVoiceRoutingTest {
     @Test fun `queued phrases keep their own auto send targets`() = queuedPhrases(true)
     @Test fun `provider phrases keep draft targets when results arrive out of order`() = providerPhrases(false)
     @Test fun `provider phrases keep auto send targets when results arrive out of order`() = providerPhrases(true)
+
+    @Test
+    fun `live voice opens the selected client microphone`() = runTest {
+        val fixture = VoiceInputTestFixture(backgroundScope, autoSend = false)
+        val selectedInput = AudioInput.Id("usb-microphone")
+        fixture.settings.saveSettings {
+            copy(userDeviceSettings = (userDeviceSettings as UserDeviceSettings.Desktop).let {
+                it.copy(voiceInputSettings = it.voiceInputSettings.copy(audioInputId = selectedInput))
+            })
+        }
+        val controller = LiveVoiceInputController(
+            VoiceInputDelivery(fixture.app, fixture.settings, MessageInputContext.ClientPlatform.DESKTOP),
+            fixture.recorder, fixture.transcription, NoOpLiveVoiceProviderVadService,
+            NoOpClientSideSpeechToTextService, NoOpTtsQueue(), fixture.settings,
+            backgroundScope,
+        )
+
+        controller.start()
+        runCurrent()
+
+        assertEquals(selectedInput, fixture.recorder.selectedInputId)
+        controller.stop()
+    }
 
     private fun providerPhrases(autoSend: Boolean) = runTest {
         val fixture = VoiceInputTestFixture(backgroundScope, autoSend)

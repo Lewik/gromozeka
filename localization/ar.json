@@ -1811,6 +1811,8 @@
     "settingsUi.anyArchitecture": "أي معمارية",
     "settingsUi.anyDockerHost": "أي مضيف Docker",
     "settingsUi.audioSource": "مصدر الصوت",
+    "settingsUi.clientAudioInput": "ميكروفون العميل",
+    "settingsUi.selectMicrophoneForThisClient": "الميكروفون المستخدم عند التسجيل على هذا العميل.",
     "settingsUi.autoApproveAllToolRequests": "الموافقة التلقائية على جميع طلبات الأدوات",
     "settingsUi.autoRecallMemory": "الاسترجاع التلقائي من الذاكرة",
     "settingsUi.autoRememberThreads": "تذكّر المحادثات تلقائيًا",

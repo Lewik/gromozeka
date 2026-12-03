@@ -1737,6 +1737,8 @@
     "settingsUi.anyArchitecture": "любая архитектура",
     "settingsUi.anyDockerHost": "Любой хост Docker",
     "settingsUi.audioSource": "Источник аудио",
+    "settingsUi.clientAudioInput": "Микрофон клиента",
+    "settingsUi.selectMicrophoneForThisClient": "Микрофон, используемый для записи на этом клиенте.",
     "settingsUi.autoApproveAllToolRequests": "Автоматически разрешать все запросы инструментов",
     "settingsUi.autoRecallMemory": "Автоматический поиск в памяти",
     "settingsUi.autoRememberThreads": "Автоматически запоминать диалоги",

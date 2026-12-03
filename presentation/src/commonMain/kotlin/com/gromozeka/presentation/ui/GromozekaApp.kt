@@ -470,6 +470,7 @@ fun GromozekaAppContent(
                                 aiUsageReportService = appComponents.aiUsageReportService,
                                 runtimeCatalogTemplateService = appComponents.runtimeCatalogTemplateService,
                                 workerCatalogService = appComponents.workerCatalogService,
+                                clientAudioInputs = appComponents.pcmAudioStreamer::availableAudioInputs,
                                 mcpServerService = appComponents.mcpServerService,
                                 distributionService = appComponents.distributionService,
                                 deviceConnectionService = appComponents.deviceConnectionService,

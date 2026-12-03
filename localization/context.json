@@ -12101,6 +12101,22 @@
     "args": [],
     "literal": "Audio source"
   },
+  "settingsUi.clientAudioInput": {
+    "description": "Dropdown label selecting the microphone attached to the current client.",
+    "source": [
+      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/SettingsPanel.kt"
+    ],
+    "args": [],
+    "literal": "Client microphone"
+  },
+  "settingsUi.selectMicrophoneForThisClient": {
+    "description": "Explains that the selected microphone is used whenever audio is recorded on the current client.",
+    "source": [
+      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/SettingsPanel.kt"
+    ],
+    "args": [],
+    "literal": "Microphone used when recording on this client."
+  },
   "settingsUi.autoApproveAllToolRequests": {
     "source": [
       "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/SettingsPanel.kt:934"

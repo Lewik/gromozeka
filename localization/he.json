@@ -1700,6 +1700,8 @@
     "settingsUi.anyArchitecture": "כל ארכיטקטורה",
     "settingsUi.anyDockerHost": "כל מארח Docker",
     "settingsUi.audioSource": "מקור האודיו",
+    "settingsUi.clientAudioInput": "מיקרופון הלקוח",
+    "settingsUi.selectMicrophoneForThisClient": "המיקרופון המשמש להקלטה בלקוח זה.",
     "settingsUi.autoApproveAllToolRequests": "אישור אוטומטי לכל בקשות הכלים",
     "settingsUi.autoRecallMemory": "אחזור אוטומטי מהזיכרון",
     "settingsUi.autoRememberThreads": "שמירה אוטומטית של שיחות בזיכרון",

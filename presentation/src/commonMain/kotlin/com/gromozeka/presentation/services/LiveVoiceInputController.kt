@@ -181,7 +181,10 @@ class LiveVoiceInputController(
         var speaking = false
         var terminalStatus: LocalizedText? = null
         try {
-            val session = audioRecorder.start(scope)
+            val session = audioRecorder.start(
+                scope,
+                settingsService.userDeviceSettings.voiceInputSettings.audioInputId,
+            )
             mutex.withLock { recordingSession = session }
             _state.value = LiveVoiceInputState.LISTENING
             _statusMessage.value = localizedText("voice.listening")
@@ -286,7 +289,10 @@ class LiveVoiceInputController(
         var providerSession: com.gromozeka.client.LiveVoiceProviderVadSession? = null
         try {
             val speechToText = settingsService.userProfile.speechSettings.speechToText
-            val recording = audioRecorder.start(scope)
+            val recording = audioRecorder.start(
+                scope,
+                settingsService.userDeviceSettings.voiceInputSettings.audioInputId,
+            )
             mutex.withLock { recordingSession = recording }
             providerSession = liveVoiceProviderVadService.start(
                 languageCode = speechToText.mainLanguageCode,

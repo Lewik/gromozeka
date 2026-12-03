@@ -1,6 +1,7 @@
 package com.gromozeka.presentation.services
 
 import com.gromozeka.presentation.services.translation.LocalizedTextException
+import com.gromozeka.domain.model.AudioInput
 import com.gromozeka.domain.model.PcmAudioChunk
 import com.gromozeka.domain.model.PcmByteOrder
 import kotlinx.coroutines.CoroutineScope
@@ -22,22 +23,27 @@ class SequencedPcmAudioStreamerTest {
     fun `microphone PCM is delivered once in order without a retained recording`() = runTest {
         val capture = FakeCapture()
         var streamingStarts = 0
+        var selectedInput: AudioInput.Id? = null
         val recorder = object : ClientAudioRecorder {
             override val supportsStreamingAudioChunks = true
-            override suspend fun start(scope: CoroutineScope): ClientAudioRecordingSession = error("Must not retain a Live recording")
-            override suspend fun startStreaming(scope: CoroutineScope): ClientAudioCaptureSession {
+            override suspend fun start(scope: CoroutineScope, inputId: AudioInput.Id): ClientAudioRecordingSession = error("Must not retain a Live recording")
+            override suspend fun startStreaming(scope: CoroutineScope, inputId: AudioInput.Id): ClientAudioCaptureSession {
                 streamingStarts += 1
+                selectedInput = inputId
                 return capture
             }
         }
+        val expectedInput = AudioInput.Id("external-microphone")
         val received = mutableListOf<PcmAudioChunk>()
-        val session = SequencedPcmAudioStreamer(recorder).start(backgroundScope) { received += it }
+        val session = SequencedPcmAudioStreamer(recorder) { expectedInput }
+            .start(backgroundScope) { received += it }
         val first = byteArrayOf(1, 2, 3, 4)
         val second = byteArrayOf(5, 6)
         capture.chunks.send(first)
         capture.chunks.send(second)
         runCurrent()
         assertEquals(1, streamingStarts)
+        assertEquals(expectedInput, selectedInput)
         assertEquals(listOf(0, 1), received.map { it.sequenceNumber })
         assertContentEquals(first, received[0].data)
         assertContentEquals(second, received[1].data)
@@ -53,8 +59,8 @@ class SequencedPcmAudioStreamerTest {
         val capture = FakeCapture()
         val recorder = object : ClientAudioRecorder {
             override val supportsStreamingAudioChunks = true
-            override suspend fun start(scope: CoroutineScope): ClientAudioRecordingSession = error("Must not retain Live audio")
-            override suspend fun startStreaming(scope: CoroutineScope): ClientAudioCaptureSession = capture
+            override suspend fun start(scope: CoroutineScope, inputId: AudioInput.Id): ClientAudioRecordingSession = error("Must not retain Live audio")
+            override suspend fun startStreaming(scope: CoroutineScope, inputId: AudioInput.Id): ClientAudioCaptureSession = capture
         }
         val entered = CompletableDeferred<Unit>()
         val allowSend = CompletableDeferred<Unit>()
@@ -81,8 +87,8 @@ class SequencedPcmAudioStreamerTest {
         val capture = FakeCapture()
         val recorder = object : ClientAudioRecorder {
             override val supportsStreamingAudioChunks = true
-            override suspend fun start(scope: CoroutineScope): ClientAudioRecordingSession = error("Must not retain audio")
-            override suspend fun startStreaming(scope: CoroutineScope): ClientAudioCaptureSession = capture
+            override suspend fun start(scope: CoroutineScope, inputId: AudioInput.Id): ClientAudioRecordingSession = error("Must not retain audio")
+            override suspend fun startStreaming(scope: CoroutineScope, inputId: AudioInput.Id): ClientAudioCaptureSession = capture
         }
         val expected = IllegalStateException("synthetic downstream failure")
         val session = SequencedPcmAudioStreamer(recorder).start(backgroundScope) { throw expected }
@@ -95,30 +101,33 @@ class SequencedPcmAudioStreamerTest {
     }
 
     @Test
-    fun `microphone permission operations are delegated without starting capture`() = runTest {
+    fun `microphone metadata operations are delegated without starting capture`() = runTest {
         var permissionGranted = false
         var requests = 0
+        val inputs = listOf(AudioInput.SystemDefault, AudioInput(AudioInput.Id("usb"), "USB microphone"))
         val recorder = object : ClientAudioRecorder {
             override suspend fun isMicrophonePermissionGranted(): Boolean = permissionGranted
+            override suspend fun availableAudioInputs(): List<AudioInput> = inputs
             override suspend fun requestMicrophonePermission(): Boolean {
                 requests += 1
                 permissionGranted = true
                 return true
             }
-            override suspend fun start(scope: CoroutineScope): ClientAudioRecordingSession = error("Capture must not start")
+            override suspend fun start(scope: CoroutineScope, inputId: AudioInput.Id): ClientAudioRecordingSession = error("Capture must not start")
         }
         val streamer = SequencedPcmAudioStreamer(recorder)
 
         assertTrue(!streamer.isMicrophonePermissionGranted())
         assertTrue(streamer.requestMicrophonePermission())
         assertTrue(streamer.isMicrophonePermissionGranted())
+        assertEquals(inputs, streamer.availableAudioInputs())
         assertEquals(1, requests)
     }
 
     @Test
     fun `unsupported capture does not fall back to segmented recording`() = runTest {
         val recorder = object : ClientAudioRecorder {
-            override suspend fun start(scope: CoroutineScope): ClientAudioRecordingSession = error("Segmented fallback must not run")
+            override suspend fun start(scope: CoroutineScope, inputId: AudioInput.Id): ClientAudioRecordingSession = error("Segmented fallback must not run")
         }
         val streamer = SequencedPcmAudioStreamer(recorder)
         assertTrue(streamer.unavailableReason != null)

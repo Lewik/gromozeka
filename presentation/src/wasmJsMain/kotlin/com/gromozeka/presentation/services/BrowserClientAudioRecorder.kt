@@ -1,26 +1,30 @@
 package com.gromozeka.presentation.services
 
+import com.gromozeka.domain.model.AudioInput
+import com.gromozeka.domain.model.SpeechAudioFormat
 import com.gromozeka.presentation.services.translation.LocalizedTextException
 import com.gromozeka.presentation.services.translation.localizedText
-import kotlinx.coroutines.CancellationException
-
-import com.gromozeka.domain.model.SpeechAudioFormat
 import com.gromozeka.shared.audio.SpeechPcmWav
 import klog.KLoggers
-import kotlin.JsFun
-import kotlin.io.encoding.Base64
-import kotlin.io.encoding.ExperimentalEncodingApi
-import kotlin.js.Promise
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.await
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.json.Json
+import kotlin.JsFun
+import kotlin.io.encoding.Base64
+import kotlin.io.encoding.ExperimentalEncodingApi
+import kotlin.js.Promise
 
 class BrowserClientAudioRecorder : ClientAudioRecorder {
     private val log = KLoggers.logger(this)
     private val manager = createBrowserAudioRecorderManager()
+    private val json = Json { ignoreUnknownKeys = true }
     private var permissionGrantedByRecorder = false
 
     init {
@@ -38,16 +42,31 @@ class BrowserClientAudioRecorder : ClientAudioRecorder {
         (requestBrowserMicrophonePermission().await().toString() == "true")
             .also { permissionGrantedByRecorder = it }
 
-    override suspend fun start(scope: CoroutineScope): ClientAudioRecordingSession {
+    override suspend fun availableAudioInputs(): List<AudioInput> = buildList {
+        add(AudioInput.SystemDefault)
+        json.decodeFromString<List<BrowserAudioInput>>(enumerateBrowserAudioInputs().await().toString())
+            .filter { it.id.isNotBlank() }
+            .distinctBy { it.id }
+            .forEach { input ->
+                add(
+                    AudioInput(
+                        id = AudioInput.Id(input.id),
+                        displayName = input.label.ifBlank { "Microphone" },
+                    )
+                )
+            }
+    }
+
+    override suspend fun start(scope: CoroutineScope, inputId: AudioInput.Id): ClientAudioRecordingSession {
         log.info { "Browser audio recorder session requested: ${browserAudioDebugInfo()}" }
-        val session = BrowserClientAudioRecordingSession(manager)
+        val session = BrowserClientAudioRecordingSession(manager, inputId = inputId)
         session.start()
         permissionGrantedByRecorder = true
         return session
     }
 
-    override suspend fun startStreaming(scope: CoroutineScope): ClientAudioCaptureSession {
-        val session = BrowserClientAudioRecordingSession(manager, retainRecording = false)
+    override suspend fun startStreaming(scope: CoroutineScope, inputId: AudioInput.Id): ClientAudioCaptureSession {
+        val session = BrowserClientAudioRecordingSession(manager, retainRecording = false, inputId = inputId)
         session.start()
         permissionGrantedByRecorder = true
         return object : ClientAudioCaptureSession {
@@ -59,6 +78,27 @@ class BrowserClientAudioRecorder : ClientAudioRecorder {
 
     override val supportsStreamingAudioChunks: Boolean = true
 }
+
+@Serializable
+private data class BrowserAudioInput(
+    val id: String,
+    val label: String,
+)
+
+@JsFun(
+    """
+    async () => {
+        if (!navigator.mediaDevices?.enumerateDevices) return "[]";
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        return JSON.stringify(
+            devices
+                .filter(device => device.kind === "audioinput" && device.deviceId !== "default")
+                .map(device => ({ id: device.deviceId || "", label: device.label || "" }))
+        );
+    }
+    """
+)
+private external fun enumerateBrowserAudioInputs(): Promise<JsAny?>
 
 @JsFun(
     """
@@ -94,6 +134,7 @@ private external fun requestBrowserMicrophonePermission(): Promise<JsAny?>
 private class BrowserClientAudioRecordingSession(
     private val manager: JsAny,
     private val retainRecording: Boolean = true,
+    private val inputId: AudioInput.Id = AudioInput.SystemDefault.id,
 ) : ClientAudioRecordingSession {
     private val log = KLoggers.logger(this)
     private val started = CompletableDeferred<Unit>()
@@ -109,6 +150,7 @@ private class BrowserClientAudioRecordingSession(
             handle = startBrowserAudioRecording(
                 manager = manager,
                 retainRecording = retainRecording,
+                inputId = if (inputId == AudioInput.SystemDefault.id) "" else inputId.value,
                 onStarted = { firstSampleLatencyMillis: Double ->
                     log.info {
                         "Browser PCM audio recorder started: " +
@@ -413,7 +455,7 @@ private external fun prewarmBrowserAudioRecorder(manager: JsAny)
 
 @JsFun(
     """
-    (manager, retainRecording, onStarted, onChunk, onStopped, onError) => {
+    (manager, retainRecording, inputId, onStarted, onChunk, onStopped, onError) => {
         const targetSampleRate = 16000;
         const processorName = manager.processorName;
         const requestedAt = performance.now();
@@ -573,6 +615,7 @@ private external fun prewarmBrowserAudioRecorder(manager: JsAny)
                     });
                 const streamReady = navigator.mediaDevices.getUserMedia({
                     audio: {
+                        ...(inputId ? { deviceId: { exact: inputId } } : {}),
                         channelCount: 1,
                         echoCancellation: true,
                         noiseSuppression: true,
@@ -649,6 +692,7 @@ private external fun prewarmBrowserAudioRecorder(manager: JsAny)
 private external fun startBrowserAudioRecording(
     manager: JsAny,
     retainRecording: Boolean,
+    inputId: String,
     onStarted: (Double) -> Unit,
     onChunk: (String, Int) -> Unit,
     onStopped: (String, Int) -> Unit,
