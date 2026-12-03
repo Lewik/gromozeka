@@ -408,13 +408,14 @@ internal class LiveTranscriptTimeline(private val sessionId: String) {
     fun requireDrained() {
         check(latest.values.none { !it.isFinal }) { "Live stream ended with an incomplete transcript" }
         check(latest.keys.all { it in positions }) { "Live stream ended with an uncommitted transcript" }
+        check(positions.keys.all { it in latest }) { "Live stream ended without a final transcript for a committed item" }
         check(latestTranslations.values.none { !it.isFinal }) { "Live stream ended with an incomplete native translation" }
         check(latestTranslations.keys.all { it in positions }) { "Live stream ended with an uncommitted native translation" }
     }
 
     fun completeTranscript(): String {
         requireDrained()
-        val ordered = positions.entries.sortedBy { it.value }.mapNotNull { latest[it.key]?.text }
+        val ordered = positions.entries.sortedBy { it.value }.map { latest.getValue(it.key).text }
         return combineRealtimeTranscriptSegments(ordered)
     }
 }

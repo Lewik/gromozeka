@@ -78,6 +78,19 @@ class LiveTranscriptTimelineTest {
     }
 
     @Test
+    fun `committed item requires a final transcript while an empty final remains valid`() {
+        val timeline = LiveTranscriptTimeline("session")
+        timeline.accept(LiveTranscriptionEvent.Committed("a", null))
+
+        assertFailsWith<IllegalStateException> { timeline.requireDrained() }
+        assertFailsWith<IllegalStateException> { timeline.completeTranscript() }
+
+        timeline.accept(LiveTranscriptionEvent.Transcript("a", "", true))
+        timeline.requireDrained()
+        assertEquals("", timeline.completeTranscript())
+    }
+
+    @Test
     fun `complete transcript does not invent spaces between CJK segments`() {
         val timeline = LiveTranscriptTimeline("session")
         timeline.accept(LiveTranscriptionEvent.Committed("a", null))
