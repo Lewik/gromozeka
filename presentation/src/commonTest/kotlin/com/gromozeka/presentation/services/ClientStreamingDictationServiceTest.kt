@@ -10,12 +10,15 @@ import com.gromozeka.remote.protocol.LiveInterpreterStoppedEvent
 import com.gromozeka.remote.protocol.RealtimeTranscriptionCompletedEvent
 import com.gromozeka.remote.protocol.RealtimeTranscriptionResultMode
 import com.gromozeka.remote.protocol.ServerPayload
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
@@ -75,6 +78,7 @@ class ClientStreamingDictationServiceTest {
         assertContentEquals(second.data, client.remote.chunks[1].data)
 
         val transcript = session.stopAndTranscribe()
+        runCurrent()
         assertTrue(client.remote.stopped)
         assertTrue(!transcript.isCompleted)
         client.remote.output.send(RealtimeTranscriptionCompletedEvent(client.remote.sessionId, "Delayed final"))
@@ -103,6 +107,71 @@ class ClientStreamingDictationServiceTest {
             "synthetic provider failure",
             assertFailsWith<Throwable> { session.stopAndTranscribe().await() }.message,
         )
+    }
+
+    @Test
+    fun `local capture stop is bounded by the finalization deadline`() = runTest {
+        val client = FakeRealtimeClient()
+        val microphone = FakePcmStreamer().apply { session.stopGate = CompletableDeferred() }
+        val service = ClientStreamingDictationService(client, microphone)
+        val capture = service.startCapture(backgroundScope)
+        val starting = async { capture.confirm("dictation-stop-timeout", listOf("en")) }
+        runCurrent()
+        val session = starting.await()
+
+        val transcript = session.stopAndTranscribe()
+        runCurrent()
+        assertTrue(microphone.session.stopped)
+        assertTrue(!transcript.isCompleted)
+
+        advanceTimeBy(10_001)
+        runCurrent()
+
+        assertFailsWith<TimeoutCancellationException> { transcript.await() }
+        assertTrue(microphone.session.cancelled)
+        assertTrue(client.remote.closed)
+    }
+
+    @Test
+    fun `blocked remote stop is bounded by the finalization deadline`() = runTest {
+        val client = FakeRealtimeClient()
+        val service = ClientStreamingDictationService(client, FakePcmStreamer())
+        val capture = service.startCapture(backgroundScope)
+        val starting = async { capture.confirm("dictation-remote-stop-timeout", listOf("en")) }
+        runCurrent()
+        val session = starting.await()
+        client.remote.stopAction = { CompletableDeferred<Unit>().await() }
+
+        val transcript = session.stopAndTranscribe()
+        runCurrent()
+        assertTrue(client.remote.stopped)
+        assertTrue(!transcript.isCompleted)
+
+        advanceTimeBy(35_001)
+        runCurrent()
+
+        assertFailsWith<TimeoutCancellationException> { transcript.await() }
+        assertTrue(client.remote.closed)
+    }
+
+    @Test
+    fun `cancel interrupts an in-flight finalization`() = runTest {
+        val client = FakeRealtimeClient()
+        val microphone = FakePcmStreamer().apply { session.stopGate = CompletableDeferred() }
+        val service = ClientStreamingDictationService(client, microphone)
+        val capture = service.startCapture(backgroundScope)
+        val starting = async { capture.confirm("dictation-cancel-finalizing", listOf("en")) }
+        runCurrent()
+        val session = starting.await()
+        val transcript = session.stopAndTranscribe()
+        runCurrent()
+
+        session.cancel()
+        runCurrent()
+
+        assertFailsWith<CancellationException> { transcript.await() }
+        assertTrue(microphone.session.cancelled)
+        assertTrue(client.remote.closed)
     }
 
     @Test
@@ -210,9 +279,11 @@ class ClientStreamingDictationServiceTest {
         override val failure = CompletableDeferred<Throwable>()
         var stopped = false
         var cancelled = false
+        var stopGate = CompletableDeferred(Unit)
 
         override suspend fun stop() {
             stopped = true
+            stopGate.await()
         }
 
         override fun cancel() {

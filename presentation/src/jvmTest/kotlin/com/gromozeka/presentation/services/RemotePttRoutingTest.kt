@@ -184,6 +184,58 @@ class RemotePttRoutingTest {
     }
 
     @Test
+    fun `cancel interrupts finalizing capture and restores idle`() = runTest {
+        val fixture = VoiceInputTestFixture(backgroundScope, autoSend = false)
+        fixture.open("a")
+        runCurrent()
+        val controller = fixture.controller(backgroundScope)
+        runCurrent()
+
+        controller.handlePTTEvent(PTTEvent.SINGLE_PUSH)
+        runCurrent()
+        val session = fixture.streaming.sessions.receive()
+        session.stopAndTranscribeGate = CompletableDeferred()
+        val release = launch { controller.handlePTTRelease() }
+        runCurrent()
+        assertEquals(PttState.FINALIZING, controller.state.value)
+
+        controller.handlePTTCancel()
+        runCurrent()
+
+        assertEquals(PttState.IDLE, controller.state.value)
+        assertEquals(true, controller.canRecord)
+        assertEquals(1, session.cancellations)
+        assertEquals(true, release.isCompleted)
+        assertEquals("", fixture.app.tabState.value.tabs.single().userInput)
+    }
+
+    @Test
+    fun `finalization handoff timeout restores idle and reports failure`() = runTest {
+        val fixture = VoiceInputTestFixture(backgroundScope, autoSend = false)
+        fixture.open("a")
+        runCurrent()
+        val controller = fixture.controller(backgroundScope)
+        runCurrent()
+
+        controller.handlePTTEvent(PTTEvent.SINGLE_PUSH)
+        runCurrent()
+        val session = fixture.streaming.sessions.receive()
+        session.stopAndTranscribeGate = CompletableDeferred()
+        val release = launch { controller.handlePTTRelease() }
+        runCurrent()
+        assertEquals(PttState.FINALIZING, controller.state.value)
+
+        advanceTimeBy(40_001)
+        runCurrent()
+
+        assertEquals(PttState.IDLE, controller.state.value)
+        assertEquals(true, controller.canRecord)
+        assertEquals(1, session.cancellations)
+        assertEquals(true, release.isCompleted)
+        assertNotNull(controller.statusMessage.value)
+    }
+
+    @Test
     fun `next recording starts while the previous transcription is still pending`() = runTest {
         val fixture = VoiceInputTestFixture(backgroundScope, autoSend = false)
         fixture.open("a")

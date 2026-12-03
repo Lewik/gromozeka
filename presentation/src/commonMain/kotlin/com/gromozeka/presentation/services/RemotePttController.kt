@@ -193,15 +193,17 @@ class RemotePttController(
                     ReleaseAction.AwaitPreparation(current.streamingCapture)
                 }
                 is CaptureLifecycle.Recording -> {
-                    captureLifecycle = null
+                    val finalizing = current.toFinalizing()
+                    captureLifecycle = finalizing
                     _state.value = PttState.FINALIZING
                     _statusMessage.value = localizedText("voice.finishingRecording")
-                    ReleaseAction.Transcribe(current)
+                    ReleaseAction.Transcribe(finalizing)
                 }
+                is CaptureLifecycle.Finalizing -> ReleaseAction.None
             }
         }
 
-        val capture = when (release) {
+        val finalizing = when (release) {
             ReleaseAction.None -> return
             is ReleaseAction.AwaitPreparation -> {
                 release.streamingCapture?.let { capture ->
@@ -212,36 +214,64 @@ class RemotePttController(
                 }
                 return
             }
-            is ReleaseAction.Transcribe -> release.capture
+            is ReleaseAction.Transcribe -> release.finalizing
         }
 
-        finalizeAndQueue(capture)
+        startFinalization(finalizing)
     }
 
-    private suspend fun finalizeAndQueue(capture: CaptureLifecycle.Recording) {
+    private suspend fun startFinalization(finalizing: CaptureLifecycle.Finalizing) {
+        val job = mutex.withLock {
+            if (captureLifecycle !== finalizing || finalizing.finalizationJob != null) {
+                null
+            } else {
+                scope.launch(start = CoroutineStart.LAZY) { finalizeAndQueue(finalizing) }
+                    .also { finalizing.finalizationJob = it }
+            }
+        } ?: return
+        job.start()
+    }
+
+    private suspend fun finalizeAndQueue(finalizing: CaptureLifecycle.Finalizing) {
+        val capture = finalizing.recording
+        var ownsLifecycle = false
         var failure: LocalizedText? = null
         try {
-            try {
+            val handoff = withTimeout(FINALIZATION_HANDOFF_TIMEOUT_MILLIS) {
                 when (val session = capture.session) {
                     is ActiveRecordingSession.Streaming -> {
-                        session.failureMonitor?.cancel()
                         val transcript = session.value.stopAndTranscribe()
-                        withContext(NonCancellable) {
+                        FinalizationHandoff {
                             transcriptionQueue.submitStreaming(session.sessionId, transcript, capture.target)
                         }
                     }
-
                     is ActiveRecordingSession.Worker -> {
                         val recording = audioTranscriptionService.stopCapture(session.sessionId)
-                        withContext(NonCancellable) {
-                            transcriptionQueue.submit(recording, capture.target)
-                        }
+                        FinalizationHandoff { transcriptionQueue.submit(recording, capture.target) }
                     }
                 }
-            } catch (error: CancellationException) {
+            }
+            ownsLifecycle = claimFinalizing(finalizing)
+            if (!ownsLifecycle) return
+            withContext(NonCancellable) { handoff.submit() }
+        } catch (error: TimeoutCancellationException) {
+            if (!ownsLifecycle) ownsLifecycle = claimFinalizing(finalizing)
+            if (ownsLifecycle) {
+                failure = localizedText("voice.recognitionFailed", "error" to error.localizedText())
                 cancelAfterFailedFinalization(capture.session)
-                throw error
-            } catch (error: Throwable) {
+                log.warn(error) {
+                    "PTT recording finalization timed out: session=${capture.session.sessionId}"
+                }
+            }
+        } catch (error: CancellationException) {
+            withContext(NonCancellable) {
+                if (!ownsLifecycle) ownsLifecycle = claimFinalizing(finalizing)
+                if (ownsLifecycle) cancelAfterFailedFinalization(capture.session)
+            }
+            throw error
+        } catch (error: Throwable) {
+            if (!ownsLifecycle) ownsLifecycle = claimFinalizing(finalizing)
+            if (ownsLifecycle) {
                 failure = localizedText("voice.recognitionFailed", "error" to error.localizedText())
                 cancelAfterFailedFinalization(capture.session)
                 log.warn(error) {
@@ -249,10 +279,19 @@ class RemotePttController(
                 }
             }
         } finally {
-            restoreSystemAudioAfterPtt(capture.systemAudioMuted)
-            finishPtt()
+            if (ownsLifecycle) {
+                restoreSystemAudioAfterPtt(capture.systemAudioMuted)
+                finishPtt()
+            }
         }
         failure?.let(::reportError)
+    }
+
+    private suspend fun claimFinalizing(finalizing: CaptureLifecycle.Finalizing): Boolean = mutex.withLock {
+        if (captureLifecycle !== finalizing) false else {
+            captureLifecycle = null
+            true
+        }
     }
 
     override suspend fun handlePTTCancel() {
@@ -274,6 +313,10 @@ class RemotePttController(
                     captureLifecycle = null
                     CancelAction.CancelRecording(current)
                 }
+                is CaptureLifecycle.Finalizing -> {
+                    captureLifecycle = null
+                    CancelAction.CancelFinalizing(current)
+                }
             }
         }
 
@@ -286,6 +329,21 @@ class RemotePttController(
                     restoreSystemAudioAfterPtt(cancellation.preparation.systemAudioMuted)
                     finishPtt()
                 }
+                return
+            }
+            is CancelAction.CancelFinalizing -> {
+                val finalizing = cancellation.finalizing
+                finalizing.finalizationJob?.cancel(CancellationException("PTT finalization cancelled"))
+                withContext(NonCancellable) {
+                    runCatching { cancelSession(finalizing.recording.session) }
+                        .onFailure { error ->
+                            log.warn(error) { "PTT finalization cancel failed: ${error.message}" }
+                        }
+                    finalizing.finalizationJob?.join()
+                    restoreSystemAudioAfterPtt(finalizing.systemAudioMuted)
+                    finishPtt()
+                }
+                log.info { "PTT finalization cancelled" }
                 return
             }
             is CancelAction.CancelRecording -> cancellation.capture
@@ -437,10 +495,11 @@ class RemotePttController(
                         }
                         PreparationCompletion.CANCEL -> PreparedAction.Cancel
                         PreparationCompletion.RELEASE -> {
-                            captureLifecycle = null
+                            val finalizing = recording.toFinalizing()
+                            captureLifecycle = finalizing
                             _state.value = PttState.FINALIZING
                             _statusMessage.value = localizedText("voice.finishingRecording")
-                            PreparedAction.Transcribe(recording)
+                            PreparedAction.Transcribe(finalizing)
                         }
                     }
                 }
@@ -454,7 +513,7 @@ class RemotePttController(
         when (preparedAction) {
             PreparedAction.Recording -> log.info { "PTT recording started" }
             PreparedAction.Cancel -> cleanupPreparation(preparation, preparedSession, null)
-            is PreparedAction.Transcribe -> finalizeAndQueue(preparedAction.capture)
+            is PreparedAction.Transcribe -> startFinalization(preparedAction.finalizing)
         }
     }
 
@@ -498,6 +557,11 @@ class RemotePttController(
             _statusMessage.value = null
             log.info { "PTT recording preparation cancelled" }
         }
+    }
+
+    private fun CaptureLifecycle.Recording.toFinalizing(): CaptureLifecycle.Finalizing {
+        (session as? ActiveRecordingSession.Streaming)?.failureMonitor?.cancel()
+        return CaptureLifecycle.Finalizing(this)
     }
 
     private suspend fun failStreamingRecording(
@@ -656,6 +720,14 @@ class RemotePttController(
             override val target: VoiceInputTarget,
             override val systemAudioMuted: Boolean,
         ) : CaptureLifecycle
+
+        data class Finalizing(
+            val recording: Recording,
+            var finalizationJob: Job? = null,
+        ) : CaptureLifecycle {
+            override val target: VoiceInputTarget get() = recording.target
+            override val systemAudioMuted: Boolean get() = recording.systemAudioMuted
+        }
     }
 
     private sealed interface ActiveRecordingSession {
@@ -688,7 +760,7 @@ class RemotePttController(
         data object Cancel : PreparedAction
 
         data class Transcribe(
-            val capture: CaptureLifecycle.Recording,
+            val finalizing: CaptureLifecycle.Finalizing,
         ) : PreparedAction
     }
 
@@ -700,7 +772,7 @@ class RemotePttController(
         ) : ReleaseAction
 
         data class Transcribe(
-            val capture: CaptureLifecycle.Recording,
+            val finalizing: CaptureLifecycle.Finalizing,
         ) : ReleaseAction
     }
 
@@ -714,10 +786,19 @@ class RemotePttController(
         data class CancelRecording(
             val capture: CaptureLifecycle.Recording,
         ) : CancelAction
+
+        data class CancelFinalizing(
+            val finalizing: CaptureLifecycle.Finalizing,
+        ) : CancelAction
     }
+
+    private class FinalizationHandoff(
+        val submit: suspend () -> Unit,
+    )
 
     private companion object {
         const val AVAILABILITY_REFRESH_MILLIS = 5_000L
         const val PREPARATION_TIMEOUT_MILLIS = 15_000L
+        const val FINALIZATION_HANDOFF_TIMEOUT_MILLIS = 40_000L
     }
 }

@@ -157,10 +157,12 @@ internal class VoiceTestStreamingDictationSession(
 ) : ClientStreamingDictationSession {
     override val failure = CompletableDeferred<Throwable>()
     private val transcript = CompletableDeferred<String>()
+    var stopAndTranscribeGate = CompletableDeferred(Unit)
     val stopped: Boolean get() = capture.stopped
     val cancellations: Int get() = capture.cancellations
 
     override suspend fun stopAndTranscribe(): Deferred<String> {
+        stopAndTranscribeGate.await()
         capture.stop()
         return transcript
     }

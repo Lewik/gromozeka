@@ -20,6 +20,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.collect
@@ -110,12 +111,14 @@ class ClientStreamingDictationService(
 
             var stopFailure: Throwable? = null
             try {
-                audio.stop()
+                withTimeout(CAPTURE_STOP_TIMEOUT_MILLIS) { audio.stop() }
             } catch (error: Throwable) {
                 stopFailure = error
-                recordFailure(error)
+                if (error !is CancellationException || error is TimeoutCancellationException) {
+                    withContext(NonCancellable) { recordFailure(error) }
+                }
             } finally {
-                spool.close()
+                withContext(NonCancellable) { spool.close() }
             }
             stopFailure?.let { throw it }
         }
@@ -269,65 +272,121 @@ class ClientStreamingDictationService(
     ) : ClientStreamingDictationSession {
         override val sessionId: String = remote.sessionId
         private val lifecycleMutex = Mutex()
-        private var closed = false
+        private val cleanupMutex = Mutex()
+        private val cleanupCompleted = CompletableDeferred<Unit>()
+        private var state = SessionState.OPEN
+        private var finalizer: Job? = null
+        private var cleanupStarted = false
+        private var cleanupFailure: Throwable? = null
 
-        override suspend fun stopAndTranscribe(): Deferred<String> = lifecycleMutex.withLock {
-            check(!closed) { "Streaming dictation session is already closed" }
-            closed = true
-            finishRequested.complete(Unit)
+        override suspend fun stopAndTranscribe(): Deferred<String> {
             val result = CompletableDeferred<String>()
-            try {
-                capture.stop()
-            } catch (error: Throwable) {
-                runCatching { cleanup() }
-                result.completeExceptionally(error)
-                return@withLock result
+            lifecycleMutex.withLock {
+                check(state == SessionState.OPEN) { "Streaming dictation session is already closed" }
+                state = SessionState.FINISHING
+                finishRequested.complete(Unit)
+                val job = scope.launch(start = CoroutineStart.LAZY) { finish(result) }
+                finalizer = job
+                job.start()
             }
-            scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                var text: String? = null
-                var terminalFailure: Throwable? = null
-                try {
-                    text = withTimeout(FINISH_TIMEOUT_MILLIS) {
-                        sender.join()
-                        if (failure.isCompleted) throw failure.await()
-                        remote.stop()
-                        select<Unit> {
-                            stopped.onAwait { }
-                            failure.onAwait { throw it }
-                        }
-                        reader.join()
-                        completedTranscript.await()
+            return result
+        }
+
+        override suspend fun cancel() {
+            val job = lifecycleMutex.withLock {
+                when (state) {
+                    SessionState.OPEN -> {
+                        state = SessionState.CLOSED
+                        null
                     }
-                } catch (error: Throwable) {
-                    terminalFailure = error
+                    SessionState.FINISHING -> {
+                        state = SessionState.CLOSED
+                        finalizer
+                    }
+                    SessionState.CLOSED -> return
                 }
-                runCatching { cleanup() }.onFailure { cleanupFailure ->
-                    if (terminalFailure == null) terminalFailure = cleanupFailure
-                }
-                val finalFailure = terminalFailure
-                if (finalFailure == null) result.complete(requireNotNull(text))
-                else result.completeExceptionally(finalFailure)
             }
-            result
+            job?.cancel(CancellationException("Streaming dictation finalization cancelled"))
+            job?.join()
+            withContext(NonCancellable) { cleanupOnce() }
         }
 
-        override suspend fun cancel() = lifecycleMutex.withLock {
-            if (closed) return@withLock
-            closed = true
-            cleanup()
+        private suspend fun finish(result: CompletableDeferred<String>) {
+            var text: String? = null
+            var terminalFailure: Throwable? = null
+            try {
+                text = withTimeout(FINISH_TIMEOUT_MILLIS) {
+                    capture.stop()
+                    sender.join()
+                    if (failure.isCompleted) throw failure.await()
+                    remote.stop()
+                    select<Unit> {
+                        stopped.onAwait { }
+                        failure.onAwait { throw it }
+                    }
+                    reader.join()
+                    completedTranscript.await()
+                }
+            } catch (error: Throwable) {
+                terminalFailure = error
+            }
+            withContext(NonCancellable) {
+                runCatching { cleanupOnce() }.onFailure { error ->
+                    if (terminalFailure == null) terminalFailure = error
+                }
+                lifecycleMutex.withLock {
+                    state = SessionState.CLOSED
+                    finalizer = null
+                }
+            }
+            val finalFailure = terminalFailure
+            if (finalFailure == null) result.complete(requireNotNull(text))
+            else result.completeExceptionally(finalFailure)
         }
 
-        private suspend fun cleanup() = withContext(NonCancellable) {
-            cancelRequested.complete(Unit)
-            sender.cancelAndJoin()
-            capture.cancel()
-            reader.cancelAndJoin()
-            withTimeoutOrNull(CLOSE_TIMEOUT_MILLIS) { remote.close() }
+        private suspend fun cleanupOnce() {
+            val ownsCleanup = cleanupMutex.withLock {
+                if (cleanupStarted) false else {
+                    cleanupStarted = true
+                    true
+                }
+            }
+            if (!ownsCleanup) {
+                cleanupCompleted.await()
+                cleanupFailure?.let { throw it }
+                return
+            }
+
+            var terminalFailure: Throwable? = null
+            try {
+                withContext(NonCancellable) {
+                    cancelRequested.complete(Unit)
+                    runCatching { sender.cancelAndJoin() }
+                        .onFailure { if (terminalFailure == null) terminalFailure = it }
+                    runCatching { capture.cancel() }
+                        .onFailure { if (terminalFailure == null) terminalFailure = it }
+                    runCatching { reader.cancelAndJoin() }
+                        .onFailure { if (terminalFailure == null) terminalFailure = it }
+                    runCatching { withTimeoutOrNull(CLOSE_TIMEOUT_MILLIS) { remote.close() } }
+                        .onFailure { if (terminalFailure == null) terminalFailure = it }
+                }
+            } finally {
+                cleanupFailure = terminalFailure
+                cleanupCompleted.complete(Unit)
+            }
+            terminalFailure?.let { throw it }
+        }
+
+        private enum class SessionState {
+            OPEN,
+            FINISHING,
+            CLOSED,
         }
     }
 
     private companion object {
         const val CONNECTION_TIMEOUT_MILLIS = 25_000L
+        const val CAPTURE_STOP_TIMEOUT_MILLIS = 10_000L
         const val FINISH_TIMEOUT_MILLIS = 35_000L
         const val CLOSE_TIMEOUT_MILLIS = 3_000L
     }
