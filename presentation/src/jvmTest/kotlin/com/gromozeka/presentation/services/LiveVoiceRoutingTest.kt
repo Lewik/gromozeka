@@ -42,6 +42,8 @@ class LiveVoiceRoutingTest {
         runCurrent()
 
         assertEquals(selectedInput, fixture.recorder.selectedInputId)
+        assertEquals(0, fixture.recorder.retainedStarts)
+        assertEquals(1, fixture.recorder.streamingStarts)
         controller.stop()
     }
 
@@ -72,6 +74,8 @@ class LiveVoiceRoutingTest {
         )
         controller.start()
         runCurrent()
+        assertEquals(0, fixture.recorder.retainedStarts)
+        assertEquals(1, fixture.recorder.streamingStarts)
         providerSession.events.emit(LiveVoiceProviderVadSpeechStartedEvent(providerSession.sessionId, "first"))
         runCurrent()
         fixture.app.selectTab(1)
