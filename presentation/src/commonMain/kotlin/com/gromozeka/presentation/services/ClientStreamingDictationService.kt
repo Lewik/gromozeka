@@ -287,6 +287,7 @@ class ClientStreamingDictationService(
         private val lifecycleMutex = Mutex()
         private val cleanupMutex = Mutex()
         private val cleanupCompleted = CompletableDeferred<Unit>()
+        private val captureReleased = CompletableDeferred<Unit>()
         private var state = SessionState.OPEN
         private var finalizer: Job? = null
         private var cleanupStarted = false
@@ -302,6 +303,7 @@ class ClientStreamingDictationService(
                 finalizer = job
                 job.start()
             }
+            captureReleased.await()
             return result
         }
 
@@ -331,6 +333,7 @@ class ClientStreamingDictationService(
             try {
                 text = withTimeout(FINISH_TIMEOUT_MILLIS) {
                     capture.stop()
+                    captureReleased.complete(Unit)
                     sender.join()
                     if (failure.isCompleted) throw failure.await()
                     remote.stop()
@@ -375,9 +378,14 @@ class ClientStreamingDictationService(
             try {
                 withContext(NonCancellable) {
                     val cancelRemote = cancelRequested.isCompleted || !stopped.isCompleted
-                    runCatching { sender.cancelAndJoin() }
-                        .onFailure { if (terminalFailure == null) terminalFailure = it }
+                    sender.cancel()
                     runCatching { capture.cancel() }
+                        .onSuccess { captureReleased.complete(Unit) }
+                        .onFailure { error ->
+                            captureReleased.completeExceptionally(error)
+                            if (terminalFailure == null) terminalFailure = error
+                        }
+                    runCatching { sender.join() }
                         .onFailure { if (terminalFailure == null) terminalFailure = it }
                     runCatching { reader.cancelAndJoin() }
                         .onFailure { if (terminalFailure == null) terminalFailure = it }

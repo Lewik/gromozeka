@@ -1,17 +1,28 @@
 package com.gromozeka.presentation.services
 
+import com.gromozeka.client.RealtimeTranscriptionClient
+import com.gromozeka.client.RealtimeTranscriptionRemoteSession
+import com.gromozeka.domain.model.AudioInput
 import com.gromozeka.domain.model.MessageInputContext
+import com.gromozeka.domain.model.PcmAudioChunk
 import com.gromozeka.domain.model.SpeechAudioSource
 import com.gromozeka.domain.model.TtsTask
-import com.gromozeka.domain.model.AudioInput
+import com.gromozeka.domain.model.ai.AiRuntimeSelection
 import com.gromozeka.domain.service.ConversationRuntimeWorkerId
 import com.gromozeka.presentation.services.translation.localizedText
+import com.gromozeka.remote.protocol.LiveInterpreterStatusEvent
+import com.gromozeka.remote.protocol.LiveInterpreterStoppedEvent
+import com.gromozeka.remote.protocol.RealtimeTranscriptionCompletedEvent
+import com.gromozeka.remote.protocol.RealtimeTranscriptionResultMode
+import com.gromozeka.remote.protocol.ServerPayload
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -476,6 +487,50 @@ class RemotePttRoutingTest {
     }
 
     @Test
+    fun `next recording waits for the previous microphone release but not provider completion`() = runTest {
+        val fixture = VoiceInputTestFixture(backgroundScope, autoSend = false)
+        fixture.open("a")
+        runCurrent()
+        val microphone = ExclusivePcmStreamer()
+        val realtime = PendingRealtimeClient()
+        val streaming = ClientStreamingDictationService(realtime, microphone)
+        val controller = fixture.controller(backgroundScope, streamingDictationService = streaming)
+        runCurrent()
+
+        controller.handlePTTEvent(PTTEvent.SINGLE_PUSH)
+        runCurrent()
+        assertEquals(PttState.RECORDING, controller.state.value)
+        val firstCapture = microphone.sessions.single()
+        val firstRemote = realtime.remotes.single()
+
+        controller.handlePTTRelease()
+        runCurrent()
+        assertTrue(firstCapture.stopStarted.isCompleted)
+        assertEquals(PttState.FINALIZING, controller.state.value)
+        assertFalse(controller.canRecord)
+
+        controller.handlePTTEvent(PTTEvent.SINGLE_PUSH)
+        runCurrent()
+        assertEquals(1, microphone.sessions.size)
+
+        firstCapture.stopGate.complete(Unit)
+        runCurrent()
+        assertTrue(firstRemote.stopStarted.isCompleted)
+        assertFalse(firstRemote.completed)
+        assertEquals(PttState.IDLE, controller.state.value)
+        assertTrue(controller.canRecord)
+
+        controller.handlePTTEvent(PTTEvent.SINGLE_PUSH)
+        runCurrent()
+        assertEquals(2, microphone.sessions.size)
+        assertEquals(PttState.RECORDING, controller.state.value)
+
+        controller.handlePTTCancel()
+        firstRemote.complete()
+        runCurrent()
+    }
+
+    @Test
     fun `streaming connection failure returns to idle and remains visible`() = runTest {
         val fixture = VoiceInputTestFixture(backgroundScope, autoSend = false)
         fixture.open("a")
@@ -668,6 +723,100 @@ class RemotePttRoutingTest {
 
     private enum class SwitchPoint { PREPARING, RECORDING, RECOGNITION, WORKER_RECORDING, CLOSED }
 
+    private class ExclusivePcmStreamer : ClientPcmAudioStreamer {
+        override val unavailableReason = null
+        val sessions = mutableListOf<ExclusivePcmSession>()
+        private var active: ExclusivePcmSession? = null
+
+        override suspend fun start(
+            scope: CoroutineScope,
+            onChunk: suspend (PcmAudioChunk) -> Unit,
+        ): ClientPcmAudioStreamingSession {
+            check(active == null) { "Exclusive microphone is already active" }
+            return ExclusivePcmSession { session ->
+                if (active === session) active = null
+            }.also { session ->
+                active = session
+                sessions += session
+            }
+        }
+    }
+
+    private class ExclusivePcmSession(
+        private val release: (ExclusivePcmSession) -> Unit,
+    ) : ClientPcmAudioStreamingSession {
+        override val failure = CompletableDeferred<Throwable>()
+        val stopStarted = CompletableDeferred<Unit>()
+        val stopGate = CompletableDeferred<Unit>()
+        private var released = false
+
+        override suspend fun stop() {
+            stopStarted.complete(Unit)
+            stopGate.await()
+            releaseOnce()
+        }
+
+        override fun cancel() {
+            stopGate.complete(Unit)
+            releaseOnce()
+        }
+
+        private fun releaseOnce() {
+            if (!released) {
+                released = true
+                release(this)
+            }
+        }
+    }
+
+    private class PendingRealtimeClient : RealtimeTranscriptionClient {
+        val remotes = mutableListOf<PendingRealtimeSession>()
+
+        override suspend fun unavailableReason() = null
+
+        override suspend fun start(
+            languages: List<String>,
+            selection: AiRuntimeSelection?,
+            nativeTranslationLanguage: String?,
+            resultMode: RealtimeTranscriptionResultMode,
+            sessionId: String,
+        ): RealtimeTranscriptionRemoteSession = PendingRealtimeSession(sessionId).also { remote ->
+            remotes += remote
+            remote.output.trySend(LiveInterpreterStatusEvent(sessionId, "interpreter.status.listening"))
+        }
+    }
+
+    private class PendingRealtimeSession(
+        override val sessionId: String,
+    ) : RealtimeTranscriptionRemoteSession {
+        val output = Channel<ServerPayload>(Channel.UNLIMITED)
+        override val events = output.receiveAsFlow()
+        val stopStarted = CompletableDeferred<Unit>()
+        var completed = false
+            private set
+
+        override suspend fun sendAudioChunk(chunk: PcmAudioChunk) = Unit
+
+        override suspend fun stop() {
+            stopStarted.complete(Unit)
+        }
+
+        override suspend fun cancel() {
+            output.close()
+        }
+
+        override suspend fun close() {
+            output.close()
+        }
+
+        suspend fun complete() {
+            completed = true
+            output.send(RealtimeTranscriptionCompletedEvent(sessionId, "Completed $sessionId"))
+            output.send(LiveInterpreterStoppedEvent(sessionId))
+            output.close()
+        }
+    }
+
     private class TrackingTtsQueue : TtsQueue {
         override val isPlaying: StateFlow<Boolean> = MutableStateFlow(false)
         var blocks = 0
@@ -694,13 +843,14 @@ class RemotePttRoutingTest {
         scope: CoroutineScope,
         ttsQueue: TtsQueue = NoOpTtsQueue(),
         systemAudioMuteService: SystemAudioMuteService = NoOpSystemAudioMuteService,
+        streamingDictationService: StreamingDictationService = streaming,
     ): RemotePttController {
         val delivery = VoiceInputDelivery(app, settings, MessageInputContext.ClientPlatform.DESKTOP)
         val feedback = UiFeedbackController()
         val queue = VoiceTranscriptionQueue(transcription, delivery, settings, feedback, scope)
         return RemotePttController(
             appViewModel = app,
-            streamingDictationService = streaming,
+            streamingDictationService = streamingDictationService,
             audioTranscriptionService = transcription,
             transcriptionQueue = queue,
             ttsQueue = ttsQueue,

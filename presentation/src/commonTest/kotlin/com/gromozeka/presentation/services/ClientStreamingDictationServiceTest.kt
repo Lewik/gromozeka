@@ -27,6 +27,7 @@ import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -105,6 +106,36 @@ class ClientStreamingDictationServiceTest {
     }
 
     @Test
+    fun `finalization handoff waits for microphone release but not provider completion`() = runTest {
+        val client = FakeRealtimeClient()
+        val microphone = FakePcmStreamer().apply { session.stopGate = CompletableDeferred() }
+        val service = ClientStreamingDictationService(client, microphone)
+        val capture = service.startCapture(backgroundScope)
+        val starting = async { capture.confirm("dictation-release-boundary", listOf("en")) }
+        runCurrent()
+        val session = starting.await()
+        client.remote.stopAction = { }
+
+        val handoff = async { session.stopAndTranscribe() }
+        runCurrent()
+
+        assertTrue(microphone.session.stopped)
+        assertFalse(handoff.isCompleted)
+        microphone.session.stopGate.complete(Unit)
+        runCurrent()
+
+        val transcript = handoff.await()
+        assertTrue(client.remote.stopped)
+        assertFalse(transcript.isCompleted)
+
+        client.remote.output.send(RealtimeTranscriptionCompletedEvent(client.remote.sessionId, "Released final"))
+        client.remote.output.send(LiveInterpreterStoppedEvent(client.remote.sessionId))
+        client.remote.output.close()
+        runCurrent()
+        assertEquals("Released final", transcript.await())
+    }
+
+    @Test
     fun `provider failure is exposed and finalization fails explicitly`() = runTest {
         val client = FakeRealtimeClient()
         val service = ClientStreamingDictationService(client, FakePcmStreamer())
@@ -135,14 +166,15 @@ class ClientStreamingDictationServiceTest {
         runCurrent()
         val session = starting.await()
 
-        val transcript = session.stopAndTranscribe()
+        val handoff = async { session.stopAndTranscribe() }
         runCurrent()
         assertTrue(microphone.session.stopped)
-        assertTrue(!transcript.isCompleted)
+        assertFalse(handoff.isCompleted)
 
         advanceTimeBy(10_001)
         runCurrent()
 
+        val transcript = handoff.await()
         assertFailsWith<TimeoutCancellationException> { transcript.await() }
         assertTrue(microphone.session.cancelled)
         assertTrue(client.remote.cancelled)
@@ -181,12 +213,13 @@ class ClientStreamingDictationServiceTest {
         val starting = async { capture.confirm("dictation-cancel-finalizing", listOf("en")) }
         runCurrent()
         val session = starting.await()
-        val transcript = session.stopAndTranscribe()
+        val handoff = async { session.stopAndTranscribe() }
         runCurrent()
 
         session.cancel()
         runCurrent()
 
+        val transcript = handoff.await()
         assertFailsWith<CancellationException> { transcript.await() }
         assertTrue(microphone.session.cancelled)
         assertTrue(client.remote.cancelled)
