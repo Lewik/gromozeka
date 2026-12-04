@@ -1052,6 +1052,16 @@ data class StopLiveInterpreterCommand(
 }
 
 @Serializable
+@SerialName("cancel_live_interpreter")
+data class CancelLiveInterpreterCommand(
+    val sessionId: String,
+) : ClientPayload {
+    init {
+        require(liveSessionIdPattern.matches(sessionId)) { "Invalid Live session id" }
+    }
+}
+
+@Serializable
 @SerialName("live_voice_provider_vad_audio_chunk")
 data class LiveVoiceProviderVadAudioChunkCommand(
     val sessionId: String,

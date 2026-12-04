@@ -6,6 +6,7 @@ import com.gromozeka.domain.model.Conversation
 import com.gromozeka.domain.model.User
 import com.gromozeka.domain.model.UserSession
 import com.gromozeka.domain.service.AuthenticationService
+import com.gromozeka.remote.protocol.CancelLiveInterpreterCommand
 import com.gromozeka.remote.protocol.ClientInstanceId
 import com.gromozeka.remote.protocol.ClientSessionId
 import com.gromozeka.remote.protocol.GromozekaClientEnvelope
@@ -197,14 +198,20 @@ class SpringWebSocketTransportTest {
             PcmAudioChunk(0, byteArrayOf(0, 1)),
         )
         val stopCommand = StopLiveInterpreterCommand("live-concurrency-asr")
+        val cancelCommand = CancelLiveInterpreterCommand("live-concurrency-asr")
         val audioProcessed = CompletableDeferred<Unit>()
         val stopProcessed = CompletableDeferred<Unit>()
+        val cancelProcessed = CompletableDeferred<Unit>()
         `when`(interpreter.append(any() ?: fallbackOwner, any() ?: user, any() ?: audioCommand)).thenAnswer {
             audioProcessed.complete(Unit)
             true
         }
         `when`(interpreter.stop(any() ?: fallbackOwner, any() ?: stopCommand)).thenAnswer {
             stopProcessed.complete(Unit)
+            true
+        }
+        `when`(interpreter.cancel(any() ?: fallbackOwner, any() ?: cancelCommand)).thenAnswer {
+            cancelProcessed.complete(Unit)
             true
         }
         `when`(interpreter.stopOwnedBy(any() ?: fallbackOwner)).thenReturn(0)
@@ -245,9 +252,11 @@ class SpringWebSocketTransportTest {
 
             send("audio", audioCommand)
             send("stop", stopCommand)
+            send("cancel", cancelCommand)
             withTimeout(5_000) {
                 audioProcessed.await()
                 stopProcessed.await()
+                cancelProcessed.await()
             }
             assertFalse(translatedResponse.isCompleted)
 

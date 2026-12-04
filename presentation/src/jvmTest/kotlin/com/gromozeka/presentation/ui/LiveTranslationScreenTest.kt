@@ -299,6 +299,7 @@ class LiveTranslationScreenTest {
                     sessionOutput.send(LiveInterpreterStoppedEvent(this.sessionId))
                     sessionOutput.close()
                 }
+                override suspend fun cancel() { sessionOutput.close() }
                 override suspend fun close() { closes += 1; sessionOutput.close() }
             }
         }

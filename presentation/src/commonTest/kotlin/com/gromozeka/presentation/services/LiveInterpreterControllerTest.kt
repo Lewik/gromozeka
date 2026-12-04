@@ -101,6 +101,7 @@ class LiveInterpreterControllerTest {
         assertTrue(controller.state.value.entries.any { it is LiveTranscriptEntry.Gap })
         assertTrue(controller.state.value.segments.last().interrupted)
         assertTrue(mic.captures.single().cancelled)
+        assertTrue(old.cancelled)
         assertTrue(old.closed)
         advanceTimeBy(100)
         runCurrent()
@@ -213,6 +214,7 @@ class LiveInterpreterControllerTest {
         controller.cancel()
         runCurrent()
         assertTrue(microphone.captures.single().cancelled)
+        assertTrue(client.sessions.single().cancelled)
         assertTrue(client.sessions.single().closed)
         assertEquals(LiveInterpreterPhase.STOPPED, controller.state.value.phase)
     }
@@ -251,6 +253,7 @@ class LiveInterpreterControllerTest {
         assertEquals("unfinished original", controller.state.value.segments.single().text)
         assertTrue(controller.state.value.segments.single().interrupted)
         assertTrue(controller.state.value.entries.any { it is LiveTranscriptEntry.Gap })
+        assertTrue(remote.cancelled)
         assertTrue(remote.closed)
     }
 
@@ -348,6 +351,7 @@ class LiveInterpreterControllerTest {
         controller.stop()
         runCurrent()
         assertEquals(LiveInterpreterPhase.STOPPED, controller.state.value.phase)
+        assertTrue(!native.sessions.single().cancelled)
         assertTrue(controller.translations.state.value.captureFinished)
     }
 
@@ -394,6 +398,7 @@ class LiveInterpreterControllerTest {
         val output = Channel<ServerPayload>(Channel.UNLIMITED)
         override val events = output.receiveAsFlow()
         var closed = false
+        var cancelled = false
         var suppressStopEvent = false
         private var stopped = false
         init { output.trySend(LiveInterpreterStatusEvent(sessionId, "interpreter.status.listening")) }
@@ -421,6 +426,7 @@ class LiveInterpreterControllerTest {
             output.send(LiveInterpreterStoppedEvent(sessionId))
             output.close()
         }
+        override suspend fun cancel() { cancelled = true; output.close() }
         override suspend fun close() { closed = true; output.close() }
     }
 

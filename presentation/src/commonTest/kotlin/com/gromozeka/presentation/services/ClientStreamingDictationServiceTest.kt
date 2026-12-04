@@ -66,6 +66,7 @@ class ClientStreamingDictationServiceTest {
         assertEquals("Hello world.", session.stopAndTranscribe().await())
         assertTrue(microphone.session.stopped)
         assertTrue(remote.stopped)
+        assertTrue(!remote.cancelled)
         assertTrue(remote.closed)
     }
 
@@ -144,6 +145,7 @@ class ClientStreamingDictationServiceTest {
 
         assertFailsWith<TimeoutCancellationException> { transcript.await() }
         assertTrue(microphone.session.cancelled)
+        assertTrue(client.remote.cancelled)
         assertTrue(client.remote.closed)
     }
 
@@ -166,6 +168,7 @@ class ClientStreamingDictationServiceTest {
         runCurrent()
 
         assertFailsWith<TimeoutCancellationException> { transcript.await() }
+        assertTrue(client.remote.cancelled)
         assertTrue(client.remote.closed)
     }
 
@@ -186,6 +189,7 @@ class ClientStreamingDictationServiceTest {
 
         assertFailsWith<CancellationException> { transcript.await() }
         assertTrue(microphone.session.cancelled)
+        assertTrue(client.remote.cancelled)
         assertTrue(client.remote.closed)
     }
 
@@ -217,6 +221,8 @@ class ClientStreamingDictationServiceTest {
         session.cancel()
 
         assertTrue(microphone.session.cancelled)
+        assertTrue(client.remote.cancelled)
+        assertTrue(!client.remote.stopped)
         assertTrue(client.remote.closed)
     }
 
@@ -255,6 +261,7 @@ class ClientStreamingDictationServiceTest {
         val chunks = mutableListOf<PcmAudioChunk>()
         override val events = output.receiveAsFlow()
         var stopped = false
+        var cancelled = false
         var closed = false
         var stopAction: suspend () -> Unit = {
             output.send(LiveInterpreterStoppedEvent(sessionId))
@@ -269,6 +276,11 @@ class ClientStreamingDictationServiceTest {
             if (stopped) return
             stopped = true
             stopAction()
+        }
+
+        override suspend fun cancel() {
+            cancelled = true
+            output.close()
         }
 
         override suspend fun close() {

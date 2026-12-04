@@ -9,6 +9,7 @@ import com.gromozeka.domain.model.Artifact
 import com.gromozeka.domain.model.ArtifactUpload
 import com.gromozeka.domain.service.ActiveGenerationSnapshot
 import com.gromozeka.domain.service.ConversationRuntimeEvent
+import com.gromozeka.remote.protocol.CancelLiveInterpreterCommand
 import com.gromozeka.remote.protocol.ClientActivityKind
 import com.gromozeka.remote.protocol.ClientInstanceId
 import com.gromozeka.remote.protocol.ClientPayload
@@ -539,9 +540,9 @@ internal class GromozekaWsClient(
         } catch (error: Throwable) {
             withContext(NonCancellable) {
                 try {
-                    withTimeout(2_000) { sendEnvelope(connection, GromozekaClientEnvelope(uuid7(), StopLiveInterpreterCommand(request.sessionId))) }
+                    withTimeout(2_000) { sendEnvelope(connection, GromozekaClientEnvelope(uuid7(), CancelLiveInterpreterCommand(request.sessionId))) }
                 } catch (cleanupError: Exception) {
-                    log.warn { "Live start cleanup could not be sent: type=${cleanupError::class.simpleName}" }
+                    log.warn { "Live start cancellation could not be sent: type=${cleanupError::class.simpleName}" }
                 } finally {
                     closeRealtimeTranscriptionSession(request.sessionId)
                 }
@@ -573,6 +574,11 @@ internal class GromozekaWsClient(
     suspend fun stopRealtimeTranscription(sessionId: String) {
         val registered = registryMutex.withLock { realtimeTranscriptionSessions[sessionId] } ?: return
         sendEnvelope(registered.connection, GromozekaClientEnvelope(uuid7(), StopLiveInterpreterCommand(sessionId)))
+    }
+
+    suspend fun cancelRealtimeTranscription(sessionId: String) {
+        val registered = registryMutex.withLock { realtimeTranscriptionSessions[sessionId] } ?: return
+        sendEnvelope(registered.connection, GromozekaClientEnvelope(uuid7(), CancelLiveInterpreterCommand(sessionId)))
     }
 
     suspend fun closeRealtimeTranscriptionSession(sessionId: String) {
@@ -984,7 +990,7 @@ internal class GromozekaWsClient(
         val result = registered.channel.trySend(payload)
         if (!result.isSuccess && !result.isClosed) {
             registered.channel.close(LiveTranscriptionException("Live event buffer overflow", retryable = true))
-            sendEnvelope(registered.connection, GromozekaClientEnvelope(uuid7(), StopLiveInterpreterCommand(sessionId)))
+            sendEnvelope(registered.connection, GromozekaClientEnvelope(uuid7(), CancelLiveInterpreterCommand(sessionId)))
         }
     }
 

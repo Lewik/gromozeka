@@ -13,6 +13,8 @@ import com.gromozeka.shared.uuid.uuid7
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 interface RealtimeTranscriptionClient {
     suspend fun unavailableReason(): SpeechAvailabilityFailure? = null
@@ -31,6 +33,7 @@ interface RealtimeTranscriptionRemoteSession {
     val events: Flow<ServerPayload>
     suspend fun sendAudioChunk(chunk: PcmAudioChunk)
     suspend fun stop()
+    suspend fun cancel()
     suspend fun close()
 }
 
@@ -61,7 +64,10 @@ class RemoteRealtimeTranscriptionService internal constructor(
             throw LiveTranscriptionException("Realtime connection to Gromozeka was lost", retryable = true, cause = error)
         }
         return object : RealtimeTranscriptionRemoteSession {
-            private var stopped = false
+            private val lifecycleMutex = Mutex()
+            private var terminalCommand: TerminalCommand? = null
+            private var cancelRequested = false
+            private var closed = false
             override val sessionId: String = session.sessionId
             override val events: Flow<ServerPayload> = session.channel.receiveAsFlow().catch { error ->
                 if (error is RemoteConnectionLostException) {
@@ -77,19 +83,37 @@ class RemoteRealtimeTranscriptionService internal constructor(
             override suspend fun sendAudioChunk(chunk: PcmAudioChunk) =
                 client.sendRealtimeTranscriptionAudioChunk(sessionId, chunk)
 
-            override suspend fun stop() {
-                if (stopped) return
-                stopped = true
+            override suspend fun stop() = lifecycleMutex.withLock {
+                if (closed || cancelRequested || terminalCommand != null) return@withLock
                 client.stopRealtimeTranscription(sessionId)
+                terminalCommand = TerminalCommand.STOP
             }
 
-            override suspend fun close() {
+            override suspend fun cancel() = lifecycleMutex.withLock {
+                if (closed || terminalCommand == TerminalCommand.CANCEL) return@withLock
+                cancelRequested = true
+                client.cancelRealtimeTranscription(sessionId)
+                terminalCommand = TerminalCommand.CANCEL
+            }
+
+            override suspend fun close() = lifecycleMutex.withLock {
+                if (closed) return@withLock
                 try {
-                    stop()
+                    if (terminalCommand == null || (cancelRequested && terminalCommand != TerminalCommand.CANCEL)) {
+                        cancelRequested = true
+                        client.cancelRealtimeTranscription(sessionId)
+                        terminalCommand = TerminalCommand.CANCEL
+                    }
                 } finally {
                     client.closeRealtimeTranscriptionSession(sessionId)
+                    closed = true
                 }
             }
         }
     }
+}
+
+private enum class TerminalCommand {
+    STOP,
+    CANCEL,
 }

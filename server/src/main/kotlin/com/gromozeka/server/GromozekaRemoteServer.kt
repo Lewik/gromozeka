@@ -264,6 +264,8 @@ class GromozekaRemoteServer(
                                 liveInterpreterApplicationService.append(liveInterpreterOwner, currentUser, payload)
                             is StopLiveInterpreterCommand ->
                                 liveInterpreterApplicationService.stop(liveInterpreterOwner, payload)
+                            is CancelLiveInterpreterCommand ->
+                                liveInterpreterApplicationService.cancel(liveInterpreterOwner, payload)
                             is LiveVoiceProviderVadAudioChunkCommand ->
                                 liveVoiceProviderVadApplicationService.append(liveVoiceProviderVadOwner, payload)
                             is StopLiveVoiceProviderVadCommand ->

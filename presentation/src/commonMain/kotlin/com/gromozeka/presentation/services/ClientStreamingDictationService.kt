@@ -319,6 +319,7 @@ class ClientStreamingDictationService(
                     SessionState.CLOSED -> return
                 }
             }
+            cancelRequested.complete(Unit)
             job?.cancel(CancellationException("Streaming dictation finalization cancelled"))
             job?.join()
             withContext(NonCancellable) { cleanupOnce() }
@@ -373,13 +374,17 @@ class ClientStreamingDictationService(
             var terminalFailure: Throwable? = null
             try {
                 withContext(NonCancellable) {
-                    cancelRequested.complete(Unit)
+                    val cancelRemote = cancelRequested.isCompleted || !stopped.isCompleted
                     runCatching { sender.cancelAndJoin() }
                         .onFailure { if (terminalFailure == null) terminalFailure = it }
                     runCatching { capture.cancel() }
                         .onFailure { if (terminalFailure == null) terminalFailure = it }
                     runCatching { reader.cancelAndJoin() }
                         .onFailure { if (terminalFailure == null) terminalFailure = it }
+                    if (cancelRemote) {
+                        runCatching { withTimeoutOrNull(CLOSE_TIMEOUT_MILLIS) { remote.cancel() } }
+                            .onFailure { if (terminalFailure == null) terminalFailure = it }
+                    }
                     runCatching { withTimeoutOrNull(CLOSE_TIMEOUT_MILLIS) { remote.close() } }
                         .onFailure { if (terminalFailure == null) terminalFailure = it }
                 }

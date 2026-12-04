@@ -11,6 +11,7 @@ import com.gromozeka.domain.service.LiveTranscriptionException
 import com.gromozeka.domain.service.LiveTranscriptionProvider
 import com.gromozeka.domain.service.LiveTranscriptionSession
 import com.gromozeka.domain.service.LiveTranscriptionTurnDetection
+import com.gromozeka.remote.protocol.CancelLiveInterpreterCommand
 import com.gromozeka.remote.protocol.LiveInterpreterAudioChunkCommand
 import com.gromozeka.remote.protocol.LiveInterpreterFailedEvent
 import com.gromozeka.remote.protocol.LiveInterpreterNativeTranslationEvent
@@ -131,17 +132,38 @@ class LiveInterpreterApplicationService(
         val session = sessions[command.sessionId]?.takeIf { it.owner === owner }
         if (session != null) return@synchronized session.stop()
 
-        // Stop may overtake its Start RPC while that RPC is still being authorized.
-        if (owner.canceledStarts.size >= 1_024 && command.sessionId !in owner.canceledStarts) {
+        recordCanceledStart(owner, command.sessionId)
+        false
+    }
+
+    internal suspend fun cancel(owner: LiveInterpreterSessionOwner, command: CancelLiveInterpreterCommand): Boolean {
+        val session = synchronized(owner.lock) {
+            if (owner.closed) return@synchronized null
+            val existing = sessions[command.sessionId]?.takeIf { it.owner === owner }
+            if (existing == null) {
+                recordCanceledStart(owner, command.sessionId)
+                null
+            } else if (sessions.remove(command.sessionId, existing)) {
+                existing
+            } else {
+                null
+            }
+        } ?: return false
+        session.cancel()
+        return true
+    }
+
+    private fun recordCanceledStart(owner: LiveInterpreterSessionOwner, sessionId: String) {
+        // A terminal command may overtake its Start RPC while that RPC is still being authorized.
+        if (owner.canceledStarts.size >= 1_024 && sessionId !in owner.canceledStarts) {
             owner.closed = true
             owner.canceledStarts.clear()
             sessions.values.filter { it.owner === owner }.forEach {
                 it.abort(LiveTranscriptionException("Live cancellation limit reached; reconnect the client to start again", retryable = false))
             }
-            return@synchronized false
+            return
         }
-        owner.canceledStarts += command.sessionId
-        false
+        owner.canceledStarts += sessionId
     }
 
     internal suspend fun stopOwnedBy(owner: LiveInterpreterSessionOwner): Int {

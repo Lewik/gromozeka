@@ -4,6 +4,7 @@ import com.gromozeka.domain.model.SpeechAvailabilityFailure
 import com.gromozeka.domain.model.ai.AiModelConfiguration
 import com.gromozeka.domain.model.ai.AiRuntimeSelection
 import com.gromozeka.domain.service.LiveTranscriptionException
+import com.gromozeka.remote.protocol.CancelLiveInterpreterCommand
 import com.gromozeka.remote.protocol.ClientInstanceId
 import com.gromozeka.remote.protocol.ClientPayload
 import com.gromozeka.remote.protocol.LiveInterpreterAudioChunkCommand
@@ -100,8 +101,8 @@ class RemoteLiveServicesTransportTest {
                 assertEquals("ru", start.nativeTranslationLanguage)
                 sendPayload("early-status", LiveInterpreterStatusEvent(start.sessionId, "interpreter.status.listening"))
                 sendPayload(request.id, LiveInterpreterStartedResponse(start.sessionId))
-                val stop = incoming.receive().envelope().payload as StopLiveInterpreterCommand
-                assertEquals(start.sessionId, stop.sessionId)
+                val cancel = incoming.receive().envelope().payload as CancelLiveInterpreterCommand
+                assertEquals(start.sessionId, cancel.sessionId)
                 stopped.complete(Unit)
             } }
         }
@@ -256,6 +257,44 @@ class RemoteLiveServicesTransportTest {
                 assertContentEquals(first.data, a.chunk.data)
                 assertContentEquals(second.data, b.chunk.data)
                 assertEquals(StopLiveInterpreterCommand(session.sessionId), commands[2])
+                session.close()
+            }
+        } finally { client.close(); owner.cancelAndJoin() }
+    }
+
+    @Test
+    fun `cancel overrides an in-flight graceful stop with a distinct command`() = testApplication {
+        val observed = CompletableDeferred<List<ClientPayload>>()
+        application {
+            install(WebSockets)
+            routing { webSocket("/ws") {
+                incoming.receive()
+                val request = incoming.receive().envelope()
+                val start = request.payload as StartLiveInterpreterRequest
+                sendPayload(request.id, LiveInterpreterStartedResponse(start.sessionId))
+                sendPayload("ready", LiveInterpreterStatusEvent(start.sessionId, "interpreter.status.listening"))
+                observed.complete((0 until 2).map { incoming.receive().envelope().payload })
+            } }
+        }
+        val owner = SupervisorJob()
+        val client = GromozekaWsClient(
+            url = "ws://localhost/ws", httpClient = createClient { install(ClientWebSockets) },
+            scope = CoroutineScope(owner + Dispatchers.Unconfined), clientInstanceId = ClientInstanceId("live-cancel"),
+            clientPlatform = RemoteClientPlatform.DESKTOP,
+        )
+        try {
+            withTimeout(10_000) {
+                val session = RemoteRealtimeTranscriptionService(client).start(emptyList(), selection)
+                session.events.first()
+                session.stop()
+                session.cancel()
+                assertEquals(
+                    listOf(
+                        StopLiveInterpreterCommand(session.sessionId),
+                        CancelLiveInterpreterCommand(session.sessionId),
+                    ),
+                    observed.await(),
+                )
                 session.close()
             }
         } finally { client.close(); owner.cancelAndJoin() }

@@ -664,6 +664,16 @@ class RemoteProtocolCodecTest {
         assertEquals(7, audio.chunk.sequenceNumber)
         assertEquals(16_000, audio.chunk.sampleRate)
         assertEquals(PcmByteOrder.BIG_ENDIAN, audio.chunk.byteOrder)
+        listOf<ClientPayload>(
+            StopLiveInterpreterCommand("live-session-1"),
+            CancelLiveInterpreterCommand("live-session-1"),
+        ).forEach { terminalCommand ->
+            val envelope = GromozekaClientEnvelope("live-terminal", terminalCommand)
+            assertEquals(
+                terminalCommand,
+                RemoteProtocolCodec.decodeClientBinary(RemoteProtocolCodec.encodeClientBinary(envelope)).payload,
+            )
+        }
         val partialEnvelope = GromozekaServerEnvelope("partial", LiveInterpreterTranscriptEvent(
             "live-session-1", "segment-1", null, "שלום", false,
         ))

@@ -257,6 +257,7 @@ class LiveInterpreterController(
     ) {
         var remote: RealtimeTranscriptionRemoteSession? = null
         var audio: ClientPcmAudioStreamingSession? = null
+        var completedGracefully = false
         try {
             coroutineScope {
                 translations.beginEpoch(epoch)
@@ -323,12 +324,19 @@ class LiveInterpreterController(
                     translations.finish()
                 }
             }
+            completedGracefully = true
         } finally {
             withContext(NonCancellable) {
                 try {
                     audio?.cancel()
                 } finally {
-                    withTimeout(3_000) { remote?.close() }
+                    withTimeout(3_000) {
+                        try {
+                            if (!completedGracefully) remote?.cancel()
+                        } finally {
+                            remote?.close()
+                        }
+                    }
                 }
             }
         }
