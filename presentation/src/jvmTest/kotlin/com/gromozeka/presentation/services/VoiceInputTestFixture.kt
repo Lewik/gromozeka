@@ -122,6 +122,7 @@ internal class VoiceTestStreamingDictation : StreamingDictationService {
     var permissionRequestResult = true
     var permissionRequests = 0
     var preparation = CompletableDeferred(Unit)
+    var onStartCapture: () -> Unit = {}
     val captures = Channel<VoiceTestStreamingDictationCapture>(Channel.UNLIMITED)
     val sessions = Channel<VoiceTestStreamingDictationSession>(Channel.UNLIMITED)
 
@@ -135,8 +136,10 @@ internal class VoiceTestStreamingDictation : StreamingDictationService {
         return microphonePermissionGranted
     }
 
-    override suspend fun startCapture(scope: CoroutineScope): ClientStreamingDictationCapture =
-        VoiceTestStreamingDictationCapture(this).also { captures.send(it) }
+    override suspend fun startCapture(scope: CoroutineScope): ClientStreamingDictationCapture {
+        onStartCapture()
+        return VoiceTestStreamingDictationCapture(this).also { captures.send(it) }
+    }
 }
 
 internal class VoiceTestStreamingDictationCapture(

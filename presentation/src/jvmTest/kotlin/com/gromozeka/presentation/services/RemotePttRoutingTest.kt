@@ -2,6 +2,7 @@ package com.gromozeka.presentation.services
 
 import com.gromozeka.domain.model.MessageInputContext
 import com.gromozeka.domain.model.SpeechAudioSource
+import com.gromozeka.domain.model.TtsTask
 import com.gromozeka.domain.model.AudioInput
 import com.gromozeka.domain.service.ConversationRuntimeWorkerId
 import com.gromozeka.presentation.services.translation.localizedText
@@ -9,6 +10,8 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -58,6 +61,114 @@ class RemotePttRoutingTest {
         assertTrue(fixture.streaming.sessions.tryReceive().isFailure)
         assertEquals("", fixture.app.tabState.value.tabs.single().userInput)
         assertNotNull(controller.statusMessage.value)
+    }
+
+    @Test
+    fun `raw press suppresses output before capture and hold transfers ownership`() = runTest {
+        val fixture = VoiceInputTestFixture(backgroundScope, autoSend = false)
+        fixture.open("a")
+        runCurrent()
+        val tts = TrackingTtsQueue()
+        val systemAudio = TrackingSystemAudioMuteService()
+        val controller = fixture.controller(backgroundScope, tts, systemAudio)
+        runCurrent()
+        fixture.streaming.onStartCapture = {
+            assertEquals(1, tts.blocks)
+            assertEquals(1, systemAudio.mutes)
+            assertEquals(0, tts.allows)
+            assertEquals(0, systemAudio.restores)
+        }
+        val detector = UnifiedGestureDetector(controller, backgroundScope) { testScheduler.currentTime }
+
+        detector.onGestureDown()
+        runCurrent()
+        fixture.streaming.captures.receive()
+        advanceTimeBy(150)
+        runCurrent()
+        val session = fixture.streaming.sessions.receive()
+        assertEquals(0, tts.allows)
+        assertEquals(0, systemAudio.restores)
+
+        detector.onGestureUp()
+        runCurrent()
+        session.complete("Dictated text")
+        runCurrent()
+
+        assertEquals(1, tts.allows)
+        assertEquals(1, systemAudio.restores)
+    }
+
+    @Test
+    fun `short click releases speculative output suppression`() = runTest {
+        val fixture = VoiceInputTestFixture(backgroundScope, autoSend = false)
+        fixture.open("a")
+        runCurrent()
+        val tts = TrackingTtsQueue()
+        val systemAudio = TrackingSystemAudioMuteService()
+        val controller = fixture.controller(backgroundScope, tts, systemAudio)
+        runCurrent()
+        val detector = UnifiedGestureDetector(controller, backgroundScope) { testScheduler.currentTime }
+
+        detector.onGestureDown()
+        runCurrent()
+        val capture = fixture.streaming.captures.receive()
+        detector.onGestureUp()
+        runCurrent()
+
+        assertEquals(1, capture.cancellations)
+        assertEquals(1, tts.blocks)
+        assertEquals(1, tts.allows)
+        assertEquals(1, systemAudio.mutes)
+        assertEquals(1, systemAudio.restores)
+    }
+
+    @Test
+    fun `double click releases suppression for both speculative captures`() = runTest {
+        val fixture = VoiceInputTestFixture(backgroundScope, autoSend = false)
+        fixture.open("a")
+        runCurrent()
+        val tts = TrackingTtsQueue()
+        val systemAudio = TrackingSystemAudioMuteService()
+        val controller = fixture.controller(backgroundScope, tts, systemAudio)
+        runCurrent()
+        val detector = UnifiedGestureDetector(controller, backgroundScope) { testScheduler.currentTime }
+
+        repeat(2) {
+            detector.onGestureDown()
+            runCurrent()
+            fixture.streaming.captures.receive()
+            detector.onGestureUp()
+            runCurrent()
+        }
+
+        assertEquals(2, tts.blocks)
+        assertEquals(2, tts.allows)
+        assertEquals(2, systemAudio.mutes)
+        assertEquals(2, systemAudio.restores)
+    }
+
+    @Test
+    fun `cancelled press releases speculative output suppression`() = runTest {
+        val fixture = VoiceInputTestFixture(backgroundScope, autoSend = false)
+        fixture.open("a")
+        runCurrent()
+        val tts = TrackingTtsQueue()
+        val systemAudio = TrackingSystemAudioMuteService()
+        val controller = fixture.controller(backgroundScope, tts, systemAudio)
+        runCurrent()
+        val detector = UnifiedGestureDetector(controller, backgroundScope) { testScheduler.currentTime }
+
+        detector.onGestureDown()
+        runCurrent()
+        val capture = fixture.streaming.captures.receive()
+        detector.cancelGesture()
+        runCurrent()
+
+        assertEquals(1, capture.cancellations)
+        assertEquals(1, tts.blocks)
+        assertEquals(1, tts.allows)
+        assertEquals(1, systemAudio.mutes)
+        assertEquals(1, systemAudio.restores)
     }
 
     @Test
@@ -556,7 +667,33 @@ class RemotePttRoutingTest {
 
     private enum class SwitchPoint { PREPARING, RECORDING, RECOGNITION, WORKER_RECORDING, CLOSED }
 
-    private fun VoiceInputTestFixture.controller(scope: CoroutineScope): RemotePttController {
+    private class TrackingTtsQueue : TtsQueue {
+        override val isPlaying: StateFlow<Boolean> = MutableStateFlow(false)
+        var blocks = 0
+        var allows = 0
+        var stops = 0
+
+        override fun start() = Unit
+        override suspend fun enqueue(task: TtsTask) = Unit
+        override suspend fun stopAndClear() { stops += 1 }
+        override suspend fun blockAndClear() { blocks += 1 }
+        override suspend fun allowPlayback() { allows += 1 }
+        override fun shutdown() = Unit
+    }
+
+    private class TrackingSystemAudioMuteService : SystemAudioMuteService {
+        var mutes = 0
+        var restores = 0
+
+        override suspend fun mute() { mutes += 1 }
+        override suspend fun restore() { restores += 1 }
+    }
+
+    private fun VoiceInputTestFixture.controller(
+        scope: CoroutineScope,
+        ttsQueue: TtsQueue = NoOpTtsQueue(),
+        systemAudioMuteService: SystemAudioMuteService = NoOpSystemAudioMuteService,
+    ): RemotePttController {
         val delivery = VoiceInputDelivery(app, settings, MessageInputContext.ClientPlatform.DESKTOP)
         val feedback = UiFeedbackController()
         val queue = VoiceTranscriptionQueue(transcription, delivery, settings, feedback, scope)
@@ -565,8 +702,8 @@ class RemotePttRoutingTest {
             streamingDictationService = streaming,
             audioTranscriptionService = transcription,
             transcriptionQueue = queue,
-            ttsQueue = NoOpTtsQueue(),
-            systemAudioMuteService = NoOpSystemAudioMuteService,
+            ttsQueue = ttsQueue,
+            systemAudioMuteService = systemAudioMuteService,
             settingsService = settings,
             uiFeedbackController = feedback,
             voiceInputDelivery = delivery,
