@@ -31,7 +31,10 @@ fun Modifier.advancedPttGestures(
                 pass = PointerEventPass.Initial,
             )
             down.consume()
-            val ownsGesture = gestureDetector.onGestureDown(gestureOwner)
+            val ownsGesture = gestureDetector.onGestureDown(
+                owner = gestureOwner,
+                classifyPermissionClicks = false,
+            )
 
             var gestureFinished = false
             try {

@@ -202,7 +202,8 @@ class RemotePttRoutingTest {
         fixture.streaming.permissionRequestResult = false
         fixture.open("a")
         runCurrent()
-        val controller = fixture.controller(backgroundScope)
+        val tts = TrackingTtsQueue()
+        val controller = fixture.controller(backgroundScope, ttsQueue = tts)
         runCurrent()
         val detector = UnifiedGestureDetector(controller, backgroundScope) { testScheduler.currentTime }
 
@@ -211,9 +212,9 @@ class RemotePttRoutingTest {
         runCurrent()
 
         assertEquals(1, fixture.streaming.permissionRequests)
+        assertEquals(1, tts.stops)
         assertTrue(controller.microphonePermissionRequired)
         assertFalse(controller.canRecord)
-        assertNotNull(controller.statusMessage.value)
         assertTrue(fixture.streaming.captures.tryReceive().isFailure)
     }
 

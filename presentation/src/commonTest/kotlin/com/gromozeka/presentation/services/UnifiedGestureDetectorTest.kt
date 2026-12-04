@@ -148,8 +148,8 @@ class UnifiedGestureDetectorTest {
     }
 
     @Test
-    fun `permission gesture never enters PTT lifecycle and ignores release`() = runTest {
-        val handler = RecordingPttEventHandler(microphonePermissionRequired = true)
+    fun `permission-only hold requests access without entering PTT lifecycle`() = runTest {
+        val handler = RecordingPttEventHandler(canRecord = false, microphonePermissionRequired = true)
         val detector = detector(handler)
 
         detector.onGestureDown()
@@ -158,6 +158,46 @@ class UnifiedGestureDetectorTest {
         runCurrent()
 
         assertEquals(listOf("permission"), handler.actions)
+    }
+
+    @Test
+    fun `denied microphone permission preserves single click action`() = runTest {
+        val handler = RecordingPttEventHandler(canRecord = false, microphonePermissionRequired = true)
+        val detector = detector(handler)
+
+        detector.click()
+        runCurrent()
+
+        assertEquals(listOf("permission", "event:SINGLE_CLICK"), handler.actions)
+    }
+
+    @Test
+    fun `permission button click requests access without a PTT click action`() = runTest {
+        val handler = RecordingPttEventHandler(canRecord = false, microphonePermissionRequired = true)
+        val detector = detector(handler)
+
+        detector.onGestureDown(classifyPermissionClicks = false)
+        detector.onGestureUp()
+        runCurrent()
+
+        assertEquals(listOf("permission"), handler.actions)
+    }
+
+    @Test
+    fun `denied microphone permission preserves double click action`() = runTest {
+        val handler = RecordingPttEventHandler(canRecord = false, microphonePermissionRequired = true)
+        val detector = detector(handler)
+
+        detector.click()
+        runCurrent()
+        advanceTimeBy(100)
+        detector.click()
+        runCurrent()
+
+        assertEquals(
+            listOf("permission", "event:SINGLE_CLICK", "permission", "event:DOUBLE_CLICK"),
+            handler.actions,
+        )
     }
 
     @Test

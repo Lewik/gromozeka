@@ -28,22 +28,31 @@ class UnifiedGestureDetector(
     private var pressStart: Job? = null
     private var captureStart: Deferred<Boolean>? = null
     private var permissionRequest: Job? = null
+    private var holdEligible = false
+    private var clickEligible = false
 
-    fun onGestureDown(owner: Any = defaultOwner): Boolean {
-        if (handler.microphonePermissionRequired) {
-            if (permissionRequest?.isActive != true) {
-                permissionRequest = scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                    handler.requestMicrophonePermission()
-                }
-            }
-            return true
-        }
+    fun onGestureDown(
+        owner: Any = defaultOwner,
+        classifyPermissionClicks: Boolean = true,
+    ): Boolean {
         if (pressedAt != null) return false // Key-repeat or another control is not another press.
+        val permissionRequired = handler.microphonePermissionRequired
         activeOwner = owner
         pressedAt = currentTimeMillis()
-        val token = PttPressToken()
+        holdEligible = !permissionRequired
+        clickEligible = !permissionRequired || classifyPermissionClicks
+        if (permissionRequired && permissionRequest?.isActive != true) {
+            permissionRequest = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                handler.requestMicrophonePermission()
+            }
+        }
+        val token = if (holdEligible) PttPressToken() else null
         pressToken = token
-        pressStart = if (handler.canRecord) scope.launch { handler.handlePTTPress(token) } else null
+        pressStart = if (token != null && handler.canRecord) {
+            scope.launch { handler.handlePTTPress(token) }
+        } else {
+            null
+        }
         holdTimer = scope.launch {
             delay(holdThreshold)
             startHold()
@@ -61,24 +70,33 @@ class UnifiedGestureDetector(
         holdTimer = null
         if (captureStart != null || now - startedAt >= holdThreshold.inWholeMilliseconds) {
             startHold()
+            holdEligible = false
+            clickEligible = false
             finishHold(cancel = false)
             lastClickAt = null
             lastClickOwner = null
             return
         }
 
+        holdEligible = false
+        val classifyClick = clickEligible
+        clickEligible = false
         val speculativeStart = pressStart
         pressStart = null
-        val token = checkNotNull(pressToken)
+        val token = pressToken
         pressToken = null
-        val doubleClick = lastClickOwner === owner &&
+        val doubleClick = classifyClick && lastClickOwner === owner &&
             lastClickAt?.let { now - it <= doubleClickWindow.inWholeMilliseconds } == true
-        lastClickAt = if (doubleClick) null else now
-        lastClickOwner = if (doubleClick) null else owner
+        if (classifyClick) {
+            lastClickAt = if (doubleClick) null else now
+            lastClickOwner = if (doubleClick) null else owner
+        }
         scope.launch {
-            handler.handlePTTEvent(if (doubleClick) PTTEvent.DOUBLE_CLICK else PTTEvent.SINGLE_CLICK)
+            if (classifyClick) {
+                handler.handlePTTEvent(if (doubleClick) PTTEvent.DOUBLE_CLICK else PTTEvent.SINGLE_CLICK)
+            }
             speculativeStart?.join()
-            handler.cancelPTTPress(token)
+            if (token != null) handler.cancelPTTPress(token)
         }
     }
 
@@ -86,6 +104,8 @@ class UnifiedGestureDetector(
         if (activeOwner !== owner) return
         activeOwner = null
         pressedAt = null
+        holdEligible = false
+        clickEligible = false
         lastClickAt = null
         lastClickOwner = null
         holdTimer?.cancel()
@@ -105,7 +125,7 @@ class UnifiedGestureDetector(
     }
 
     private fun startHold() {
-        if (captureStart != null || pressToken == null) return
+        if (!holdEligible || captureStart != null || pressToken == null) return
         val speculativeStart = pressStart
         pressStart = null
         val token = checkNotNull(pressToken)
