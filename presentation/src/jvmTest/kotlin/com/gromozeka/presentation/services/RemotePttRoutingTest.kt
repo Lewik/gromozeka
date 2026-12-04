@@ -4,6 +4,7 @@ import com.gromozeka.domain.model.MessageInputContext
 import com.gromozeka.domain.model.SpeechAudioSource
 import com.gromozeka.domain.model.AudioInput
 import com.gromozeka.domain.service.ConversationRuntimeWorkerId
+import com.gromozeka.presentation.services.translation.localizedText
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -77,6 +78,23 @@ class RemotePttRoutingTest {
         assertTrue(controller.microphonePermissionRequired)
         assertFalse(controller.canRecord)
         assertNotNull(controller.statusMessage.value)
+        assertTrue(fixture.streaming.captures.tryReceive().isFailure)
+    }
+
+    @Test
+    fun `realtime preflight disables current-client PTT before capture`() = runTest {
+        val fixture = VoiceInputTestFixture(backgroundScope, autoSend = false)
+        val unavailable = localizedText("voice.sttDisabled")
+        fixture.streaming.serverUnavailableReason = unavailable
+        fixture.open("a")
+        runCurrent()
+        val controller = fixture.controller(backgroundScope)
+        runCurrent()
+
+        assertEquals(unavailable, controller.unavailableReason.value)
+        assertFalse(controller.canRecord)
+        controller.handlePTTPress(PttPressToken())
+        runCurrent()
         assertTrue(fixture.streaming.captures.tryReceive().isFailure)
     }
 

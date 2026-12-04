@@ -3,7 +3,9 @@ package com.gromozeka.presentation.services
 import com.gromozeka.client.RealtimeTranscriptionClient
 import com.gromozeka.client.RealtimeTranscriptionRemoteSession
 import com.gromozeka.domain.model.PcmAudioChunk
+import com.gromozeka.domain.model.SpeechAvailabilityFailure
 import com.gromozeka.domain.model.ai.AiRuntimeSelection
+import com.gromozeka.presentation.services.translation.localizedText
 import com.gromozeka.remote.protocol.LiveInterpreterFailedEvent
 import com.gromozeka.remote.protocol.LiveInterpreterStatusEvent
 import com.gromozeka.remote.protocol.LiveInterpreterStoppedEvent
@@ -29,6 +31,19 @@ import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ClientStreamingDictationServiceTest {
+    @Test
+    fun `remote availability failure is exposed before capture`() = runTest {
+        val client = FakeRealtimeClient()
+        val expected = SpeechAvailabilityFailure(
+            SpeechAvailabilityFailure.Code.CONNECTION_DISABLED,
+            mapOf("connection" to "disabled-live"),
+        )
+        client.staticAvailabilityFailure = expected
+        val service = ClientStreamingDictationService(client, FakePcmStreamer())
+
+        assertEquals(expected.localizedText(), service.remoteUnavailableReason())
+    }
+
     @Test
     fun `streams microphone chunks and returns ordered final transcripts`() = runTest {
         val client = FakeRealtimeClient()
@@ -207,11 +222,14 @@ class ClientStreamingDictationServiceTest {
 
     private class FakeRealtimeClient : RealtimeTranscriptionClient {
         lateinit var remote: FakeRemote
+        var staticAvailabilityFailure: SpeechAvailabilityFailure? = null
         var languages: List<String> = emptyList()
         var requestedSessionId: String? = null
         var resultMode: RealtimeTranscriptionResultMode? = null
         var startGate = CompletableDeferred(Unit)
         var starts = 0
+
+        override suspend fun unavailableReason(): SpeechAvailabilityFailure? = staticAvailabilityFailure
 
         override suspend fun start(
             languages: List<String>,

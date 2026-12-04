@@ -6,6 +6,7 @@ import com.gromozeka.domain.model.PcmAudioChunk
 import com.gromozeka.domain.service.LiveTranscriptionException
 import com.gromozeka.presentation.services.translation.LocalizedText
 import com.gromozeka.presentation.services.translation.LocalizedTextException
+import com.gromozeka.presentation.services.translation.localizedText
 import com.gromozeka.remote.protocol.LiveInterpreterFailedEvent
 import com.gromozeka.remote.protocol.LiveInterpreterNativeTranslationEvent
 import com.gromozeka.remote.protocol.LiveInterpreterStatusEvent
@@ -35,6 +36,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 interface StreamingDictationService {
     val unavailableReason: LocalizedText?
 
+    suspend fun remoteUnavailableReason(): LocalizedText? = null
     suspend fun isMicrophonePermissionGranted(): Boolean = true
     suspend fun requestMicrophonePermission(): Boolean = true
     suspend fun startCapture(scope: CoroutineScope): ClientStreamingDictationCapture
@@ -59,6 +61,9 @@ class ClientStreamingDictationService(
     private val audioStreamer: ClientPcmAudioStreamer,
 ) : StreamingDictationService {
     override val unavailableReason: LocalizedText? get() = audioStreamer.unavailableReason
+
+    override suspend fun remoteUnavailableReason(): LocalizedText? =
+        client.unavailableReason()?.localizedText()
 
     override suspend fun isMicrophonePermissionGranted(): Boolean =
         audioStreamer.isMicrophonePermissionGranted()

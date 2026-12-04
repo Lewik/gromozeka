@@ -1,5 +1,7 @@
 package com.gromozeka.server
 
+import com.gromozeka.domain.model.SpeechAvailabilityFailure
+import com.gromozeka.domain.model.SpeechAvailabilityFailure.Code
 import com.gromozeka.domain.model.User
 import com.gromozeka.domain.model.ai.AiAdmissionOutcome
 import com.gromozeka.domain.model.ai.AiRuntimeAssignment
@@ -16,6 +18,7 @@ import com.gromozeka.remote.protocol.LiveInterpreterStartedResponse
 import com.gromozeka.remote.protocol.LiveInterpreterStatusEvent
 import com.gromozeka.remote.protocol.LiveInterpreterStoppedEvent
 import com.gromozeka.remote.protocol.LiveInterpreterTranscriptEvent
+import com.gromozeka.remote.protocol.RealtimeTranscriptionAvailabilityResponse
 import com.gromozeka.remote.protocol.RealtimeTranscriptionCompletedEvent
 import com.gromozeka.remote.protocol.RealtimeTranscriptionResultMode
 import com.gromozeka.domain.model.PcmAudioChunk
@@ -66,6 +69,22 @@ class LiveInterpreterApplicationService(
 ) {
     private val log = KLoggers.logger(this)
     private val sessions = ConcurrentHashMap<String, Session>()
+
+    internal fun availability(user: User): RealtimeTranscriptionAvailabilityResponse {
+        if (!user.canUseAi) {
+            return RealtimeTranscriptionAvailabilityResponse(
+                SpeechAvailabilityFailure(Code.UNAVAILABLE, diagnostic = "AI access is not allowed for this user"),
+            )
+        }
+        val selection = try {
+            aiConfigurationProvider.runtimeSelectionFor(AiRuntimeAssignment.Purpose.REALTIME_TRANSCRIPTION)
+        } catch (error: Exception) {
+            return RealtimeTranscriptionAvailabilityResponse(
+                SpeechAvailabilityFailure(Code.SPEECH_TO_TEXT_DISABLED, diagnostic = error.message),
+            )
+        }
+        return RealtimeTranscriptionAvailabilityResponse(transcriptionProvider.availabilityFailure(selection))
+    }
 
     internal fun start(
         owner: LiveInterpreterSessionOwner,

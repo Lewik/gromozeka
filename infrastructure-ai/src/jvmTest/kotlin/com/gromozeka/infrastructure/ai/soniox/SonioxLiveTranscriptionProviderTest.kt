@@ -1,6 +1,22 @@
 package com.gromozeka.infrastructure.ai.soniox
 
+import com.gromozeka.domain.model.AiProvider
+import com.gromozeka.domain.model.AppMode
+import com.gromozeka.domain.model.SecretRef
+import com.gromozeka.domain.model.SpeechAvailabilityFailure
+import com.gromozeka.domain.model.UserDeviceSettings
+import com.gromozeka.domain.model.UserProfile
+import com.gromozeka.domain.model.ai.AiAdmissionLease
+import com.gromozeka.domain.model.ai.AiAdmissionOperation
+import com.gromozeka.domain.model.ai.AiAdmissionOutcome
+import com.gromozeka.domain.model.ai.AiConnection
+import com.gromozeka.domain.model.ai.AiModelCapability
+import com.gromozeka.domain.model.ai.AiModelConfiguration
+import com.gromozeka.domain.model.ai.AiModelSpec
+import com.gromozeka.domain.service.AiCallAdmission
 import com.gromozeka.domain.service.LiveTranscriptionEvent
+import com.gromozeka.domain.service.ResolvedAiRuntime
+import com.gromozeka.domain.service.SettingsProvider
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -9,9 +25,23 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class SonioxLiveTranscriptionProviderTest {
+    @Test
+    fun `availability detects a missing Soniox credential without opening a session`() {
+        val secret = SecretRef.EnvironmentVariable("MISSING_SONIOX_TEST_KEY")
+        val settings = TestSettingsProvider(secretValue = null)
+        val provider = SonioxLiveTranscriptionProvider(settings, UnusedAdmission)
+        val runtime = runtime(secret)
+
+        val missing = provider.availabilityFailure(runtime)
+        assertEquals(SpeechAvailabilityFailure.Code.UNAVAILABLE, missing?.code)
+        settings.secretValue = "synthetic-key"
+        assertNull(provider.availabilityFailure(runtime))
+    }
+
     @Test
     fun `configuration sends raw pcm language hints and diarization without endpointing`() {
         val configuration = SonioxRealtimeSttConfiguration(
@@ -395,6 +425,46 @@ class SonioxLiveTranscriptionProviderTest {
         val assembler = SonioxTranscriptAssembler()
         assembler.accept(listOf(token("draft", false, 0, 300, "1")))
         assertFailsWith<IllegalStateException> { assembler.finish() }
+    }
+
+    private class TestSettingsProvider(var secretValue: String?) : SettingsProvider {
+        override val userProfile = UserProfile()
+        override val userDeviceSettings = UserDeviceSettings.Desktop()
+        override val mode = AppMode.TEST
+        override val homeDirectory = "/tmp"
+        override fun resolveSecret(secretRef: SecretRef?): String? = secretValue
+    }
+
+    private object UnusedAdmission : AiCallAdmission() {
+        override suspend fun acquire(operation: AiAdmissionOperation): AiAdmissionLease = error("Not used")
+        override suspend fun finish(lease: AiAdmissionLease, outcome: AiAdmissionOutcome) = error("Not used")
+    }
+
+    private fun runtime(secret: SecretRef): ResolvedAiRuntime {
+        val connection = AiConnection.SonioxApi(
+            id = AiConnection.Id("soniox-live"),
+            displayName = "Soniox Live",
+            enabled = true,
+            apiKey = secret,
+        )
+        val configuration = AiModelConfiguration(
+            id = AiModelConfiguration.Id("soniox-live-model"),
+            connectionId = connection.id,
+            providerModelId = "stt-rt-v6",
+            displayName = "Soniox Live",
+        )
+        return ResolvedAiRuntime(
+            connection,
+            configuration,
+            AiModelSpec(
+                id = configuration.providerModelId,
+                provider = AiProvider.SONIOX,
+                capabilities = setOf(
+                    AiModelCapability.REALTIME_TRANSCRIPTION,
+                    AiModelCapability.SPEAKER_DIARIZATION,
+                ),
+            ),
+        )
     }
 
     private fun token(

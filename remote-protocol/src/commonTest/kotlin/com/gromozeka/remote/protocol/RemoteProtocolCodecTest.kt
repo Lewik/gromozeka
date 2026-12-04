@@ -623,6 +623,28 @@ class RemoteProtocolCodecTest {
 
     @Test
     fun cborRoundTripSupportsLiveInterpreterPayloads() {
+        val availabilityRequest = GromozekaClientEnvelope(
+            "live-availability",
+            GetRealtimeTranscriptionAvailabilityRequest,
+        )
+        assertEquals(
+            GetRealtimeTranscriptionAvailabilityRequest,
+            RemoteProtocolCodec.decodeClientBinary(RemoteProtocolCodec.encodeClientBinary(availabilityRequest)).payload,
+        )
+        val unavailable = SpeechAvailabilityFailure(
+            SpeechAvailabilityFailure.Code.CONNECTION_DISABLED,
+            mapOf("connection" to "disabled-live"),
+        )
+        val availabilityResponse = GromozekaServerEnvelope(
+            "live-availability",
+            RealtimeTranscriptionAvailabilityResponse(unavailable),
+        )
+        assertEquals(
+            unavailable,
+            (RemoteProtocolCodec.decodeServerBinary(RemoteProtocolCodec.encodeServerBinary(availabilityResponse)).payload
+                as RealtimeTranscriptionAvailabilityResponse).unavailableReason,
+        )
+
         val startEnvelope = GromozekaClientEnvelope("live-start-1", StartLiveInterpreterRequest(
             sessionId = "live-session-1", languages = listOf("he", "en", "ru"), nativeTranslationLanguage = "ru",
         ))

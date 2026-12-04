@@ -704,30 +704,49 @@ class RemotePttController(
     }
 
     private suspend fun refreshAvailability(source: SpeechAudioSource): LocalizedText? {
-        var permissionRequired = false
         val reason = when (source) {
-            SpeechAudioSource.CurrentClient -> streamingDictationService.unavailableReason ?: runCatching {
-                streamingDictationService.isMicrophonePermissionGranted()
-            }.fold(
-                onSuccess = { granted ->
-                    permissionRequired = !granted
-                    if (granted) null else localizedText("client.voice.microphonePermissionRequired")
-                },
-                onFailure = { error ->
+            SpeechAudioSource.CurrentClient -> currentClientUnavailableReason()
+            is SpeechAudioSource.WorkerInput -> {
+                _microphonePermissionRequired.value = false
+                runCatching {
+                    audioTranscriptionService.captureUnavailableReason()?.localizedText()
+                }.getOrElse { error ->
                     if (error is CancellationException) throw error
                     localizedText("voice.availabilityFailed", "error" to error.localizedText())
-                },
-            )
-            is SpeechAudioSource.WorkerInput -> runCatching {
-                audioTranscriptionService.captureUnavailableReason()?.localizedText()
-            }.getOrElse { error ->
-                if (error is CancellationException) throw error
-                localizedText("voice.availabilityFailed", "error" to error.localizedText())
+                }
             }
         }
-        _microphonePermissionRequired.value = permissionRequired
         _unavailableReason.value = reason
         return reason
+    }
+
+    private suspend fun currentClientUnavailableReason(): LocalizedText? {
+        streamingDictationService.unavailableReason?.let {
+            _microphonePermissionRequired.value = false
+            return it
+        }
+        val remoteReason = try {
+            streamingDictationService.remoteUnavailableReason()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            _microphonePermissionRequired.value = false
+            return localizedText("voice.availabilityFailed", "error" to error.localizedText())
+        }
+        if (remoteReason != null) {
+            _microphonePermissionRequired.value = false
+            return remoteReason
+        }
+        return try {
+            val granted = streamingDictationService.isMicrophonePermissionGranted()
+            _microphonePermissionRequired.value = !granted
+            if (granted) null else localizedText("client.voice.microphonePermissionRequired")
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            _microphonePermissionRequired.value = false
+            localizedText("voice.availabilityFailed", "error" to error.localizedText())
+        }
     }
 
     private suspend fun refreshAvailability(): LocalizedText? =

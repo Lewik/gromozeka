@@ -3,6 +3,7 @@ package com.gromozeka.presentation.services
 import com.gromozeka.client.AudioTranscriptionService
 import com.gromozeka.domain.model.*
 import com.gromozeka.domain.service.SettingsService
+import com.gromozeka.presentation.services.translation.LocalizedText
 import com.gromozeka.presentation.services.translation.data.Translation
 import com.gromozeka.presentation.ui.viewmodel.AppViewModel
 import com.gromozeka.remote.protocol.RemoteAudioRecording
@@ -116,12 +117,15 @@ internal class VoiceTestRecorder : ClientAudioRecorder {
 
 internal class VoiceTestStreamingDictation : StreamingDictationService {
     override val unavailableReason = null
+    var serverUnavailableReason: LocalizedText? = null
     var microphonePermissionGranted = true
     var permissionRequestResult = true
     var permissionRequests = 0
     var preparation = CompletableDeferred(Unit)
     val captures = Channel<VoiceTestStreamingDictationCapture>(Channel.UNLIMITED)
     val sessions = Channel<VoiceTestStreamingDictationSession>(Channel.UNLIMITED)
+
+    override suspend fun remoteUnavailableReason(): LocalizedText? = serverUnavailableReason
 
     override suspend fun isMicrophonePermissionGranted(): Boolean = microphonePermissionGranted
 

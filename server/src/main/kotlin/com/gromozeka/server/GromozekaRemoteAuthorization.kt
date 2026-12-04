@@ -91,6 +91,7 @@ class GromozekaRemoteAuthorization(
             is StopSpeechCaptureRequest,
             is CancelSpeechCaptureRequest,
             is SynthesizeSpeechRequest,
+            GetRealtimeTranscriptionAvailabilityRequest,
             is StartLiveInterpreterRequest,
             is TranslateLiveTextRequest,
             GetLiveVoiceProviderVadAvailabilityRequest,

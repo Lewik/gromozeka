@@ -812,6 +812,10 @@ enum class RealtimeTranscriptionResultMode {
 }
 
 @Serializable
+@SerialName("get_realtime_transcription_availability")
+data object GetRealtimeTranscriptionAvailabilityRequest : ClientRequest
+
+@Serializable
 @SerialName("start_live_interpreter")
 data class StartLiveInterpreterRequest(
     val sessionId: String,
@@ -1522,6 +1526,12 @@ data class SpeechSynthesisResponse(
 @SerialName("live_interpreter_started")
 data class LiveInterpreterStartedResponse(
     val sessionId: String,
+) : ServerResponse
+
+@Serializable
+@SerialName("realtime_transcription_availability")
+data class RealtimeTranscriptionAvailabilityResponse(
+    val unavailableReason: SpeechAvailabilityFailure?,
 ) : ServerResponse
 
 @Serializable

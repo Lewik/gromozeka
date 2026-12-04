@@ -926,6 +926,8 @@ class GromozekaRemoteServer(
                     speechCaptureApplicationService.cancel(speechCaptureOwner, request.sessionId)
                 )
                 is SynthesizeSpeechRequest -> synthesizeSpeech(request)
+                GetRealtimeTranscriptionAvailabilityRequest ->
+                    liveInterpreterApplicationService.availability(user)
                 is StartLiveInterpreterRequest ->
                     liveInterpreterApplicationService.start(liveInterpreterOwner, user, request) { payload ->
                         sender.send(uuid7(), payload, encoding)

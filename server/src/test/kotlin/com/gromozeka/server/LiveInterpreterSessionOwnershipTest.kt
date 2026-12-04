@@ -1,7 +1,10 @@
 package com.gromozeka.server
 
+import com.gromozeka.domain.model.SpeechAvailabilityFailure
+import com.gromozeka.domain.model.SpeechAvailabilityFailure.Code
 import com.gromozeka.domain.model.User
 import com.gromozeka.domain.model.ai.AiAdmissionOutcome
+import com.gromozeka.domain.model.ai.AiRuntimeAssignment
 import com.gromozeka.domain.model.ai.AiModelConfiguration
 import com.gromozeka.domain.model.ai.AiRuntimeSelection
 import com.gromozeka.domain.service.AiConfigurationProvider
@@ -48,7 +51,8 @@ class LiveInterpreterSessionOwnershipTest {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val provider = FakeProvider()
     private val selection = AiRuntimeSelection(AiModelConfiguration.Id("live-test-model"))
-    private val service = LiveInterpreterApplicationService(provider, Mockito.mock(AiConfigurationProvider::class.java), scope)
+    private val configurations = Mockito.mock(AiConfigurationProvider::class.java)
+    private val service = LiveInterpreterApplicationService(provider, configurations, scope)
 
     @AfterTest
     fun tearDown() {
@@ -65,6 +69,27 @@ class LiveInterpreterSessionOwnershipTest {
             service.start(owner, user("user-1", aiAllowed = false), request("denied")) {}
         }
         assertTrue(provider.opened.tryReceive().isFailure)
+    }
+
+    @Test
+    fun `realtime availability reports a missing assignment before start`() {
+        Mockito.`when`(configurations.runtimeSelectionFor(AiRuntimeAssignment.Purpose.REALTIME_TRANSCRIPTION))
+            .thenThrow(IllegalStateException("missing assignment"))
+
+        val failure = service.availability(user("user-1")).unavailableReason
+
+        assertEquals(Code.SPEECH_TO_TEXT_DISABLED, failure?.code)
+        assertEquals("missing assignment", failure?.diagnostic)
+    }
+
+    @Test
+    fun `realtime availability preserves the provider configuration failure`() {
+        val expected = SpeechAvailabilityFailure(Code.UNAVAILABLE, diagnostic = "missing credential")
+        Mockito.`when`(configurations.runtimeSelectionFor(AiRuntimeAssignment.Purpose.REALTIME_TRANSCRIPTION))
+            .thenReturn(selection)
+        provider.staticAvailabilityFailure = expected
+
+        assertEquals(expected, service.availability(user("user-1")).unavailableReason)
     }
 
     @Test
@@ -386,9 +411,14 @@ class LiveInterpreterSessionOwnershipTest {
 
     private class FakeProvider : LiveTranscriptionProvider {
         val opened = Channel<FakeSession>(Channel.UNLIMITED)
+        var staticAvailabilityFailure: SpeechAvailabilityFailure? = null
         var lastLanguages: List<String>? = null
         var lastSelection: AiRuntimeSelection? = null
         var turnDetection = LiveTranscriptionTurnDetection.CLIENT
+
+        override fun availabilityFailure(selection: AiRuntimeSelection): SpeechAvailabilityFailure? =
+            staticAvailabilityFailure
+
         override suspend fun open(
             userStableId: String,
             selection: AiRuntimeSelection,

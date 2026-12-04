@@ -1,8 +1,11 @@
 package com.gromozeka.client
 
 import com.gromozeka.domain.model.PcmAudioChunk
+import com.gromozeka.domain.model.SpeechAvailabilityFailure
 import com.gromozeka.domain.model.ai.AiRuntimeSelection
 import com.gromozeka.domain.service.LiveTranscriptionException
+import com.gromozeka.remote.protocol.GetRealtimeTranscriptionAvailabilityRequest
+import com.gromozeka.remote.protocol.RealtimeTranscriptionAvailabilityResponse
 import com.gromozeka.remote.protocol.RealtimeTranscriptionResultMode
 import com.gromozeka.remote.protocol.ServerPayload
 import com.gromozeka.remote.protocol.StartLiveInterpreterRequest
@@ -12,6 +15,8 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.receiveAsFlow
 
 interface RealtimeTranscriptionClient {
+    suspend fun unavailableReason(): SpeechAvailabilityFailure? = null
+
     suspend fun start(
         languages: List<String>,
         selection: AiRuntimeSelection? = null,
@@ -32,6 +37,11 @@ interface RealtimeTranscriptionRemoteSession {
 class RemoteRealtimeTranscriptionService internal constructor(
     private val client: GromozekaWsClient,
 ) : RealtimeTranscriptionClient {
+    override suspend fun unavailableReason(): SpeechAvailabilityFailure? =
+        client.requestTyped<GetRealtimeTranscriptionAvailabilityRequest, RealtimeTranscriptionAvailabilityResponse>(
+            GetRealtimeTranscriptionAvailabilityRequest
+        ).unavailableReason
+
     override suspend fun start(
         languages: List<String>,
         selection: AiRuntimeSelection?,

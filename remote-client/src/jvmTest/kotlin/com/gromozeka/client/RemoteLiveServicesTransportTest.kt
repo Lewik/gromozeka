@@ -1,5 +1,6 @@
 package com.gromozeka.client
 
+import com.gromozeka.domain.model.SpeechAvailabilityFailure
 import com.gromozeka.domain.model.ai.AiModelConfiguration
 import com.gromozeka.domain.model.ai.AiRuntimeSelection
 import com.gromozeka.domain.service.LiveTranscriptionException
@@ -7,6 +8,7 @@ import com.gromozeka.remote.protocol.ClientInstanceId
 import com.gromozeka.remote.protocol.ClientPayload
 import com.gromozeka.remote.protocol.LiveInterpreterAudioChunkCommand
 import com.gromozeka.remote.protocol.ErrorResponse
+import com.gromozeka.remote.protocol.GetRealtimeTranscriptionAvailabilityRequest
 import com.gromozeka.remote.protocol.GetSettingsRequest
 import com.gromozeka.remote.protocol.GromozekaClientEnvelope
 import com.gromozeka.remote.protocol.GromozekaServerEnvelope
@@ -14,6 +16,7 @@ import com.gromozeka.remote.protocol.LiveInterpreterStartedResponse
 import com.gromozeka.remote.protocol.LiveInterpreterStatusEvent
 import com.gromozeka.remote.protocol.RemoteClientPlatform
 import com.gromozeka.domain.model.PcmAudioChunk
+import com.gromozeka.remote.protocol.RealtimeTranscriptionAvailabilityResponse
 import com.gromozeka.remote.protocol.RealtimeTranscriptionResultMode
 import com.gromozeka.remote.protocol.RemoteProtocolCodec
 import com.gromozeka.remote.protocol.ServerPayload
@@ -51,6 +54,39 @@ import io.ktor.client.plugins.websocket.WebSockets as ClientWebSockets
 
 class RemoteLiveServicesTransportTest {
     private val selection = AiRuntimeSelection(AiModelConfiguration.Id("live-test"))
+
+    @Test
+    fun `realtime availability uses an independent typed RPC`() = testApplication {
+        val expected = SpeechAvailabilityFailure(
+            SpeechAvailabilityFailure.Code.CONNECTION_DISABLED,
+            mapOf("connection" to "disabled-live"),
+        )
+        application {
+            install(WebSockets)
+            routing { webSocket("/ws") {
+                incoming.receive()
+                val request = incoming.receive().envelope()
+                assertEquals(GetRealtimeTranscriptionAvailabilityRequest, request.payload)
+                sendPayload(request.id, RealtimeTranscriptionAvailabilityResponse(expected))
+            } }
+        }
+        val owner = SupervisorJob()
+        val client = GromozekaWsClient(
+            url = "ws://localhost/ws",
+            httpClient = createClient { install(ClientWebSockets) },
+            scope = CoroutineScope(owner + Dispatchers.Unconfined),
+            clientInstanceId = ClientInstanceId("live-availability"),
+            clientPlatform = RemoteClientPlatform.DESKTOP,
+        )
+        try {
+            withTimeout(10_000) {
+                assertEquals(expected, RemoteRealtimeTranscriptionService(client).unavailableReason())
+            }
+        } finally {
+            client.close()
+            owner.cancelAndJoin()
+        }
+    }
 
     @Test
     fun `events arriving before the start response are not lost`() = testApplication {
