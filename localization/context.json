@@ -12230,9 +12230,9 @@
     "source": [
       "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/SettingsPanel.kt:375"
     ],
-    "description": "Explains that the speech recognition backend and the physical audio recording device are independent choices.",
+    "description": "Explains that the backend applies to Worker PTT and phrase-based voice input, while current-client PTT uses REALTIME_TRANSCRIPTION.",
     "args": [],
-    "literal": "Choose the transcription backend independently from the device that records audio."
+    "literal": "Used for Worker PTT and phrase-based voice input. Current-client PTT uses the REALTIME_TRANSCRIPTION model assignment."
   },
   "settingsUi.chooseWhoDecidesPhraseBoundariesProviderVADIs": {
     "source": [
@@ -12869,9 +12869,9 @@
     "source": [
       "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/SettingsPanel.kt:507"
     ],
-    "description": "Explains that audio may be recorded on this UI device or a specifically identified Worker while transcription executes on a different machine.",
+    "description": "Explains source-dependent routing: current-client PTT uses REALTIME_TRANSCRIPTION and Worker PTT uses finite transcription.",
     "args": [],
-    "literal": "Record on this client or on one exact Worker. The transcription backend may run elsewhere."
+    "literal": "Record on this client or one exact Worker. Current-client PTT uses REALTIME_TRANSCRIPTION; Worker PTT uses the finite backend above."
   },
   "settingsUi.remoteProtocol": {
     "source": [
@@ -13033,9 +13033,9 @@
     "source": [
       "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/SettingsPanel.kt:409"
     ],
-    "description": "Dropdown label selecting the engine that converts recorded speech into text.",
+    "description": "Dropdown label for the backend used by finite, phrase-based speech transcription rather than realtime current-client PTT.",
     "args": [],
-    "literal": "Speech-to-text backend"
+    "literal": "Finite transcription backend"
   },
   "settingsUi.startsOrStopsContinuousVoiceInput": {
     "source": [
