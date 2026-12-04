@@ -102,37 +102,36 @@ class RemotePttController(
     override suspend fun handlePTTPress(token: PttPressToken) {
         val source = settingsService.userProfile.speechSettings.speechToText.audioSource
         if (source != SpeechAudioSource.CurrentClient) return
-        val shouldStart = mutex.withLock {
+        val starting = mutex.withLock {
             if (!canRecord || captureLifecycle != null || speculativeCaptureLifecycle != null) {
-                false
+                null
             } else {
-                speculativeCaptureLifecycle = SpeculativeCaptureLifecycle.Starting(token)
-                true
+                SpeculativeCaptureLifecycle.Starting(
+                    token = token,
+                    target = voiceInputDelivery.captureTarget(MessageInputContext.Source.PUSH_TO_TALK),
+                ).also { speculativeCaptureLifecycle = it }
             }
-        }
-        if (!shouldStart) return
+        } ?: return
 
         val capture = try {
             streamingDictationService.startCapture(scope)
         } catch (error: CancellationException) {
             mutex.withLock {
-                if (speculativeCaptureLifecycle == SpeculativeCaptureLifecycle.Starting(token)) {
-                    speculativeCaptureLifecycle = null
-                }
+                if (speculativeCaptureLifecycle === starting) speculativeCaptureLifecycle = null
             }
             throw error
         } catch (error: Throwable) {
             mutex.withLock {
-                if (speculativeCaptureLifecycle == SpeculativeCaptureLifecycle.Starting(token)) {
-                    speculativeCaptureLifecycle = SpeculativeCaptureLifecycle.Failed(token, error)
+                if (speculativeCaptureLifecycle === starting) {
+                    speculativeCaptureLifecycle = SpeculativeCaptureLifecycle.Failed(token, starting.target, error)
                 }
             }
             return
         }
 
         val accepted = mutex.withLock {
-            if (speculativeCaptureLifecycle == SpeculativeCaptureLifecycle.Starting(token)) {
-                speculativeCaptureLifecycle = SpeculativeCaptureLifecycle.Ready(token, capture)
+            if (speculativeCaptureLifecycle === starting) {
+                speculativeCaptureLifecycle = SpeculativeCaptureLifecycle.Ready(token, starting.target, capture)
                 true
             } else {
                 false
@@ -205,7 +204,11 @@ class RemotePttController(
             }
             is SpeculativeCaptureLifecycle.Starting -> null
         }
-        val target = voiceInputDelivery.captureTarget(MessageInputContext.Source.PUSH_TO_TALK)
+        val target = if (speculative == null) {
+            voiceInputDelivery.captureTarget(MessageInputContext.Source.PUSH_TO_TALK)
+        } else {
+            speculative.target
+        }
         return if (target == null) {
             speculativeCapture?.cancel()
             reportError(localizedText("voice.noConversation"))
@@ -754,14 +757,22 @@ class RemotePttController(
 
     private sealed interface SpeculativeCaptureLifecycle {
         val token: PttPressToken
+        val target: VoiceInputTarget?
 
-        data class Starting(override val token: PttPressToken) : SpeculativeCaptureLifecycle
+        data class Starting(
+            override val token: PttPressToken,
+            override val target: VoiceInputTarget?,
+        ) : SpeculativeCaptureLifecycle
+
         data class Ready(
             override val token: PttPressToken,
+            override val target: VoiceInputTarget?,
             val capture: ClientStreamingDictationCapture,
         ) : SpeculativeCaptureLifecycle
+
         data class Failed(
             override val token: PttPressToken,
+            override val target: VoiceInputTarget?,
             val error: Throwable,
         ) : SpeculativeCaptureLifecycle
     }

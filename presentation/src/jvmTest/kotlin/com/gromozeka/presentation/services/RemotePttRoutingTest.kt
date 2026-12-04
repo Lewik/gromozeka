@@ -34,6 +34,31 @@ class RemotePttRoutingTest {
     @Test fun `recording without a target never sends to a later selection`() = missingTarget(true)
     @Test fun `cancelled preparation cannot replace the next recording draft target`() = cancelledPreparation(false)
     @Test fun `cancelled preparation cannot replace the next recording auto send target`() = cancelledPreparation(true)
+    @Test fun `draft target is captured on raw press before the hold threshold`() = speculativeTarget(false)
+    @Test fun `auto send target is captured on raw press before the hold threshold`() = speculativeTarget(true)
+
+    @Test
+    fun `missing target on raw press cannot attach to a tab opened during the hold threshold`() = runTest {
+        val fixture = VoiceInputTestFixture(backgroundScope, autoSend = false)
+        val controller = fixture.controller(backgroundScope)
+        runCurrent()
+        val detector = UnifiedGestureDetector(controller, backgroundScope) { testScheduler.currentTime }
+
+        detector.onGestureDown()
+        runCurrent()
+        val capture = fixture.streaming.captures.receive()
+        fixture.open("later")
+        runCurrent()
+        advanceTimeBy(150)
+        runCurrent()
+        detector.onGestureUp()
+        runCurrent()
+
+        assertEquals(1, capture.cancellations)
+        assertTrue(fixture.streaming.sessions.tryReceive().isFailure)
+        assertEquals("", fixture.app.tabState.value.tabs.single().userInput)
+        assertNotNull(controller.statusMessage.value)
+    }
 
     @Test
     fun `permission press grants access without entering PTT lifecycle`() = runTest {
@@ -433,6 +458,42 @@ class RemotePttRoutingTest {
         assertEquals("", tabs[0].userInput)
         if (autoSend) assertEquals(tabs[1].conversationId, fixture.submitted.single().conversationId)
         else assertEquals("New recording", tabs[1].userInput)
+    }
+
+    private fun speculativeTarget(autoSend: Boolean) = runTest {
+        val fixture = VoiceInputTestFixture(backgroundScope, autoSend)
+        fixture.open("a")
+        fixture.open("b")
+        fixture.app.selectTab(0)
+        runCurrent()
+        val original = fixture.app.tabState.value.tabs[0]
+        val other = fixture.app.tabState.value.tabs[1]
+        original.updateUserInput("Original draft")
+        other.updateUserInput("Other draft")
+        val controller = fixture.controller(backgroundScope)
+        runCurrent()
+        val detector = UnifiedGestureDetector(controller, backgroundScope) { testScheduler.currentTime }
+
+        detector.onGestureDown()
+        runCurrent()
+        fixture.streaming.captures.receive()
+        fixture.app.selectTab(1)
+        runCurrent()
+        advanceTimeBy(150)
+        runCurrent()
+        val session = fixture.streaming.sessions.receive()
+        detector.onGestureUp()
+        runCurrent()
+        session.complete("Dictated text")
+        runCurrent()
+
+        assertEquals("Other draft", other.userInput)
+        if (autoSend) {
+            assertEquals(original.conversationId, fixture.submitted.single().conversationId)
+        } else {
+            assertEquals("Original draft Dictated text", original.userInput)
+            assertEquals(emptyList(), fixture.submitted)
+        }
     }
 
     private fun routing(autoSend: Boolean, switchPoint: SwitchPoint) = runTest {
