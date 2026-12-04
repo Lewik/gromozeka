@@ -124,14 +124,28 @@ class LiveInterpreterSessionOwnershipTest {
     }
 
     @Test
-    fun `disconnect cleanup cancels only sessions owned by that connection`() = runBlocking {
+    fun `disconnect cleanup cancels admission without finishing and preserves other connections`() = runBlocking {
+        provider.turnDetection = LiveTranscriptionTurnDetection.PROVIDER
         val disconnected = owner("user-1", "connection-1")
+        val disconnectedEvents = Channel<ServerPayload>(Channel.UNLIMITED)
+        service.start(disconnected, user(disconnected.userId.value), request("live-1")) { disconnectedEvents.send(it) }
+        val disconnectedUpstream = withTimeout(3_000) { provider.opened.receive() }
+        disconnectedEvents.next<LiveInterpreterStatusEvent>()
+
         val remaining = owner("user-1", "connection-2")
-        service.start(disconnected, user(disconnected.userId.value), request("live-1")) {}
-        service.start(remaining, user(remaining.userId.value), request("live-2")) {}
+        val remainingEvents = Channel<ServerPayload>(Channel.UNLIMITED)
+        service.start(remaining, user(remaining.userId.value), request("live-2")) { remainingEvents.send(it) }
+        val remainingUpstream = withTimeout(3_000) { provider.opened.receive() }
+        remainingEvents.next<LiveInterpreterStatusEvent>()
+
         assertEquals(1, service.stopOwnedBy(disconnected))
+        assertEquals(AiAdmissionOutcome.CANCELLED, disconnectedUpstream.closed.await())
+        assertEquals(0, disconnectedUpstream.finishCalls.get())
         assertFalse(service.stop(disconnected, StopLiveInterpreterCommand("live-1")))
+
         assertTrue(service.stop(remaining, StopLiveInterpreterCommand("live-2")))
+        remainingEvents.next<LiveInterpreterStoppedEvent>()
+        assertEquals(AiAdmissionOutcome.SUCCEEDED, remainingUpstream.closed.await())
     }
 
     @Test

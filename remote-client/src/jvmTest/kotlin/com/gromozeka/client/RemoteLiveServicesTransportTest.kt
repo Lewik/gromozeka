@@ -41,6 +41,8 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.first
@@ -260,6 +262,67 @@ class RemoteLiveServicesTransportTest {
                 session.close()
             }
         } finally { client.close(); owner.cancelAndJoin() }
+    }
+
+    @Test
+    fun `blocked realtime cancel invalidates the owning socket without retrying the send`() = testApplication {
+        val disconnected = CompletableDeferred<Unit>()
+        application {
+            install(WebSockets)
+            routing { webSocket("/ws") {
+                incoming.receive()
+                val request = incoming.receive().envelope()
+                val start = request.payload as StartLiveInterpreterRequest
+                sendPayload(request.id, LiveInterpreterStartedResponse(start.sessionId))
+                sendPayload("ready", LiveInterpreterStatusEvent(start.sessionId, "interpreter.status.listening"))
+                try {
+                    for (frame in incoming) {
+                        error("Blocked Cancel must not reach the Server fixture: ${frame.envelope().payload}")
+                    }
+                } finally {
+                    disconnected.complete(Unit)
+                }
+            } }
+        }
+        val owner = SupervisorJob()
+        val cancelAttempts = AtomicInteger()
+        val cancelBlocked = CompletableDeferred<Unit>()
+        val client = GromozekaWsClient(
+            url = "ws://localhost/ws",
+            httpClient = createClient { install(ClientWebSockets) },
+            scope = CoroutineScope(owner + Dispatchers.Unconfined),
+            clientInstanceId = ClientInstanceId("live-blocked-cancel"),
+            clientPlatform = RemoteClientPlatform.DESKTOP,
+            sendWebSocketFrame = { connection, frame ->
+                if (frame.envelope().payload is CancelLiveInterpreterCommand) {
+                    cancelAttempts.incrementAndGet()
+                    cancelBlocked.complete(Unit)
+                    awaitCancellation()
+                }
+                connection.outgoing.send(frame)
+            },
+        )
+        try {
+            withTimeout(10_000) {
+                val session = RemoteRealtimeTranscriptionService(client).start(emptyList(), selection)
+                session.events.first()
+
+                assertFailsWith<TimeoutCancellationException> {
+                    withTimeout(500) { session.cancel() }
+                }
+
+                cancelBlocked.await()
+                disconnected.await()
+                assertEquals(1, cancelAttempts.get())
+                assertEquals(RemoteConnectionState.Status.OFFLINE, client.connectionState.value.status)
+                assertTrue(assertFailsWith<LiveTranscriptionException> { session.events.first() }.retryable)
+                session.close()
+                assertEquals(1, cancelAttempts.get())
+            }
+        } finally {
+            client.close()
+            owner.cancelAndJoin()
+        }
     }
 
     @Test

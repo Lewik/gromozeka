@@ -134,6 +134,8 @@ internal class GromozekaWsClient(
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob()),
     private val clientInstanceId: ClientInstanceId,
     private val clientPlatform: RemoteClientPlatform,
+    private val sendWebSocketFrame: suspend (DefaultClientWebSocketSession, Frame) -> Unit =
+        { session, frame -> session.outgoing.send(frame) },
 ) {
     private val log = GromozekaLogging.logger("GromozekaWsClient")
     internal val serverHttpBaseUrl = url
@@ -540,7 +542,7 @@ internal class GromozekaWsClient(
         } catch (error: Throwable) {
             withContext(NonCancellable) {
                 try {
-                    withTimeout(2_000) { sendEnvelope(connection, GromozekaClientEnvelope(uuid7(), CancelLiveInterpreterCommand(request.sessionId))) }
+                    withTimeout(2_000) { cancelRealtimeTranscription(request.sessionId) }
                 } catch (cleanupError: Exception) {
                     log.warn { "Live start cancellation could not be sent: type=${cleanupError::class.simpleName}" }
                 } finally {
@@ -578,7 +580,17 @@ internal class GromozekaWsClient(
 
     suspend fun cancelRealtimeTranscription(sessionId: String) {
         val registered = registryMutex.withLock { realtimeTranscriptionSessions[sessionId] } ?: return
-        sendEnvelope(registered.connection, GromozekaClientEnvelope(uuid7(), CancelLiveInterpreterCommand(sessionId)))
+        try {
+            sendEnvelope(
+                registered.connection,
+                GromozekaClientEnvelope(uuid7(), CancelLiveInterpreterCommand(sessionId)),
+            )
+        } catch (error: CancellationException) {
+            withContext(NonCancellable) {
+                handleConnectionLoss(registered.connection, error)
+            }
+            throw error
+        }
     }
 
     suspend fun closeRealtimeTranscriptionSession(sessionId: String) {
@@ -653,7 +665,7 @@ internal class GromozekaWsClient(
             RemoteProtocolEncoding.CBOR -> Frame.Binary(true, RemoteProtocolCodec.encodeClientBinary(envelope))
             RemoteProtocolEncoding.JSON -> Frame.Text(RemoteProtocolCodec.encodeClientText(envelope))
         }
-        activeSession.outgoing.send(frame)
+        sendWebSocketFrame(activeSession, frame)
     }
 
     fun setEncoding(encoding: RemoteProtocolEncoding) {
@@ -990,7 +1002,7 @@ internal class GromozekaWsClient(
         val result = registered.channel.trySend(payload)
         if (!result.isSuccess && !result.isClosed) {
             registered.channel.close(LiveTranscriptionException("Live event buffer overflow", retryable = true))
-            sendEnvelope(registered.connection, GromozekaClientEnvelope(uuid7(), CancelLiveInterpreterCommand(sessionId)))
+            withTimeout(2_000) { cancelRealtimeTranscription(sessionId) }
         }
     }
 

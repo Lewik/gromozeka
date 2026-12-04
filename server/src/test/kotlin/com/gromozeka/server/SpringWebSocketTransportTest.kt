@@ -99,7 +99,9 @@ class SpringWebSocketTransportTest {
                 emptyList<Any>()
             }
             val interpreter = mock(LiveInterpreterApplicationService::class.java)
+            val liveInterpreterStopped = CompletableDeferred<Unit>()
             `when`(interpreter.stopOwnedBy(any() ?: LiveInterpreterSessionOwner(user.id, "unused"))).thenAnswer {
+                liveInterpreterStopped.complete(Unit)
                 if (failedCleanup) throw IllegalStateException("CLEANUP_FAILURE")
                 0
             }
@@ -144,6 +146,7 @@ class SpringWebSocketTransportTest {
                 handler.afterConnectionClosed(fixture.session, CloseStatus.NORMAL)
                 withTimeout(5_000) {
                     while (registry.registeredClientIds(user.id).isNotEmpty()) delay(10)
+                    liveInterpreterStopped.await()
                     speechStopped.await()
                 }
             } finally { handler.destroy() }
