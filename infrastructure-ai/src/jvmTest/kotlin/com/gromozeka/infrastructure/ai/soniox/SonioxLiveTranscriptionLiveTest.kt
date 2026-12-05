@@ -57,7 +57,7 @@ class SonioxLiveTranscriptionLiveTest {
                 enableEndpointDetection = false,
                 nativeTranslationLanguage = translationLanguage,
             ),
-            admission.openSession(model, "LIVE_TRANSCRIPTION_SMOKE"),
+            admission.openSession(model, "REALTIME_TRANSCRIPTION_SMOKE"),
         )
         var succeeded = false
         try {

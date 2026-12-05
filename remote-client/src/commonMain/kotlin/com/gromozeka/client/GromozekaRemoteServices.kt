@@ -118,7 +118,9 @@ class GromozekaRemoteServices(
     val audioTranscriptionService: RemoteAudioTranscriptionService = RemoteAudioTranscriptionService(client)
     val artifactTransferService: ArtifactTransferService = RemoteArtifactTransferService(client)
     val speechSynthesisService: RemoteSpeechSynthesisService = RemoteSpeechSynthesisService(client)
-    val liveInterpreterService: RemoteLiveInterpreterService = RemoteLiveInterpreterService(client)
+    val realtimeTranscriptionService: RemoteRealtimeTranscriptionService =
+        RemoteRealtimeTranscriptionService(client)
+    val liveTranslationService: RemoteLiveTranslationService = RemoteLiveTranslationService(client)
     val liveVoiceProviderVadService: LiveVoiceProviderVadService = RemoteLiveVoiceProviderVadService(client)
     val memoryActionItemService: RemoteMemoryActionItemService = RemoteMemoryActionItemService(client)
     val clientPresentationService: RemoteClientPresentationService = RemoteClientPresentationService(client)

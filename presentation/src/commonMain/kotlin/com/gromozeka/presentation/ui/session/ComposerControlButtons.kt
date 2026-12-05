@@ -3,6 +3,7 @@ package com.gromozeka.presentation.ui.session
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -28,6 +29,7 @@ import com.gromozeka.presentation.ui.displayLabel
 import com.gromozeka.presentation.ui.icons.Icon
 import com.gromozeka.presentation.ui.icons.Icons
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
 
 @Composable
@@ -43,13 +45,27 @@ internal fun PttControlButton(
 ) {
     val localization = LocalTranslation.current
     val recording = pttState == PttState.RECORDING
+    val permissionRequired = pttEventHandler.microphonePermissionRequired
+    val permissionHint = localization.text("client.voice.microphonePermissionRequired")
     val tooltip = listOfNotNull(
-        localization.text(if (pttAvailable) "chat.voice.control.hint" else "chat.voice.control.interruptHint"),
-        pttUnavailableReason,
+        when {
+            permissionRequired -> permissionHint
+            pttAvailable -> localization.text("chat.voice.control.hint")
+            else -> localization.text("chat.voice.control.interruptHint")
+        },
+        pttUnavailableReason?.takeUnless { permissionRequired && it == permissionHint },
     ).joinToString("\n")
     OptionalTooltip(tooltip) {
         NavigationAction(
-            onClick = { coroutineScope.launch { pttEventHandler.handlePTTEvent(PTTEvent.SINGLE_CLICK) } },
+            onClick = {
+                coroutineScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                    if (pttEventHandler.microphonePermissionRequired) {
+                        pttEventHandler.requestMicrophonePermission()
+                    } else {
+                        pttEventHandler.handlePTTEvent(PTTEvent.SINGLE_CLICK)
+                    }
+                }
+            },
             selected = recording,
             colors = NavigationActionDefaults.surfaceColors(),
             modifier = modifier.size(NavigationControlDefaults.size)
@@ -70,9 +86,23 @@ internal fun PttControlButton(
                     GromozekaLoadingIndicator(Modifier.size(NavigationControlDefaults.iconSize))
                 } else {
                     Icon(
-                        if (recording || !pttAvailable) Icons.Default.Stop else Icons.Default.Mic,
-                        contentDescription = if (pttAvailable) localization.pushToTalkText else localization.runtime.stopButton,
+                        when {
+                            recording -> Icons.Default.Stop
+                            permissionRequired -> Icons.Default.Mic
+                            !pttAvailable -> Icons.Default.Stop
+                            else -> Icons.Default.Mic
+                        },
+                        contentDescription = when {
+                            permissionRequired -> permissionHint
+                            pttAvailable -> localization.pushToTalkText
+                            else -> localization.runtime.stopButton
+                        },
                         modifier = Modifier.size(NavigationControlDefaults.iconSize),
+                        tint = if (permissionRequired) {
+                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+                        } else {
+                            LocalContentColor.current
+                        },
                     )
                 }
             }

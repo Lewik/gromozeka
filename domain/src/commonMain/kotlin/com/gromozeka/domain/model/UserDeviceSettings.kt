@@ -111,6 +111,7 @@ sealed interface UserDeviceSettings {
         val allowIndependentTranscriptionAcrossTabs: Boolean = false,
         val liveVoiceInputEnabled: Boolean = false,
         val liveVoiceVadMode: LiveVoiceVadMode = LiveVoiceVadMode.LOCAL_VAD,
+        val audioInputId: AudioInput.Id = AudioInput.SystemDefault.id,
     ) {
         @Serializable
         enum class LiveVoiceVadMode {

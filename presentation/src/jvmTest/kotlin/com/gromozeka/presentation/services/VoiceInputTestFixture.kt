@@ -3,6 +3,7 @@ package com.gromozeka.presentation.services
 import com.gromozeka.client.AudioTranscriptionService
 import com.gromozeka.domain.model.*
 import com.gromozeka.domain.service.SettingsService
+import com.gromozeka.presentation.services.translation.LocalizedText
 import com.gromozeka.presentation.services.translation.data.Translation
 import com.gromozeka.presentation.ui.viewmodel.AppViewModel
 import com.gromozeka.remote.protocol.RemoteAudioRecording
@@ -11,6 +12,7 @@ import java.lang.reflect.Proxy
 import kotlin.time.Instant
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.*
 
@@ -25,6 +27,7 @@ internal class VoiceInputTestFixture(scope: CoroutineScope, autoSend: Boolean) {
     ))
     val submitted = mutableListOf<Conversation.Message>()
     val recorder = VoiceTestRecorder()
+    val streaming = VoiceTestStreamingDictation()
     val transcription = VoiceTestTranscription()
     val app = AppViewModel(
         currentUserAuthor = Conversation.Message.Author.User(User.Id("user"), "User"),
@@ -96,25 +99,126 @@ internal class VoiceTestSettings(initial: Settings) : SettingsService {
 }
 
 internal class VoiceTestRecorder : ClientAudioRecorder {
-    var preparation = CompletableDeferred(Unit)
-    var stopFailure: Throwable? = null
     val chunks = MutableSharedFlow<ByteArray>(extraBufferCapacity = 32)
+    var retainedStarts = 0
+    var streamingStarts = 0
     var cancellations = 0
+    var selectedInputId: AudioInput.Id? = null
     override val supportsStreamingAudioChunks = true
-    override suspend fun start(scope: CoroutineScope): ClientAudioRecordingSession {
-        preparation.await()
+
+    override suspend fun start(scope: CoroutineScope, inputId: AudioInput.Id): ClientAudioRecordingSession {
+        retainedStarts += 1
+        selectedInputId = inputId
         return object : ClientAudioRecordingSession {
             override val audioChunks = chunks
-            override suspend fun stop(): ClientRecordedAudio {
-                stopFailure?.let { throw it }
-                return ClientRecordedAudio(
-                    SpeechPcmWav.encode(ByteArray(640)),
-                    SpeechAudioFormat.WAV_PCM_S16LE_MONO_16_KHZ,
-                )
-            }
+            override suspend fun stop(): ClientRecordedAudio = ClientRecordedAudio(
+                SpeechPcmWav.encode(ByteArray(640)),
+                SpeechAudioFormat.WAV_PCM_S16LE_MONO_16_KHZ,
+            )
             override fun cancel() { cancellations++ }
         }
     }
+
+    override suspend fun startStreaming(scope: CoroutineScope, inputId: AudioInput.Id): ClientAudioCaptureSession {
+        streamingStarts += 1
+        selectedInputId = inputId
+        return object : ClientAudioCaptureSession {
+            override val audioChunks = chunks
+            override suspend fun stop() = Unit
+            override suspend fun cancel() { cancellations++ }
+        }
+    }
+}
+
+internal class VoiceTestStreamingDictation : StreamingDictationService {
+    override val unavailableReason = null
+    var serverUnavailableReason: LocalizedText? = null
+    var microphonePermissionGranted = true
+    var permissionRequestResult = true
+    var permissionRequests = 0
+    var preparation = CompletableDeferred(Unit)
+    var onStartCapture: () -> Unit = {}
+    val captures = Channel<VoiceTestStreamingDictationCapture>(Channel.UNLIMITED)
+    val sessions = Channel<VoiceTestStreamingDictationSession>(Channel.UNLIMITED)
+
+    override suspend fun remoteUnavailableReason(): LocalizedText? = serverUnavailableReason
+
+    override suspend fun isMicrophonePermissionGranted(): Boolean = microphonePermissionGranted
+
+    override suspend fun requestMicrophonePermission(): Boolean {
+        permissionRequests += 1
+        microphonePermissionGranted = permissionRequestResult
+        return microphonePermissionGranted
+    }
+
+    override suspend fun startCapture(scope: CoroutineScope): ClientStreamingDictationCapture {
+        onStartCapture()
+        return VoiceTestStreamingDictationCapture(this).also { captures.send(it) }
+    }
+}
+
+internal class VoiceTestStreamingDictationCapture(
+    private val owner: VoiceTestStreamingDictation,
+) : ClientStreamingDictationCapture {
+    override val failure = CompletableDeferred<Throwable>()
+    var stopped = false
+    var cancellations = 0
+    var cancelGate = CompletableDeferred(Unit)
+    val cancelStarted = CompletableDeferred<Unit>()
+    private val cancelCompleted = CompletableDeferred<Unit>()
+    private var cancelled = false
+
+    override suspend fun confirm(
+        sessionId: String,
+        languages: List<String>,
+    ): ClientStreamingDictationSession {
+        owner.preparation.await()
+        return VoiceTestStreamingDictationSession(sessionId, languages, this).also { owner.sessions.send(it) }
+    }
+
+    override suspend fun stop() {
+        stopped = true
+    }
+
+    override suspend fun cancel() {
+        if (cancelled) {
+            cancelCompleted.await()
+            return
+        }
+        cancelled = true
+        cancelStarted.complete(Unit)
+        try {
+            cancelGate.await()
+            cancellations += 1
+        } finally {
+            cancelCompleted.complete(Unit)
+        }
+    }
+}
+
+internal class VoiceTestStreamingDictationSession(
+    override val sessionId: String,
+    val languages: List<String>,
+    private val capture: VoiceTestStreamingDictationCapture,
+) : ClientStreamingDictationSession {
+    override val failure = CompletableDeferred<Throwable>()
+    private val transcript = CompletableDeferred<String>()
+    var stopAndTranscribeGate = CompletableDeferred(Unit)
+    val stopped: Boolean get() = capture.stopped
+    val cancellations: Int get() = capture.cancellations
+
+    override suspend fun stopAndTranscribe(): Deferred<String> {
+        stopAndTranscribeGate.await()
+        capture.stop()
+        return transcript
+    }
+
+    override suspend fun cancel() {
+        capture.cancel()
+    }
+
+    fun complete(text: String) = transcript.complete(text)
+    fun fail(error: Throwable) = transcript.completeExceptionally(error)
 }
 
 internal class VoiceTestTranscription : AudioTranscriptionService {

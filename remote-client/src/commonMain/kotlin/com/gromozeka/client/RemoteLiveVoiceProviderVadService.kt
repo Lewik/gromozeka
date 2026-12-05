@@ -3,7 +3,7 @@ package com.gromozeka.client
 import com.gromozeka.domain.model.SpeechAvailabilityFailure
 import com.gromozeka.domain.model.SpeechAvailabilityException
 
-import com.gromozeka.remote.protocol.RemotePcmAudioChunk
+import com.gromozeka.domain.model.PcmAudioChunk
 import com.gromozeka.remote.protocol.ServerPayload
 import com.gromozeka.remote.protocol.GetLiveVoiceProviderVadAvailabilityRequest
 import com.gromozeka.remote.protocol.LiveVoiceProviderVadAvailabilityResponse
@@ -58,7 +58,7 @@ class RemoteLiveVoiceProviderVadService internal constructor(
 interface LiveVoiceProviderVadSession {
     val sessionId: String
     val events: Flow<ServerPayload>
-    suspend fun sendAudioChunk(chunk: RemotePcmAudioChunk)
+    suspend fun sendAudioChunk(chunk: PcmAudioChunk)
     suspend fun stop()
     fun closeLocally()
 }
@@ -70,7 +70,7 @@ private class RemoteLiveVoiceProviderVadSession(
 ) : LiveVoiceProviderVadSession {
     override val events: Flow<ServerPayload> = channel.receiveAsFlow()
 
-    override suspend fun sendAudioChunk(chunk: RemotePcmAudioChunk) {
+    override suspend fun sendAudioChunk(chunk: PcmAudioChunk) {
         client.sendLiveVoiceProviderVadAudioChunk(sessionId, chunk)
     }
 

@@ -8,6 +8,7 @@ import com.gromozeka.remote.protocol.RemoteAudioChunk
 import com.gromozeka.remote.protocol.RemoteAudioRecording
 import com.gromozeka.shared.audio.SpeechPcmWav
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -54,6 +55,37 @@ class VoiceTranscriptionQueueTest {
 
         assertEquals("First phrase", fixture.app.tabState.value.tabs[0].userInput)
         assertEquals("Second phrase", fixture.app.tabState.value.tabs[1].userInput)
+    }
+
+    @Test
+    fun `streaming result shares the same ordered delivery lane as bounded transcription`() = runTest {
+        val fixture = VoiceInputTestFixture(backgroundScope, autoSend = false)
+        fixture.open("a")
+        runCurrent()
+        val delivery = VoiceInputDelivery(fixture.app, fixture.settings, MessageInputContext.ClientPlatform.DESKTOP)
+        val queue = VoiceTranscriptionQueue(
+            fixture.transcription,
+            delivery,
+            fixture.settings,
+            UiFeedbackController(),
+            backgroundScope,
+        )
+        val target = assertNotNull(delivery.captureTarget(MessageInputContext.Source.PUSH_TO_TALK))
+        val streamed = CompletableDeferred<String>()
+
+        queue.submitStreaming("streamed", streamed, target)
+        queue.submit(recording("bounded"), target)
+        runCurrent()
+        assertTrue(fixture.transcription.requests.tryReceive().isFailure)
+
+        streamed.complete("Realtime phrase")
+        runCurrent()
+        val bounded = fixture.transcription.requests.receive()
+        bounded.complete("Bounded phrase")
+        runCurrent()
+
+        assertEquals("Realtime phrase Bounded phrase", fixture.app.tabState.value.tabs.single().userInput)
+        assertTrue(delivery.transcriptions.value.isEmpty())
     }
 
     @Test

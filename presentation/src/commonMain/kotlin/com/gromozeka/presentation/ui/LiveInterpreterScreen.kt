@@ -71,16 +71,16 @@ fun LiveInterpreterScreen(
     fun modelsFor(purpose: AiRuntimeAssignment.Purpose) = catalog?.catalog?.modelConfigurations.orEmpty().filter { model ->
         val runtime = catalog?.resolveRuntimeIfAvailable(AiRuntimeSelection(model.id))
         catalog?.supportsPurpose(model, purpose) == true && when (purpose) {
-            AiRuntimeAssignment.Purpose.LIVE_TRANSCRIPTION ->
+            AiRuntimeAssignment.Purpose.REALTIME_TRANSCRIPTION ->
                 runtime?.connection?.executionTarget == AiExecutionTarget.Server
             AiRuntimeAssignment.Purpose.LIVE_TRANSLATION -> runtime != null
             else -> false
         }
     }
-    val models = modelsFor(AiRuntimeAssignment.Purpose.LIVE_TRANSCRIPTION)
+    val models = modelsFor(AiRuntimeAssignment.Purpose.REALTIME_TRANSCRIPTION)
     val textModels = modelsFor(AiRuntimeAssignment.Purpose.LIVE_TRANSLATION)
     val preferredId = state.selectedModelId ?: catalog?.catalog
-        ?.runtimeSelectionFor(AiRuntimeAssignment.Purpose.LIVE_TRANSCRIPTION)?.modelConfigurationId
+        ?.runtimeSelectionFor(AiRuntimeAssignment.Purpose.REALTIME_TRANSCRIPTION)?.modelConfigurationId
     val preferredTextId = textState.modelId ?: catalog?.catalog
         ?.runtimeSelectionFor(AiRuntimeAssignment.Purpose.LIVE_TRANSLATION)?.modelConfigurationId
     val selectedModel = models.firstOrNull { it.id == preferredId }

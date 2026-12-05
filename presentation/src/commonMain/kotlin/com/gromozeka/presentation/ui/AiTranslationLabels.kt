@@ -121,7 +121,7 @@ private val AiRuntimeAssignment.Purpose.aiTranslationKey: String
     get() = when (this) {
         AiRuntimeAssignment.Purpose.AGENT_SKILL_ANALYSIS -> "ai.runtime.purpose.agent_skill_analysis"
         AiRuntimeAssignment.Purpose.DEFAULT_CHAT -> "ai.runtime.purpose.default_chat"
-        AiRuntimeAssignment.Purpose.LIVE_TRANSCRIPTION -> "ai.runtime.purpose.live_transcription"
+        AiRuntimeAssignment.Purpose.REALTIME_TRANSCRIPTION -> "ai.runtime.purpose.realtime_transcription"
         AiRuntimeAssignment.Purpose.LIVE_TRANSLATION -> "ai.runtime.purpose.live_translation"
         AiRuntimeAssignment.Purpose.MEMORY_EMBEDDINGS -> "ai.runtime.purpose.memory_embeddings"
         AiRuntimeAssignment.Purpose.MEMORY_MAINTENANCE -> "ai.runtime.purpose.memory_maintenance"

@@ -3,7 +3,9 @@ package com.gromozeka.presentation.services
 import com.gromozeka.client.NoOpLiveVoiceProviderVadService
 import com.gromozeka.client.LiveVoiceProviderVadService
 import com.gromozeka.client.LiveVoiceProviderVadSession
+import com.gromozeka.domain.model.AudioInput
 import com.gromozeka.domain.model.MessageInputContext
+import com.gromozeka.domain.model.PcmAudioChunk
 import com.gromozeka.domain.model.UserDeviceSettings
 import com.gromozeka.remote.protocol.*
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -20,6 +22,31 @@ class LiveVoiceRoutingTest {
     @Test fun `provider phrases keep draft targets when results arrive out of order`() = providerPhrases(false)
     @Test fun `provider phrases keep auto send targets when results arrive out of order`() = providerPhrases(true)
 
+    @Test
+    fun `live voice opens the selected client microphone`() = runTest {
+        val fixture = VoiceInputTestFixture(backgroundScope, autoSend = false)
+        val selectedInput = AudioInput.Id("usb-microphone")
+        fixture.settings.saveSettings {
+            copy(userDeviceSettings = (userDeviceSettings as UserDeviceSettings.Desktop).let {
+                it.copy(voiceInputSettings = it.voiceInputSettings.copy(audioInputId = selectedInput))
+            })
+        }
+        val controller = LiveVoiceInputController(
+            VoiceInputDelivery(fixture.app, fixture.settings, MessageInputContext.ClientPlatform.DESKTOP),
+            fixture.recorder, fixture.transcription, NoOpLiveVoiceProviderVadService,
+            NoOpClientSideSpeechToTextService, NoOpTtsQueue(), fixture.settings,
+            backgroundScope,
+        )
+
+        controller.start()
+        runCurrent()
+
+        assertEquals(selectedInput, fixture.recorder.selectedInputId)
+        assertEquals(0, fixture.recorder.retainedStarts)
+        assertEquals(1, fixture.recorder.streamingStarts)
+        controller.stop()
+    }
+
     private fun providerPhrases(autoSend: Boolean) = runTest {
         val fixture = VoiceInputTestFixture(backgroundScope, autoSend)
         fixture.settings.saveSettings { copy(userDeviceSettings = (userDeviceSettings as UserDeviceSettings.Desktop).let {
@@ -32,7 +59,7 @@ class LiveVoiceRoutingTest {
         val providerSession = object : LiveVoiceProviderVadSession {
             override val sessionId = "provider-session"
             override val events = MutableSharedFlow<ServerPayload>(extraBufferCapacity = 16)
-            override suspend fun sendAudioChunk(chunk: RemotePcmAudioChunk) = Unit
+            override suspend fun sendAudioChunk(chunk: PcmAudioChunk) = Unit
             override suspend fun stop() = Unit
             override fun closeLocally() = Unit
         }
@@ -47,6 +74,8 @@ class LiveVoiceRoutingTest {
         )
         controller.start()
         runCurrent()
+        assertEquals(0, fixture.recorder.retainedStarts)
+        assertEquals(1, fixture.recorder.streamingStarts)
         providerSession.events.emit(LiveVoiceProviderVadSpeechStartedEvent(providerSession.sessionId, "first"))
         runCurrent()
         fixture.app.selectTab(1)

@@ -20,6 +20,7 @@ import com.gromozeka.domain.model.MemoryAction
 import com.gromozeka.domain.model.MessageDelivery
 import com.gromozeka.domain.model.NamedSecret
 import com.gromozeka.domain.model.PersonalAccessToken
+import com.gromozeka.domain.model.PcmAudioChunk
 import com.gromozeka.domain.model.Project
 import com.gromozeka.domain.model.ProjectMembership
 import com.gromozeka.domain.model.Prompt
@@ -805,17 +806,31 @@ data class SynthesizeSpeechRequest(
 private val liveSessionIdPattern = Regex("[A-Za-z0-9._:-]{1,128}")
 
 @Serializable
+enum class RealtimeTranscriptionResultMode {
+    SEGMENTS,
+    COMPLETE_TRANSCRIPT,
+}
+
+@Serializable
+@SerialName("get_realtime_transcription_availability")
+data object GetRealtimeTranscriptionAvailabilityRequest : ClientRequest
+
+@Serializable
 @SerialName("start_live_interpreter")
 data class StartLiveInterpreterRequest(
     val sessionId: String,
     val languages: List<String> = listOf("he", "en", "ru"),
     val transcriptionRuntimeSelection: AiRuntimeSelection? = null,
     val nativeTranslationLanguage: String? = null,
+    val resultMode: RealtimeTranscriptionResultMode = RealtimeTranscriptionResultMode.SEGMENTS,
 ) : ClientRequest {
     init {
         require(liveSessionIdPattern.matches(sessionId)) { "Invalid Live session id" }
         require(nativeTranslationLanguage == null || nativeTranslationLanguage.matches(Regex("[a-z]{2}"))) {
             "Live native translation requires a two-letter ISO 639-1 language code"
+        }
+        require(resultMode == RealtimeTranscriptionResultMode.SEGMENTS || nativeTranslationLanguage == null) {
+            "Complete realtime transcripts do not support native translation"
         }
     }
 }
@@ -843,32 +858,6 @@ data class RemoteAudioChunk(
     val sequenceNumber: Int,
     val data: ByteArray,
 )
-
-@Serializable
-enum class RemotePcmByteOrder {
-    BIG_ENDIAN,
-    LITTLE_ENDIAN,
-}
-
-@Serializable
-data class RemotePcmAudioChunk(
-    val sequenceNumber: Int,
-    val data: ByteArray,
-    val sampleRate: Int = 16_000,
-    val channels: Int = 1,
-    val bitsPerSample: Int = 16,
-    val byteOrder: RemotePcmByteOrder = RemotePcmByteOrder.BIG_ENDIAN,
-) {
-    init {
-        require(sequenceNumber >= 0) { "PCM chunk sequence number must not be negative" }
-        require(sampleRate > 0) { "PCM chunk sample rate must be positive" }
-        require(channels > 0) { "PCM chunk channel count must be positive" }
-        require(bitsPerSample == 16) { "Only PCM16 chunks are supported" }
-        require(data.size % (channels * bitsPerSample / 8) == 0) {
-            "PCM chunk byte size must align with frame size"
-        }
-    }
-}
 
 @Serializable
 @JsonClassDiscriminator("stateQueryType")
@@ -1045,7 +1034,7 @@ data class SynthesizeSpeechStreamCommand(
 @SerialName("live_interpreter_audio_chunk")
 data class LiveInterpreterAudioChunkCommand(
     val sessionId: String,
-    val chunk: RemotePcmAudioChunk,
+    val chunk: PcmAudioChunk,
 ) : ClientPayload {
     init {
         require(liveSessionIdPattern.matches(sessionId)) { "Invalid Live session id" }
@@ -1063,10 +1052,20 @@ data class StopLiveInterpreterCommand(
 }
 
 @Serializable
+@SerialName("cancel_live_interpreter")
+data class CancelLiveInterpreterCommand(
+    val sessionId: String,
+) : ClientPayload {
+    init {
+        require(liveSessionIdPattern.matches(sessionId)) { "Invalid Live session id" }
+    }
+}
+
+@Serializable
 @SerialName("live_voice_provider_vad_audio_chunk")
 data class LiveVoiceProviderVadAudioChunkCommand(
     val sessionId: String,
-    val chunk: RemotePcmAudioChunk,
+    val chunk: PcmAudioChunk,
 ) : ClientPayload
 
 @Serializable
@@ -1540,6 +1539,12 @@ data class LiveInterpreterStartedResponse(
 ) : ServerResponse
 
 @Serializable
+@SerialName("realtime_transcription_availability")
+data class RealtimeTranscriptionAvailabilityResponse(
+    val unavailableReason: SpeechAvailabilityFailure?,
+) : ServerResponse
+
+@Serializable
 @SerialName("live_voice_provider_vad_started")
 data class LiveVoiceProviderVadStartedResponse(
     val sessionId: String,
@@ -1739,6 +1744,17 @@ data class LiveInterpreterTranscriptEvent(
             (startMillis == null || startMillis >= 0 && endMillis!! >= startMillis)) {
             "Live transcript audio range is invalid"
         }
+    }
+}
+
+@Serializable
+@SerialName("realtime_transcription_completed")
+data class RealtimeTranscriptionCompletedEvent(
+    val sessionId: String,
+    val text: String,
+) : ServerPayload {
+    init {
+        require(text.length <= 65_536) { "Complete realtime transcript is too long" }
     }
 }
 

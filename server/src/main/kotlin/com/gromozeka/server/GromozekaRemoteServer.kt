@@ -264,6 +264,8 @@ class GromozekaRemoteServer(
                                 liveInterpreterApplicationService.append(liveInterpreterOwner, currentUser, payload)
                             is StopLiveInterpreterCommand ->
                                 liveInterpreterApplicationService.stop(liveInterpreterOwner, payload)
+                            is CancelLiveInterpreterCommand ->
+                                liveInterpreterApplicationService.cancel(liveInterpreterOwner, payload)
                             is LiveVoiceProviderVadAudioChunkCommand ->
                                 liveVoiceProviderVadApplicationService.append(liveVoiceProviderVadOwner, payload)
                             is StopLiveVoiceProviderVadCommand ->
@@ -926,6 +928,8 @@ class GromozekaRemoteServer(
                     speechCaptureApplicationService.cancel(speechCaptureOwner, request.sessionId)
                 )
                 is SynthesizeSpeechRequest -> synthesizeSpeech(request)
+                GetRealtimeTranscriptionAvailabilityRequest ->
+                    liveInterpreterApplicationService.availability(user)
                 is StartLiveInterpreterRequest ->
                     liveInterpreterApplicationService.start(liveInterpreterOwner, user, request) { payload ->
                         sender.send(uuid7(), payload, encoding)

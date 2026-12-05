@@ -1,7 +1,7 @@
 package com.gromozeka.worker
 
 import com.gromozeka.domain.model.SpeechAudioFormat
-import com.gromozeka.domain.model.WorkerAudioInput
+import com.gromozeka.domain.model.AudioInput
 import com.gromozeka.domain.service.ConversationRuntimeWorkerId
 import com.gromozeka.domain.service.ConversationRuntimeWorkerIdentity
 import com.gromozeka.domain.service.ConversationRuntimeWorkerSessionId
@@ -192,7 +192,7 @@ class WorkerAudioCaptureServiceTest {
         )
         val Start = WorkerAudioCaptureRequest.Command.StartAudio(
             sessionId = "capture-1",
-            inputId = WorkerAudioInput.SystemDefault.id,
+            inputId = AudioInput.SystemDefault.id,
         )
 
         fun request(command: WorkerAudioCaptureRequest.Command) = WorkerAudioCaptureRequest(

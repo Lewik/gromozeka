@@ -382,18 +382,28 @@ resolve the currently selected tab again or redirect a result when its target
 has closed. Provider VAD forwards the speech-start `item_id` through the Server
 so transcripts arriving out of order retain their original destinations.
 
+Current-client PTT streams mono PCM chunks immediately through the
+`REALTIME_TRANSCRIPTION` runtime assignment. It requests one complete result:
+partial and per-segment text remain on the Server, which orders immutable final
+segments and returns the assembled phrase when the button is released. The
+existing voice-input queue then applies the same target, ordering, draft, and
+auto-send rules as bounded transcription. A lost connection fails that phrase
+explicitly; this path does not replay audio or attempt seamless resume. Worker
+input remains a bounded capture handled by the `SPEECH_TO_TEXT` assignment.
+
 ### Live transcription
 
 The separate Live tab shows original-language transcription and optional contextual
 translations into multiple languages. Recognition uses an enabled Server-targeted
 OpenAI or Soniox API model with the `REALTIME_TRANSCRIPTION` capability. The
-`LIVE_TRANSCRIPTION` runtime assignment supplies the default model; a user may
+`REALTIME_TRANSCRIPTION` runtime assignment supplies the default model; a user may
 explicitly select another eligible model. Bootstrap inserts missing bundled catalog
 entries but does not rewrite an existing model configuration or assignment.
 The bundled default is `gpt-transcribe`; `gpt-live-transcribe` and Soniox STT v6
-remain eligible alternatives. `whisper-1` remains available for ordinary finite
-`SPEECH_TO_TEXT` requests but is deliberately not a Live model. Ordinary dictation
-retains its separate assignment and behavior.
+remain eligible alternatives. `whisper-1` remains available for bounded
+`SPEECH_TO_TEXT` requests but is deliberately not a realtime model. The Live tab
+and current-client PTT share the realtime assignment while keeping separate UI
+and result contracts.
 
 The client sends mono PCM16 at 16 kHz, big endian. `gpt-transcribe` uses provider
 `semantic_vad` at `eagerness=low`, while `gpt-live-transcribe` uses the client

@@ -4,16 +4,27 @@ const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 
-function recorderManagerSource() {
+function jsFunSource(declarationName) {
   const file = path.join(__dirname, '../presentation/src/wasmJsMain/kotlin/com/gromozeka/presentation/services/BrowserClientAudioRecorder.kt');
   const kotlin = fs.readFileSync(file, 'utf8');
-  const declaration = kotlin.indexOf('private external fun createBrowserAudioRecorderManager');
+  const declaration = kotlin.indexOf(declarationName);
   assert.ok(declaration >= 0);
   const annotation = kotlin.lastIndexOf('@JsFun(', declaration);
-  const start = kotlin.indexOf('"""', annotation) + 3;
-  const end = kotlin.indexOf('"""', start);
+  const tripleQuoted = kotlin.indexOf('"""', annotation);
+  if (tripleQuoted >= 0 && tripleQuoted < declaration) {
+    const start = tripleQuoted + 3;
+    const end = kotlin.indexOf('"""', start);
+    assert.ok(end < declaration);
+    return kotlin.slice(start, end);
+  }
+  const start = kotlin.indexOf('"', annotation) + 1;
+  const end = kotlin.lastIndexOf('"', declaration);
   assert.ok(annotation >= 0 && start > annotation && end < declaration);
   return kotlin.slice(start, end);
+}
+
+function recorderManagerSource() {
+  return jsFunSource('private external fun createBrowserAudioRecorderManager');
 }
 
 function fixture() {
@@ -44,6 +55,55 @@ function fixture() {
   return { manager: createManager(), get context() { return context; } };
 }
 
+async function requestedAudioConstraints(inputId) {
+  let constraints;
+  class FakeAudioWorkletNode {
+    constructor() {
+      this.port = { onmessage: null, postMessage: () => {} };
+      this.onprocessorerror = null;
+    }
+    connect() {}
+    disconnect() {}
+  }
+  const sourceNode = { connect() {}, disconnect() {} };
+  const silentGain = { gain: { value: 1 }, connect() {}, disconnect() {} };
+  const context = {
+    sampleRate: 48_000,
+    destination: {},
+    createMediaStreamSource: () => sourceNode,
+    createGain: () => silentGain,
+  };
+  const manager = {
+    processorName: 'synthetic-recorder',
+    begin: () => 1,
+    ensureContext: async () => context,
+    createStreamingResampler: () => ({ push: () => new Float32Array() }),
+    release: async () => {},
+  };
+  const sandbox = {
+    navigator: {
+      mediaDevices: {
+        getUserMedia: async requested => {
+          constraints = requested;
+          return { getTracks: () => [] };
+        },
+      },
+    },
+    performance: { now: () => 0 },
+    AudioWorkletNode: FakeAudioWorkletNode,
+    OfflineAudioContext: class {},
+    FileReader: class {},
+    Blob: class {},
+  };
+  const startRecording = vm.runInNewContext(
+    `(${jsFunSource('private external fun startBrowserAudioRecording')})`,
+    sandbox,
+  );
+  startRecording(manager, false, inputId, () => {}, () => {}, () => {}, error => { throw error; });
+  await new Promise(resolve => setImmediate(resolve));
+  return constraints;
+}
+
 function concatenate(parts) {
   const length = parts.reduce((total, part) => total + part.length, 0);
   const result = new Float32Array(length);
@@ -54,6 +114,16 @@ function concatenate(parts) {
   }
   return result;
 }
+
+test('selected browser microphone is required by exact device id', async () => {
+  const constraints = await requestedAudioConstraints('external-microphone');
+  assert.equal(constraints.audio.deviceId.exact, 'external-microphone');
+});
+
+test('system default browser microphone omits the device constraint', async () => {
+  const constraints = await requestedAudioConstraints('');
+  assert.equal('deviceId' in constraints.audio, false);
+});
 
 test('streaming resampler is identical for contiguous and arbitrarily split input', () => {
   const { manager } = fixture();
@@ -135,4 +205,66 @@ test('a capture starting during suspension is resumed after old cleanup', async 
   assert.equal(context.resumes, 2);
   await manager.release(next);
   assert.equal(context.state, 'suspended');
+});
+
+test('cancel promise waits for browser microphone cleanup', async () => {
+  let worklet;
+  let releaseCleanup;
+  let cleanupStarted = false;
+  let trackStops = 0;
+  class FakeAudioWorkletNode {
+    constructor() {
+      worklet = this;
+      this.port = { onmessage: null, postMessage: () => {} };
+      this.onprocessorerror = null;
+    }
+    connect() {}
+    disconnect() {}
+  }
+  const sourceNode = { connect() {}, disconnect() {} };
+  const silentGain = { gain: { value: 1 }, connect() {}, disconnect() {} };
+  const context = {
+    sampleRate: 48_000,
+    destination: {},
+    createMediaStreamSource: () => sourceNode,
+    createGain: () => silentGain,
+  };
+  const manager = {
+    processorName: 'synthetic-recorder',
+    begin: () => 1,
+    ensureContext: async () => context,
+    createStreamingResampler: () => ({ push: () => new Float32Array() }),
+    release: async () => {
+      cleanupStarted = true;
+      await new Promise(resolve => { releaseCleanup = resolve; });
+    },
+  };
+  const sandbox = {
+    navigator: { mediaDevices: { getUserMedia: async () => ({
+      getTracks: () => [{ stop: () => { trackStops += 1; } }],
+    }) } },
+    performance: { now: () => 0 },
+    AudioWorkletNode: FakeAudioWorkletNode,
+    OfflineAudioContext: class {},
+    FileReader: class {},
+    Blob: class {},
+  };
+  const startRecording = vm.runInNewContext(
+    `(${jsFunSource('private external fun startBrowserAudioRecording')})`,
+    sandbox,
+  );
+  const handle = startRecording(manager, false, '', () => {}, () => {}, () => {}, () => {});
+  await new Promise(resolve => setImmediate(resolve));
+  worklet.port.onmessage({ data: { type: 'started' } });
+
+  let cancelled = false;
+  const cancellation = handle.cancel().then(() => { cancelled = true; });
+  await new Promise(resolve => setImmediate(resolve));
+
+  assert.equal(cleanupStarted, true);
+  assert.equal(trackStops, 1);
+  assert.equal(cancelled, false);
+  releaseCleanup();
+  await cancellation;
+  assert.equal(cancelled, true);
 });

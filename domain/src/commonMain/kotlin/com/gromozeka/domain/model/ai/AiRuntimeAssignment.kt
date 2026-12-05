@@ -152,10 +152,10 @@ data class AiRuntimeAssignment(
             displayName = "Memory embeddings",
             description = "Embedding model used for vector indexes and semantic memory retrieval.",
         ),
-        LIVE_TRANSCRIPTION(
+        REALTIME_TRANSCRIPTION(
             requiredCapabilities = setOf(AiModelCapability.REALTIME_TRANSCRIPTION),
-            displayName = "Live transcription",
-            description = "Streaming speech recognition for the separate Live tab.",
+            displayName = "Realtime transcription",
+            description = "Streaming speech recognition used by dictation and the Live tab.",
         ),
         LIVE_TRANSLATION(
             requiredCapabilities = setOf(AiModelCapability.TEXT_GENERATION, AiModelCapability.STRUCTURED_OUTPUT),
