@@ -227,6 +227,49 @@ class ClientStreamingDictationServiceTest {
     }
 
     @Test
+    fun `speculative cancellation waits for microphone release before the next capture`() = runTest {
+        val microphone = ExclusiveReleasePcmStreamer()
+        val service = ClientStreamingDictationService(FakeRealtimeClient(), microphone)
+        val capture = service.startCapture(backgroundScope)
+
+        val cancelling = async { capture.cancel() }
+        runCurrent()
+        assertTrue(microphone.firstSession.cancelStarted.isCompleted)
+        assertFalse(cancelling.isCompleted)
+
+        microphone.firstRelease.complete(Unit)
+        runCurrent()
+        cancelling.await()
+
+        val next = service.startCapture(backgroundScope)
+        next.cancel()
+        assertEquals(2, microphone.starts)
+    }
+
+    @Test
+    fun `session cancellation waits for microphone release before the next capture`() = runTest {
+        val microphone = ExclusiveReleasePcmStreamer()
+        val service = ClientStreamingDictationService(FakeRealtimeClient(), microphone)
+        val capture = service.startCapture(backgroundScope)
+        val starting = async { capture.confirm("dictation-release-cancel", emptyList()) }
+        runCurrent()
+        val session = starting.await()
+
+        val cancelling = async { session.cancel() }
+        runCurrent()
+        assertTrue(microphone.firstSession.cancelStarted.isCompleted)
+        assertFalse(cancelling.isCompleted)
+
+        microphone.firstRelease.complete(Unit)
+        runCurrent()
+        cancelling.await()
+
+        val next = service.startCapture(backgroundScope)
+        next.cancel()
+        assertEquals(2, microphone.starts)
+    }
+
+    @Test
     fun `cancelling speculative capture never opens a remote session`() = runTest {
         val client = FakeRealtimeClient()
         val microphone = FakePcmStreamer()
@@ -322,6 +365,55 @@ class ClientStreamingDictationServiceTest {
         }
     }
 
+    private class ExclusiveReleasePcmStreamer : ClientPcmAudioStreamer {
+        override val unavailableReason = null
+        val firstRelease = CompletableDeferred<Unit>()
+        lateinit var firstSession: ExclusiveReleasePcmSession
+        var starts = 0
+        private var active: ExclusiveReleasePcmSession? = null
+
+        override suspend fun start(
+            scope: CoroutineScope,
+            onChunk: suspend (PcmAudioChunk) -> Unit,
+        ): ClientPcmAudioStreamingSession {
+            check(active == null) { "Exclusive microphone is already active" }
+            starts += 1
+            val gate = if (starts == 1) firstRelease else CompletableDeferred(Unit)
+            return ExclusiveReleasePcmSession(gate) { session ->
+                if (active === session) active = null
+            }.also { session ->
+                active = session
+                if (starts == 1) firstSession = session
+            }
+        }
+    }
+
+    private class ExclusiveReleasePcmSession(
+        private val releaseGate: CompletableDeferred<Unit>,
+        private val release: (ExclusiveReleasePcmSession) -> Unit,
+    ) : ClientPcmAudioStreamingSession {
+        override val failure = CompletableDeferred<Throwable>()
+        val cancelStarted = CompletableDeferred<Unit>()
+        private var released = false
+
+        override suspend fun stop() {
+            releaseOnce()
+        }
+
+        override suspend fun cancel() {
+            cancelStarted.complete(Unit)
+            releaseGate.await()
+            releaseOnce()
+        }
+
+        private fun releaseOnce() {
+            if (!released) {
+                released = true
+                release(this)
+            }
+        }
+    }
+
     private class FakePcmStreamer : ClientPcmAudioStreamer {
         override val unavailableReason = null
         lateinit var onChunk: suspend (PcmAudioChunk) -> Unit
@@ -349,7 +441,7 @@ class ClientStreamingDictationServiceTest {
             stopGate.await()
         }
 
-        override fun cancel() {
+        override suspend fun cancel() {
             cancelled = true
         }
     }

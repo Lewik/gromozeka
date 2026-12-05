@@ -317,7 +317,7 @@ class LiveTranslationScreenTest {
             object : ClientPcmAudioStreamingSession {
                 override val failure = CompletableDeferred<Throwable>()
                 override suspend fun stop() { stops += 1 }
-                override fun cancel() { cancels += 1 }
+                override suspend fun cancel() { cancels += 1 }
             }
     }
 }

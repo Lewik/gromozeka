@@ -206,3 +206,65 @@ test('a capture starting during suspension is resumed after old cleanup', async 
   await manager.release(next);
   assert.equal(context.state, 'suspended');
 });
+
+test('cancel promise waits for browser microphone cleanup', async () => {
+  let worklet;
+  let releaseCleanup;
+  let cleanupStarted = false;
+  let trackStops = 0;
+  class FakeAudioWorkletNode {
+    constructor() {
+      worklet = this;
+      this.port = { onmessage: null, postMessage: () => {} };
+      this.onprocessorerror = null;
+    }
+    connect() {}
+    disconnect() {}
+  }
+  const sourceNode = { connect() {}, disconnect() {} };
+  const silentGain = { gain: { value: 1 }, connect() {}, disconnect() {} };
+  const context = {
+    sampleRate: 48_000,
+    destination: {},
+    createMediaStreamSource: () => sourceNode,
+    createGain: () => silentGain,
+  };
+  const manager = {
+    processorName: 'synthetic-recorder',
+    begin: () => 1,
+    ensureContext: async () => context,
+    createStreamingResampler: () => ({ push: () => new Float32Array() }),
+    release: async () => {
+      cleanupStarted = true;
+      await new Promise(resolve => { releaseCleanup = resolve; });
+    },
+  };
+  const sandbox = {
+    navigator: { mediaDevices: { getUserMedia: async () => ({
+      getTracks: () => [{ stop: () => { trackStops += 1; } }],
+    }) } },
+    performance: { now: () => 0 },
+    AudioWorkletNode: FakeAudioWorkletNode,
+    OfflineAudioContext: class {},
+    FileReader: class {},
+    Blob: class {},
+  };
+  const startRecording = vm.runInNewContext(
+    `(${jsFunSource('private external fun startBrowserAudioRecording')})`,
+    sandbox,
+  );
+  const handle = startRecording(manager, false, '', () => {}, () => {}, () => {}, () => {});
+  await new Promise(resolve => setImmediate(resolve));
+  worklet.port.onmessage({ data: { type: 'started' } });
+
+  let cancelled = false;
+  const cancellation = handle.cancel().then(() => { cancelled = true; });
+  await new Promise(resolve => setImmediate(resolve));
+
+  assert.equal(cleanupStarted, true);
+  assert.equal(trackStops, 1);
+  assert.equal(cancelled, false);
+  releaseCleanup();
+  await cancellation;
+  assert.equal(cancelled, true);
+});

@@ -19,6 +19,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -27,6 +28,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
 
 interface AndroidMicrophonePermissionRequester {
@@ -63,7 +65,7 @@ class AndroidClientAudioRecorder(
         return object : ClientAudioCaptureSession {
             override val audioChunks: Flow<ByteArray> = session.audioChunks
             override suspend fun stop() = session.stopCapture()
-            override fun cancel() = session.cancel()
+            override suspend fun cancel() = withContext(NonCancellable) { session.stopCapture() }
         }
     }
 

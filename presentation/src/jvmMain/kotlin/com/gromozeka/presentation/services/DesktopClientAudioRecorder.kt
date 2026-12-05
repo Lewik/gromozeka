@@ -8,7 +8,9 @@ import com.gromozeka.shared.audio.AudioRecorder
 import com.gromozeka.shared.audio.JvmAudioInputHardware
 import com.gromozeka.shared.audio.RecordingSession
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.withContext
 import javax.sound.sampled.AudioFormat
 
 class DesktopClientAudioRecorder : ClientAudioRecorder {
@@ -44,7 +46,7 @@ class DesktopClientAudioRecorder : ClientAudioRecorder {
         return object : ClientAudioCaptureSession {
             override val audioChunks: Flow<ByteArray> = session.audioChunks
             override suspend fun stop() = session.stopCapture()
-            override fun cancel() = session.cancel()
+            override suspend fun cancel() = withContext(NonCancellable) { session.stopCapture() }
         }
     }
 

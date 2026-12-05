@@ -178,16 +178,25 @@ class RemotePttController(
     override suspend fun handlePTTHold(token: PttPressToken): Boolean = handlePttPush(token)
 
     override suspend fun cancelPTTPress(token: PttPressToken) {
-        val speculative = mutex.withLock {
-            speculativeCaptureLifecycle
-                ?.takeIf { it.token === token }
-                ?.also { speculativeCaptureLifecycle = null }
+        val cancelling = mutex.withLock {
+            val current = speculativeCaptureLifecycle
+                ?.takeIf { it.token === token && it !is SpeculativeCaptureLifecycle.Cancelling }
+                ?: return
+            SpeculativeCaptureLifecycle.Cancelling(
+                token = current.token,
+                target = current.target,
+                suppression = current.suppression,
+                capture = (current as? SpeculativeCaptureLifecycle.Ready)?.capture,
+            ).also { speculativeCaptureLifecycle = it }
         }
-        if (speculative != null) {
+        withContext(NonCancellable) {
             try {
-                if (speculative is SpeculativeCaptureLifecycle.Ready) speculative.capture.cancel()
+                cancelling.capture?.cancel()
             } finally {
-                releasePttAudioSuppression(speculative.suppression)
+                releasePttAudioSuppression(cancelling.suppression)
+                mutex.withLock {
+                    if (speculativeCaptureLifecycle === cancelling) speculativeCaptureLifecycle = null
+                }
             }
         }
     }
@@ -221,8 +230,9 @@ class RemotePttController(
                 val current = speculativeCaptureLifecycle
                 when {
                     current == null -> null to false
-                    current.token === token -> current.also { speculativeCaptureLifecycle = null } to false
-                    else -> null to true
+                    current.token !== token -> null to true
+                    current is SpeculativeCaptureLifecycle.Cancelling -> null to true
+                    else -> current.also { speculativeCaptureLifecycle = null } to false
                 }
             }
         }
@@ -253,6 +263,7 @@ class RemotePttController(
                 null
             }
             is SpeculativeCaptureLifecycle.Starting -> null
+            is SpeculativeCaptureLifecycle.Cancelling -> return false
         }
         val target = if (speculative == null) {
             voiceInputDelivery.captureTarget(MessageInputContext.Source.PUSH_TO_TALK)
@@ -467,7 +478,7 @@ class RemotePttController(
     ): Boolean {
         val suppression = transferredSuppression ?: PttAudioSuppression(shouldMuteSystemAudioDuringPtt())
         val preparation = mutex.withLock {
-            if (_state.value != PttState.IDLE || captureLifecycle != null) {
+            if (_state.value != PttState.IDLE || captureLifecycle != null || speculativeCaptureLifecycle != null) {
                 log.info { "PTT recording start skipped: state=${_state.value}" }
                 null
             } else {
@@ -890,6 +901,13 @@ class RemotePttController(
             override val target: VoiceInputTarget?,
             override val suppression: PttAudioSuppression,
             val error: Throwable,
+        ) : SpeculativeCaptureLifecycle
+
+        data class Cancelling(
+            override val token: PttPressToken,
+            override val target: VoiceInputTarget?,
+            override val suppression: PttAudioSuppression,
+            val capture: ClientStreamingDictationCapture?,
         ) : SpeculativeCaptureLifecycle
     }
 

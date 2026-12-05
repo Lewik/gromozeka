@@ -8,8 +8,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 interface ClientPcmAudioStreamer {
     val unavailableReason: LocalizedText?
@@ -22,7 +24,9 @@ interface ClientPcmAudioStreamer {
 interface ClientPcmAudioStreamingSession {
     val failure: Deferred<Throwable>
     suspend fun stop()
-    fun cancel()
+
+    /** Returns only after the platform microphone is released. */
+    suspend fun cancel()
 }
 
 class SequencedPcmAudioStreamer(
@@ -68,12 +72,13 @@ class SequencedPcmAudioStreamer(
                 if (streamFailure.isCompleted) throw streamFailure.await()
             }
 
-            override fun cancel() {
+            override suspend fun cancel() = withContext(NonCancellable) {
                 stopping.complete(Unit)
+                sender.cancel()
                 try {
                     capture.cancel()
                 } finally {
-                    sender.cancel()
+                    sender.join()
                 }
             }
         }

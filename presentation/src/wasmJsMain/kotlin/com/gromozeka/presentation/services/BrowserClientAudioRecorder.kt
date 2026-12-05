@@ -9,10 +9,12 @@ import klog.KLoggers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.await
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
@@ -72,7 +74,7 @@ class BrowserClientAudioRecorder : ClientAudioRecorder {
         return object : ClientAudioCaptureSession {
             override val audioChunks: Flow<ByteArray> = session.audioChunks
             override suspend fun stop() = session.stopCapture()
-            override fun cancel() = session.cancel()
+            override suspend fun cancel() = withContext(NonCancellable) { session.cancelCapture() }
         }
     }
 
@@ -197,7 +199,7 @@ private class BrowserClientAudioRecordingSession(
             recordingHandle = handle
             started.await()
         } catch (error: Throwable) {
-            runCatching { cancelBrowserAudioRecording(handle) }
+            runCatching { cancelBrowserAudioRecording(handle).await() }
             started.completeExceptionally(error)
             stopped.completeExceptionally(error)
             audioChunkChannel.close(error)
@@ -216,6 +218,11 @@ private class BrowserClientAudioRecordingSession(
         log.info { "Browser PCM audio recorder stop requested" }
         stopCapture()
         return checkNotNull(stopped.await()) { "Browser recording is missing retained audio" }
+    }
+
+    suspend fun cancelCapture() {
+        log.info { "Browser PCM audio capture cancel requested" }
+        cancelBrowserAudioRecording(recordingHandle).await()
     }
 
     override fun cancel() {
@@ -475,6 +482,7 @@ private external fun prewarmBrowserAudioRecorder(manager: JsAny)
             cancelRequested: false,
             stopRequested: false,
             finalized: false,
+            finalizationPromise: null,
             stop: () => {
                 if (handle.cancelRequested || handle.finalized || handle.state === "stopping") return;
                 handle.stopRequested = true;
@@ -483,10 +491,10 @@ private external fun prewarmBrowserAudioRecorder(manager: JsAny)
                 workletNode.port.postMessage("stop");
             },
             cancel: () => {
-                if (handle.cancelRequested) return;
+                if (handle.finalizationPromise) return handle.finalizationPromise;
                 handle.cancelRequested = true;
                 handle.state = "cancelled";
-                fail(Object.assign(new Error("Browser audio recording cancelled"), { messageKey: "cancelled" }));
+                return fail(Object.assign(new Error("Browser audio recording cancelled"), { messageKey: "cancelled" }));
             }
         };
 
@@ -502,17 +510,21 @@ private external fun prewarmBrowserAudioRecorder(manager: JsAny)
             await manager.release(recordingGeneration);
         };
 
-        const fail = async error => {
-            if (!handle.finalized) {
-                handle.finalized = true;
-                onError(error?.messageKey || (error?.name === "NotAllowedError" ? "client.voice.microphoneDenied" : ""), error?.message || String(error));
-            }
-            await cleanup();
+        const fail = error => {
+            if (handle.finalizationPromise) return handle.finalizationPromise;
+            handle.finalizationPromise = Promise.resolve().then(async () => {
+                if (!handle.finalized) {
+                    handle.finalized = true;
+                    onError(error?.messageKey || (error?.name === "NotAllowedError" ? "client.voice.microphoneDenied" : ""), error?.message || String(error));
+                }
+                await cleanup();
+            });
+            return handle.finalizationPromise;
         };
 
         const cleanupIfCancelled = async () => {
             if (!handle.cancelRequested) return false;
-            await cleanup();
+            await (handle.finalizationPromise || cleanup());
             return true;
         };
 
@@ -572,25 +584,29 @@ private external fun prewarmBrowserAudioRecorder(manager: JsAny)
             reader.readAsDataURL(new Blob([buffer], { type: "application/octet-stream" }));
         });
 
-        const finish = async () => {
-            if (handle.finalized || handle.cancelRequested) return;
-            handle.finalized = true;
-            try {
-                const sourceSampleRate = audioContext.sampleRate;
-                await cleanup();
-                await chunkPipeline;
-                if (!retainRecording) {
-                    onStopped("", 0);
-                    return;
+        const finish = () => {
+            if (handle.finalizationPromise) return handle.finalizationPromise;
+            if (handle.finalized || handle.cancelRequested) return Promise.resolve();
+            handle.finalizationPromise = Promise.resolve().then(async () => {
+                handle.finalized = true;
+                try {
+                    const sourceSampleRate = audioContext.sampleRate;
+                    await cleanup();
+                    await chunkPipeline;
+                    if (!retainRecording) {
+                        onStopped("", 0);
+                        return;
+                    }
+                    const samples = concatenate(chunks);
+                    const resampled = await resample(samples, sourceSampleRate);
+                    const pcm = toPcm16LittleEndian(resampled);
+                    const dataUrl = await toDataUrl(pcm);
+                    onStopped(dataUrl, pcm.byteLength);
+                } catch (error) {
+                    onError(error?.messageKey || (error?.name === "NotAllowedError" ? "client.voice.microphoneDenied" : ""), error?.message || String(error));
                 }
-                const samples = concatenate(chunks);
-                const resampled = await resample(samples, sourceSampleRate);
-                const pcm = toPcm16LittleEndian(resampled);
-                const dataUrl = await toDataUrl(pcm);
-                onStopped(dataUrl, pcm.byteLength);
-            } catch (error) {
-                onError(error?.messageKey || (error?.name === "NotAllowedError" ? "client.voice.microphoneDenied" : ""), error?.message || String(error));
-            }
+            });
+            return handle.finalizationPromise;
         };
 
         (async () => {
@@ -702,5 +718,5 @@ private external fun startBrowserAudioRecording(
 @JsFun("(handle) => handle?.stop()")
 private external fun stopBrowserAudioRecording(handle: JsAny?)
 
-@JsFun("(handle) => handle?.cancel()")
-private external fun cancelBrowserAudioRecording(handle: JsAny?)
+@JsFun("(handle) => handle?.cancel() || Promise.resolve()")
+private external fun cancelBrowserAudioRecording(handle: JsAny?): Promise<JsAny?>

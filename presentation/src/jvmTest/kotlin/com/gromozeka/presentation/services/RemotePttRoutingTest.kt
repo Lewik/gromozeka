@@ -188,6 +188,37 @@ class RemotePttRoutingTest {
     }
 
     @Test
+    fun `speculative click keeps capture ownership until microphone release`() = runTest {
+        val fixture = VoiceInputTestFixture(backgroundScope, autoSend = false)
+        fixture.open("a")
+        runCurrent()
+        val controller = fixture.controller(backgroundScope)
+        runCurrent()
+        val detector = UnifiedGestureDetector(controller, backgroundScope) { testScheduler.currentTime }
+
+        detector.onGestureDown()
+        runCurrent()
+        val first = fixture.streaming.captures.receive()
+        first.cancelGate = CompletableDeferred()
+        detector.onGestureUp()
+        runCurrent()
+        assertTrue(first.cancelStarted.isCompleted)
+
+        controller.handlePTTPress(PttPressToken())
+        runCurrent()
+        assertTrue(fixture.streaming.captures.tryReceive().isFailure)
+
+        first.cancelGate.complete(Unit)
+        runCurrent()
+        val nextToken = PttPressToken()
+        controller.handlePTTPress(nextToken)
+        runCurrent()
+        val second = fixture.streaming.captures.receive()
+        controller.cancelPTTPress(nextToken)
+        assertEquals(1, second.cancellations)
+    }
+
+    @Test
     fun `double click releases suppression for both speculative captures`() = runTest {
         val fixture = VoiceInputTestFixture(backgroundScope, autoSend = false)
         fixture.open("a")
@@ -825,7 +856,7 @@ class RemotePttRoutingTest {
             releaseOnce()
         }
 
-        override fun cancel() {
+        override suspend fun cancel() {
             stopGate.complete(Unit)
             releaseOnce()
         }

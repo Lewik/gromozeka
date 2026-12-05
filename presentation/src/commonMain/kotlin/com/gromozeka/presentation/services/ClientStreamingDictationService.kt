@@ -91,9 +91,11 @@ class ClientStreamingDictationService(
         override val failure: CompletableDeferred<Throwable>,
     ) : ClientStreamingDictationCapture {
         private val lifecycleMutex = Mutex()
+        private val cancelCompleted = CompletableDeferred<Unit>()
         private var confirmed = false
         private var stopped = false
         private var cancelled = false
+        private var cancelFailure: Throwable? = null
 
         override suspend fun confirm(
             sessionId: String,
@@ -137,19 +139,33 @@ class ClientStreamingDictationService(
         }
 
         override suspend fun cancel() {
-            val shouldCancel = lifecycleMutex.withLock {
+            val ownsCancellation = lifecycleMutex.withLock {
                 if (cancelled) false else {
                     cancelled = true
                     true
                 }
             }
-            if (!shouldCancel) return
-
-            withContext(NonCancellable) {
-                audioFailureMonitor.cancelAndJoin()
-                audio.cancel()
-                spool.cancel()
+            if (!ownsCancellation) {
+                cancelCompleted.await()
+                cancelFailure?.let { throw it }
+                return
             }
+
+            var terminalFailure: Throwable? = null
+            try {
+                withContext(NonCancellable) {
+                    runCatching { audioFailureMonitor.cancelAndJoin() }
+                        .onFailure { if (terminalFailure == null) terminalFailure = it }
+                    runCatching { audio.cancel() }
+                        .onFailure { if (terminalFailure == null) terminalFailure = it }
+                    runCatching { spool.cancel() }
+                        .onFailure { if (terminalFailure == null) terminalFailure = it }
+                }
+            } finally {
+                cancelFailure = terminalFailure
+                cancelCompleted.complete(Unit)
+            }
+            terminalFailure?.let { throw it }
         }
 
         suspend fun recordFailure(error: Throwable) {
@@ -308,22 +324,24 @@ class ClientStreamingDictationService(
         }
 
         override suspend fun cancel() {
-            val job = lifecycleMutex.withLock {
+            val (job, ownsCancellation) = lifecycleMutex.withLock {
                 when (state) {
                     SessionState.OPEN -> {
                         state = SessionState.CLOSED
-                        null
+                        null to true
                     }
                     SessionState.FINISHING -> {
                         state = SessionState.CLOSED
-                        finalizer
+                        finalizer to true
                     }
-                    SessionState.CLOSED -> return
+                    SessionState.CLOSED -> null to false
                 }
             }
-            cancelRequested.complete(Unit)
-            job?.cancel(CancellationException("Streaming dictation finalization cancelled"))
-            job?.join()
+            if (ownsCancellation) {
+                cancelRequested.complete(Unit)
+                job?.cancel(CancellationException("Streaming dictation finalization cancelled"))
+                job?.join()
+            }
             withContext(NonCancellable) { cleanupOnce() }
         }
 

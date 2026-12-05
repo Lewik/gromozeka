@@ -444,6 +444,6 @@ class LiveInterpreterControllerTest {
         var cancelled = false
         var stopped = false
         override suspend fun stop() { stopped = true; job.cancelAndJoin() }
-        override fun cancel() { cancelled = true; job.cancel() }
+        override suspend fun cancel() { cancelled = true; job.cancelAndJoin() }
     }
 }

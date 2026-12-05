@@ -37,7 +37,9 @@ interface ClientAudioRecorder {
 interface ClientAudioCaptureSession {
     val audioChunks: Flow<ByteArray>
     suspend fun stop()
-    fun cancel()
+
+    /** Returns only after the platform microphone is released. */
+    suspend fun cancel()
 }
 
 interface ClientAudioRecordingSession {

@@ -83,6 +83,30 @@ class SequencedPcmAudioStreamerTest {
     }
 
     @Test
+    fun `cancel waits for platform microphone release`() = runTest {
+        val release = CompletableDeferred<Unit>()
+        val capture = FakeCapture(cancelGate = release)
+        val recorder = object : ClientAudioRecorder {
+            override val supportsStreamingAudioChunks = true
+            override suspend fun start(scope: CoroutineScope, inputId: AudioInput.Id): ClientAudioRecordingSession =
+                error("Must not retain Live audio")
+            override suspend fun startStreaming(scope: CoroutineScope, inputId: AudioInput.Id): ClientAudioCaptureSession = capture
+        }
+        val session = SequencedPcmAudioStreamer(recorder).start(backgroundScope) { }
+
+        val cancel = backgroundScope.launch { session.cancel() }
+        runCurrent()
+
+        assertTrue(capture.cancelStarted.isCompleted)
+        assertTrue(!cancel.isCompleted)
+        release.complete(Unit)
+        runCurrent()
+
+        assertTrue(cancel.isCompleted)
+        assertTrue(capture.stopped)
+    }
+
+    @Test
     fun `downstream send failure is exposed and stop does not hide it`() = runTest {
         val capture = FakeCapture()
         val recorder = object : ClientAudioRecorder {
@@ -134,11 +158,19 @@ class SequencedPcmAudioStreamerTest {
         assertFailsWith<LocalizedTextException> { streamer.start(backgroundScope) {} }
     }
 
-    private class FakeCapture : ClientAudioCaptureSession {
+    private class FakeCapture(
+        val cancelGate: CompletableDeferred<Unit> = CompletableDeferred(Unit),
+    ) : ClientAudioCaptureSession {
         val chunks = Channel<ByteArray>(32)
         override val audioChunks = chunks.receiveAsFlow()
+        val cancelStarted = CompletableDeferred<Unit>()
         var stopped = false
         override suspend fun stop() { stopped = true; chunks.close() }
-        override fun cancel() { stopped = true; chunks.cancel() }
+        override suspend fun cancel() {
+            cancelStarted.complete(Unit)
+            cancelGate.await()
+            stopped = true
+            chunks.cancel()
+        }
     }
 }

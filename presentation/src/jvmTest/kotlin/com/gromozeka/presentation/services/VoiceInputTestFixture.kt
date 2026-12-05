@@ -125,7 +125,7 @@ internal class VoiceTestRecorder : ClientAudioRecorder {
         return object : ClientAudioCaptureSession {
             override val audioChunks = chunks
             override suspend fun stop() = Unit
-            override fun cancel() { cancellations++ }
+            override suspend fun cancel() { cancellations++ }
         }
     }
 }
@@ -163,6 +163,9 @@ internal class VoiceTestStreamingDictationCapture(
     override val failure = CompletableDeferred<Throwable>()
     var stopped = false
     var cancellations = 0
+    var cancelGate = CompletableDeferred(Unit)
+    val cancelStarted = CompletableDeferred<Unit>()
+    private val cancelCompleted = CompletableDeferred<Unit>()
     private var cancelled = false
 
     override suspend fun confirm(
@@ -178,9 +181,17 @@ internal class VoiceTestStreamingDictationCapture(
     }
 
     override suspend fun cancel() {
-        if (!cancelled) {
-            cancelled = true
+        if (cancelled) {
+            cancelCompleted.await()
+            return
+        }
+        cancelled = true
+        cancelStarted.complete(Unit)
+        try {
+            cancelGate.await()
             cancellations += 1
+        } finally {
+            cancelCompleted.complete(Unit)
         }
     }
 }

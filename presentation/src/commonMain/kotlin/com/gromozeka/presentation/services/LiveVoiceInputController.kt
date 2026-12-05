@@ -161,8 +161,10 @@ class LiveVoiceInputController(
     }
 
     override fun shutdown() {
-        sessionJob?.cancel()
-        captureSession?.cancel()
+        val job = sessionJob
+        val capture = captureSession
+        job?.cancel()
+        if (capture != null) scope.launch { capture.cancel() }
         sessionJob = null
         captureSession = null
     }
