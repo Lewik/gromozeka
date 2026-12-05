@@ -1,12 +1,16 @@
 package com.gromozeka.presentation.services
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -91,11 +95,13 @@ class UnifiedGestureDetector(
             lastClickAt = if (doubleClick) null else now
             lastClickOwner = if (doubleClick) null else owner
         }
-        scope.launch {
-            if (classifyClick) {
+        if (classifyClick) {
+            scope.launch {
                 handler.handlePTTEvent(if (doubleClick) PTTEvent.DOUBLE_CLICK else PTTEvent.SINGLE_CLICK)
             }
-            speculativeStart?.join()
+        }
+        scope.launch {
+            speculativeStart?.cancelAndJoin()
             if (token != null) handler.cancelPTTPress(token)
         }
     }
@@ -118,7 +124,7 @@ class UnifiedGestureDetector(
             val speculativeStart = pressStart
             pressStart = null
             scope.launch {
-                speculativeStart?.join()
+                speculativeStart?.cancelAndJoin()
                 if (token != null) handler.cancelPTTPress(token)
             }
         }
@@ -132,23 +138,36 @@ class UnifiedGestureDetector(
         pressToken = null
         if (!handler.canRecord) {
             scope.launch {
-                speculativeStart?.join()
+                speculativeStart?.cancelAndJoin()
                 handler.cancelPTTPress(token)
             }
             return
         }
         captureStart = scope.async {
-            speculativeStart?.join()
-            handler.handlePTTHold(token)
+            try {
+                speculativeStart?.join()
+                handler.handlePTTHold(token)
+            } catch (error: CancellationException) {
+                withContext(NonCancellable) {
+                    speculativeStart?.cancelAndJoin()
+                    handler.cancelPTTPress(token)
+                }
+                throw error
+            }
         }
     }
 
     private fun finishHold(cancel: Boolean) {
         val start = captureStart ?: return
         captureStart = null
+        if (cancel) start.cancel(CancellationException("PTT hold cancelled"))
         scope.launch {
-            if (start.await()) {
-                if (cancel) handler.handlePTTCancel() else handler.handlePTTRelease()
+            try {
+                if (start.await()) {
+                    if (cancel) handler.handlePTTCancel() else handler.handlePTTRelease()
+                }
+            } catch (error: CancellationException) {
+                if (!cancel) throw error
             }
         }
     }

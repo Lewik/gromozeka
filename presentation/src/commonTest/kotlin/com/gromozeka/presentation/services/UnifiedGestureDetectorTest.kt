@@ -1,6 +1,8 @@
 package com.gromozeka.presentation.services
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -96,6 +98,83 @@ class UnifiedGestureDetectorTest {
         detector.onGestureUp()
         advanceTimeBy(500)
         runCurrent()
+        assertEquals(listOf("press", "cancel"), handler.actions)
+    }
+
+    @Test
+    fun `cancelling a short press terminates an unfinished speculative start`() = runTest {
+        val started = CompletableDeferred<Unit>()
+        val cancelled = CompletableDeferred<Unit>()
+        val handler = RecordingPttEventHandler(
+            pressAction = {
+                started.complete(Unit)
+                try {
+                    awaitCancellation()
+                } finally {
+                    cancelled.complete(Unit)
+                }
+            },
+        )
+        val detector = detector(handler)
+
+        detector.onGestureDown()
+        runCurrent()
+        assertTrue(started.isCompleted)
+        detector.cancelGesture()
+        runCurrent()
+
+        assertTrue(cancelled.isCompleted)
+        assertEquals(listOf("press", "cancel"), handler.actions)
+    }
+
+    @Test
+    fun `short click dispatches while cancelling an unfinished speculative start`() = runTest {
+        val cancelled = CompletableDeferred<Unit>()
+        val handler = RecordingPttEventHandler(
+            pressAction = {
+                try {
+                    awaitCancellation()
+                } finally {
+                    cancelled.complete(Unit)
+                }
+            },
+        )
+        val detector = detector(handler)
+
+        detector.onGestureDown()
+        runCurrent()
+        detector.onGestureUp()
+        runCurrent()
+
+        assertTrue(cancelled.isCompleted)
+        assertEquals(listOf("press", "event:SINGLE_CLICK", "cancel"), handler.actions)
+    }
+
+    @Test
+    fun `cancelling a hold terminates the speculative start it is awaiting`() = runTest {
+        val started = CompletableDeferred<Unit>()
+        val cancelled = CompletableDeferred<Unit>()
+        val handler = RecordingPttEventHandler(
+            pressAction = {
+                started.complete(Unit)
+                try {
+                    awaitCancellation()
+                } finally {
+                    cancelled.complete(Unit)
+                }
+            },
+        )
+        val detector = detector(handler)
+
+        detector.onGestureDown()
+        runCurrent()
+        advanceTimeBy(150)
+        runCurrent()
+        detector.cancelGesture()
+        runCurrent()
+
+        assertTrue(started.isCompleted)
+        assertTrue(cancelled.isCompleted)
         assertEquals(listOf("press", "cancel"), handler.actions)
     }
 
@@ -234,6 +313,7 @@ class UnifiedGestureDetectorTest {
     private class RecordingPttEventHandler(
         override val canRecord: Boolean = true,
         override val microphonePermissionRequired: Boolean = false,
+        private val pressAction: suspend () -> Unit = { },
     ) : PttEventHandler {
         val actions = mutableListOf<String>()
         private val speculativeTokens = mutableSetOf<PttPressToken>()
@@ -242,6 +322,7 @@ class UnifiedGestureDetectorTest {
         override suspend fun handlePTTPress(token: PttPressToken) {
             speculativeTokens += token
             actions += "press"
+            pressAction()
         }
         override suspend fun handlePTTHold(token: PttPressToken): Boolean {
             speculativeTokens.remove(token)

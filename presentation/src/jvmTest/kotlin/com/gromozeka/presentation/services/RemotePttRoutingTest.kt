@@ -18,6 +18,7 @@ import com.gromozeka.remote.protocol.ServerPayload
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -107,6 +108,59 @@ class RemotePttRoutingTest {
 
         assertEquals(1, tts.allows)
         assertEquals(1, systemAudio.restores)
+    }
+
+    @Test
+    fun `speculative capture setup is bounded and releases output suppression`() = runTest {
+        val fixture = VoiceInputTestFixture(backgroundScope, autoSend = false)
+        fixture.open("a")
+        runCurrent()
+        val tts = TrackingTtsQueue()
+        val streaming = HangingStartStreamingDictation()
+        val controller = fixture.controller(
+            backgroundScope,
+            ttsQueue = tts,
+            streamingDictationService = streaming,
+        )
+        runCurrent()
+        val token = PttPressToken()
+
+        val start = launch { controller.handlePTTPress(token) }
+        runCurrent()
+        assertTrue(streaming.started.isCompleted)
+        assertEquals(1, tts.blocks)
+
+        advanceTimeBy(15_001)
+        runCurrent()
+
+        assertTrue(start.isCompleted)
+        assertTrue(streaming.cancelled.isCompleted)
+        assertEquals(1, tts.allows)
+        assertFalse(controller.handlePTTHold(token))
+        assertTrue(controller.canRecord)
+        assertNotNull(controller.statusMessage.value)
+    }
+
+    @Test
+    fun `gesture cancellation interrupts unfinished output suppression`() = runTest {
+        val fixture = VoiceInputTestFixture(backgroundScope, autoSend = false)
+        fixture.open("a")
+        runCurrent()
+        val tts = BlockingTtsQueue()
+        val controller = fixture.controller(backgroundScope, ttsQueue = tts)
+        runCurrent()
+        val detector = UnifiedGestureDetector(controller, backgroundScope) { testScheduler.currentTime }
+
+        detector.onGestureDown()
+        runCurrent()
+        assertTrue(tts.blockStarted.isCompleted)
+        detector.cancelGesture()
+        runCurrent()
+
+        assertTrue(tts.blockCancelled.isCompleted)
+        assertEquals(1, tts.allows)
+        assertTrue(fixture.streaming.captures.tryReceive().isFailure)
+        assertTrue(controller.canRecord)
     }
 
     @Test
@@ -723,6 +777,21 @@ class RemotePttRoutingTest {
 
     private enum class SwitchPoint { PREPARING, RECORDING, RECOGNITION, WORKER_RECORDING, CLOSED }
 
+    private class HangingStartStreamingDictation : StreamingDictationService {
+        override val unavailableReason = null
+        val started = CompletableDeferred<Unit>()
+        val cancelled = CompletableDeferred<Unit>()
+
+        override suspend fun startCapture(scope: CoroutineScope): ClientStreamingDictationCapture {
+            started.complete(Unit)
+            try {
+                awaitCancellation()
+            } finally {
+                cancelled.complete(Unit)
+            }
+        }
+    }
+
     private class ExclusivePcmStreamer : ClientPcmAudioStreamer {
         override val unavailableReason = null
         val sessions = mutableListOf<ExclusivePcmSession>()
@@ -815,6 +884,27 @@ class RemotePttRoutingTest {
             output.send(LiveInterpreterStoppedEvent(sessionId))
             output.close()
         }
+    }
+
+    private class BlockingTtsQueue : TtsQueue {
+        override val isPlaying: StateFlow<Boolean> = MutableStateFlow(false)
+        val blockStarted = CompletableDeferred<Unit>()
+        val blockCancelled = CompletableDeferred<Unit>()
+        var allows = 0
+
+        override fun start() = Unit
+        override suspend fun enqueue(task: TtsTask) = Unit
+        override suspend fun stopAndClear() = Unit
+        override suspend fun blockAndClear() {
+            blockStarted.complete(Unit)
+            try {
+                awaitCancellation()
+            } finally {
+                blockCancelled.complete(Unit)
+            }
+        }
+        override suspend fun allowPlayback() { allows += 1 }
+        override fun shutdown() = Unit
     }
 
     private class TrackingTtsQueue : TtsQueue {

@@ -115,8 +115,13 @@ class RemotePttController(
         } ?: return
 
         val capture = try {
-            acquirePttAudioSuppression(starting.suppression)
-            streamingDictationService.startCapture(scope)
+            withTimeout(SPECULATIVE_SETUP_TIMEOUT_MILLIS) {
+                acquirePttAudioSuppression(starting.suppression)
+                streamingDictationService.startCapture(scope)
+            }
+        } catch (error: TimeoutCancellationException) {
+            failSpeculativeCaptureStart(starting, error)
+            return
         } catch (error: CancellationException) {
             mutex.withLock {
                 if (speculativeCaptureLifecycle === starting) speculativeCaptureLifecycle = null
@@ -124,17 +129,7 @@ class RemotePttController(
             releasePttAudioSuppression(starting.suppression)
             throw error
         } catch (error: Throwable) {
-            releasePttAudioSuppression(starting.suppression)
-            mutex.withLock {
-                if (speculativeCaptureLifecycle === starting) {
-                    speculativeCaptureLifecycle = SpeculativeCaptureLifecycle.Failed(
-                        token,
-                        starting.target,
-                        starting.suppression,
-                        error,
-                    )
-                }
-            }
+            failSpeculativeCaptureStart(starting, error)
             return
         }
 
@@ -158,6 +153,26 @@ class RemotePttController(
                 releasePttAudioSuppression(starting.suppression)
             }
         }
+    }
+
+    private suspend fun failSpeculativeCaptureStart(
+        starting: SpeculativeCaptureLifecycle.Starting,
+        error: Throwable,
+    ) {
+        val ownsLifecycle = mutex.withLock {
+            if (speculativeCaptureLifecycle !== starting) {
+                false
+            } else {
+                speculativeCaptureLifecycle = SpeculativeCaptureLifecycle.Failed(
+                    starting.token,
+                    starting.target,
+                    starting.suppression,
+                    error,
+                )
+                true
+            }
+        }
+        if (ownsLifecycle) releasePttAudioSuppression(starting.suppression)
     }
 
     override suspend fun handlePTTHold(token: PttPressToken): Boolean = handlePttPush(token)
@@ -479,6 +494,9 @@ class RemotePttController(
         }
         try {
             acquirePttAudioSuppression(suppression)
+        } catch (error: TimeoutCancellationException) {
+            cleanupPreparation(preparation, null, error)
+            return false
         } catch (error: CancellationException) {
             withContext(NonCancellable) { cleanupPreparation(preparation, null, null) }
             throw error
@@ -722,12 +740,12 @@ class RemotePttController(
     }
 
     private suspend fun acquirePttAudioSuppression(suppression: PttAudioSuppression) {
-        withContext(NonCancellable) {
+        withTimeout(SUPPRESSION_OPERATION_TIMEOUT_MILLIS) {
             suppression.mutex.withLock {
                 check(!suppression.released) { "PTT audio suppression was already released" }
                 if (suppression.ttsBlocked) return@withLock
-                ttsQueue.blockAndClear()
                 suppression.ttsBlocked = true
+                ttsQueue.blockAndClear()
                 if (suppression.muteSystemAudio) {
                     suppression.systemAudioMuteAttempted = true
                     muteSystemAudioBeforePtt(enabled = true)
@@ -742,16 +760,20 @@ class RemotePttController(
                 if (suppression.released) return@withLock
                 suppression.released = true
                 if (suppression.systemAudioMuteAttempted) {
-                    runCatching { restoreSystemAudioAfterPtt(enabled = true) }
-                        .onFailure { error ->
-                            log.warn(error) { "Failed to restore PTT system audio: ${error.message}" }
+                    runCatching {
+                        withTimeout(SUPPRESSION_OPERATION_TIMEOUT_MILLIS) {
+                            restoreSystemAudioAfterPtt(enabled = true)
                         }
+                    }.onFailure { error ->
+                        log.warn(error) { "Failed to restore PTT system audio: ${error.message}" }
+                    }
                 }
                 if (suppression.ttsBlocked) {
-                    runCatching { ttsQueue.allowPlayback() }
-                        .onFailure { error ->
-                            log.warn(error) { "Failed to allow TTS playback after PTT: ${error.message}" }
-                        }
+                    runCatching {
+                        withTimeout(SUPPRESSION_OPERATION_TIMEOUT_MILLIS) { ttsQueue.allowPlayback() }
+                    }.onFailure { error ->
+                        log.warn(error) { "Failed to allow TTS playback after PTT: ${error.message}" }
+                    }
                 }
             }
         }
@@ -767,10 +789,8 @@ class RemotePttController(
     private suspend fun restoreSystemAudioAfterPtt(enabled: Boolean) {
         if (!enabled) return
 
-        withContext(NonCancellable) {
-            log.info { "PTT system audio restore requested" }
-            systemAudioMuteService.restore()
-        }
+        log.info { "PTT system audio restore requested" }
+        systemAudioMuteService.restore()
     }
 
     private suspend fun finishPtt() {
@@ -970,6 +990,8 @@ class RemotePttController(
 
     private companion object {
         const val AVAILABILITY_REFRESH_MILLIS = 5_000L
+        const val SUPPRESSION_OPERATION_TIMEOUT_MILLIS = 5_000L
+        const val SPECULATIVE_SETUP_TIMEOUT_MILLIS = 15_000L
         const val PREPARATION_TIMEOUT_MILLIS = 15_000L
         const val FINALIZATION_HANDOFF_TIMEOUT_MILLIS = 40_000L
     }

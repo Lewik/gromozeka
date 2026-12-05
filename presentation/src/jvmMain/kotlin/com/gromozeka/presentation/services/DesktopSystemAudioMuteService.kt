@@ -1,5 +1,6 @@
 package com.gromozeka.presentation.services
 
+import java.util.concurrent.TimeUnit
 import klog.KLoggers
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -60,9 +61,21 @@ class DesktopSystemAudioMuteService : SystemAudioMuteService {
         val process = ProcessBuilder("osascript", "-e", script)
             .redirectErrorStream(true)
             .start()
+        if (!process.waitFor(APPLE_SCRIPT_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+            process.destroy()
+            if (!process.waitFor(1, TimeUnit.SECONDS)) {
+                process.destroyForcibly()
+                process.waitFor(1, TimeUnit.SECONDS)
+            }
+            error("osascript timed out after $APPLE_SCRIPT_TIMEOUT_SECONDS seconds")
+        }
         val output = process.inputStream.bufferedReader().use { it.readText().trim() }
-        val exitCode = process.waitFor()
+        val exitCode = process.exitValue()
         require(exitCode == 0) { "osascript exited with code $exitCode: $output" }
         return output
+    }
+
+    private companion object {
+        const val APPLE_SCRIPT_TIMEOUT_SECONDS = 4L
     }
 }
