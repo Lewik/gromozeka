@@ -268,3 +268,58 @@ test('cancel promise waits for browser microphone cleanup', async () => {
   await cancellation;
   assert.equal(cancelled, true);
 });
+
+test('cancel waits for delayed microphone acquisition and stops the late track', async () => {
+  let resolveStream;
+  let trackStops = 0;
+  let releases = 0;
+  class FakeAudioWorkletNode {
+    constructor() {
+      this.port = { onmessage: null, postMessage: () => {} };
+      this.onprocessorerror = null;
+    }
+    connect() {}
+    disconnect() {}
+  }
+  const context = {
+    sampleRate: 48_000,
+    destination: {},
+    createMediaStreamSource: () => ({ connect() {}, disconnect() {} }),
+    createGain: () => ({ gain: { value: 1 }, connect() {}, disconnect() {} }),
+  };
+  const manager = {
+    processorName: 'synthetic-recorder',
+    begin: () => 1,
+    ensureContext: async () => context,
+    createStreamingResampler: () => ({ push: () => new Float32Array() }),
+    release: async () => { releases += 1; },
+  };
+  const sandbox = {
+    navigator: { mediaDevices: { getUserMedia: () => new Promise(resolve => { resolveStream = resolve; }) } },
+    performance: { now: () => 0 },
+    AudioWorkletNode: FakeAudioWorkletNode,
+    OfflineAudioContext: class {},
+    FileReader: class {},
+    Blob: class {},
+  };
+  const startRecording = vm.runInNewContext(
+    `(${jsFunSource('private external fun startBrowserAudioRecording')})`,
+    sandbox,
+  );
+  const handle = startRecording(manager, false, '', () => {}, () => {}, () => {}, () => {});
+  await new Promise(resolve => setImmediate(resolve));
+
+  let cancelled = false;
+  const cancellation = handle.cancel().then(() => { cancelled = true; });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(cancelled, false);
+  assert.equal(trackStops, 0);
+  assert.equal(releases, 0);
+
+  resolveStream({ getTracks: () => [{ stop: () => { trackStops += 1; } }] });
+  await cancellation;
+
+  assert.equal(trackStops, 1);
+  assert.equal(releases, 1);
+  assert.equal(cancelled, true);
+});

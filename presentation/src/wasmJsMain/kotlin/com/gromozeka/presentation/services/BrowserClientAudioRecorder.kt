@@ -199,7 +199,9 @@ private class BrowserClientAudioRecordingSession(
             recordingHandle = handle
             started.await()
         } catch (error: Throwable) {
-            runCatching { cancelBrowserAudioRecording(handle).await() }
+            withContext(NonCancellable) {
+                runCatching { cancelBrowserAudioRecording(handle).await() }
+            }
             started.completeExceptionally(error)
             stopped.completeExceptionally(error)
             audioChunkChannel.close(error)
@@ -477,6 +479,14 @@ private external fun prewarmBrowserAudioRecorder(manager: JsAny)
         const chunks = [];
         let chunkPipeline = Promise.resolve();
         let queuedChunks = 0;
+        let startupSettledSignalled = false;
+        let resolveStartupSettled;
+        const startupSettled = new Promise(resolve => { resolveStartupSettled = resolve; });
+        const markStartupSettled = () => {
+            if (startupSettledSignalled) return;
+            startupSettledSignalled = true;
+            resolveStartupSettled();
+        };
         const handle = {
             state: "starting",
             cancelRequested: false,
@@ -517,15 +527,10 @@ private external fun prewarmBrowserAudioRecorder(manager: JsAny)
                     handle.finalized = true;
                     onError(error?.messageKey || (error?.name === "NotAllowedError" ? "client.voice.microphoneDenied" : ""), error?.message || String(error));
                 }
+                await startupSettled;
                 await cleanup();
             });
             return handle.finalizationPromise;
-        };
-
-        const cleanupIfCancelled = async () => {
-            if (!handle.cancelRequested) return false;
-            await (handle.finalizationPromise || cleanup());
-            return true;
         };
 
         const concatenate = parts => {
@@ -590,6 +595,7 @@ private external fun prewarmBrowserAudioRecorder(manager: JsAny)
             handle.finalizationPromise = Promise.resolve().then(async () => {
                 handle.finalized = true;
                 try {
+                    await startupSettled;
                     const sourceSampleRate = audioContext.sampleRate;
                     await cleanup();
                     await chunkPipeline;
@@ -610,6 +616,7 @@ private external fun prewarmBrowserAudioRecorder(manager: JsAny)
         };
 
         (async () => {
+            let startupError = null;
             try {
                 if (!navigator.mediaDevices?.getUserMedia) {
                     throw Object.assign(new Error("Browser microphone API is not available"), { messageKey: "voice.unavailable" });
@@ -620,15 +627,11 @@ private external fun prewarmBrowserAudioRecorder(manager: JsAny)
                 if (typeof OfflineAudioContext === "undefined") {
                     throw Object.assign(new Error("Browser offline audio rendering API is not available"), { messageKey: "voice.unavailable" });
                 }
-                if (await cleanupIfCancelled()) return;
+                if (handle.cancelRequested) return;
 
-                const contextReady = manager.ensureContext()
-                    .then(preparedContext => {
-                        audioContext = preparedContext;
-                        if (handle.finalized || handle.cancelRequested) {
-                            manager.release(recordingGeneration).catch(() => {});
-                        }
-                    });
+                const contextReady = manager.ensureContext().then(preparedContext => {
+                    audioContext = preparedContext;
+                });
                 const streamReady = navigator.mediaDevices.getUserMedia({
                     audio: {
                         ...(inputId ? { deviceId: { exact: inputId } } : {}),
@@ -637,16 +640,17 @@ private external fun prewarmBrowserAudioRecorder(manager: JsAny)
                         noiseSuppression: true,
                         autoGainControl: true
                     }
-                })
-                    .then(capturedStream => {
-                        stream = capturedStream;
-                        if (handle.finalized || handle.cancelRequested) {
-                            stream.getTracks().forEach(track => track.stop());
-                            stream = null;
-                        }
-                    });
-                await Promise.all([streamReady, contextReady]);
-                if (await cleanupIfCancelled()) return;
+                }).then(capturedStream => {
+                    stream = capturedStream;
+                    if (handle.finalized || handle.cancelRequested) {
+                        stream.getTracks().forEach(track => track.stop());
+                        stream = null;
+                    }
+                });
+                const acquisitionResults = await Promise.allSettled([streamReady, contextReady]);
+                const acquisitionFailure = acquisitionResults.find(result => result.status === "rejected");
+                if (acquisitionFailure) throw acquisitionFailure.reason;
+                if (handle.cancelRequested) return;
 
                 sourceNode = audioContext.createMediaStreamSource(stream);
                 workletNode = new AudioWorkletNode(audioContext, processorName);
@@ -691,15 +695,18 @@ private external fun prewarmBrowserAudioRecorder(manager: JsAny)
                 sourceNode.connect(workletNode);
                 workletNode.connect(silentGain);
                 silentGain.connect(audioContext.destination);
-                if (await cleanupIfCancelled()) return;
+                if (handle.cancelRequested) return;
 
                 handle.state = "recording";
                 if (handle.stopRequested) {
                     handle.stop();
                 }
             } catch (error) {
-                await fail(error);
+                startupError = error;
+            } finally {
+                markStartupSettled();
             }
+            if (startupError != null) await fail(startupError);
         })();
         return handle;
     }
