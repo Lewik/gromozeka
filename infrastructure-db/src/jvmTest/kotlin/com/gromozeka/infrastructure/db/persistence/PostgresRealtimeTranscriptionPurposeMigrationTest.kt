@@ -8,7 +8,7 @@ import kotlin.test.assertEquals
 
 class PostgresRealtimeTranscriptionPurposeMigrationTest {
     @Test
-    fun `migration renames the live assignment without changing its model`() {
+    fun `migrations rename the live assignment in both columns and payload`() {
         val url = System.getenv("GROMOZEKA_AI_HTTP_TEST_URL") ?: run {
             println("SKIP: isolated PostgreSQL fixture not configured for realtime transcription migration")
             return
@@ -37,14 +37,23 @@ class PostgresRealtimeTranscriptionPurposeMigrationTest {
                         sql.execute("INSERT INTO runtime_catalog_configuration VALUES ('primary', 41)")
                         sql.execute(
                             "INSERT INTO ai_runtime_assignments VALUES " +
-                                "('LIVE_TRANSCRIPTION', 'soniox-api-stt-rt-v6', '{}')",
+                                "('LIVE_TRANSCRIPTION', 'soniox-api-stt-rt-v6', " +
+                                "'{\"purpose\":\"LIVE_TRANSCRIPTION\",\"selection\":{" +
+                                "\"modelConfigurationId\":\"soniox-api-stt-rt-v6\"}}')",
                         )
                     }
 
                     migrate(connection)
 
                     assertEquals(
-                        mapOf("REALTIME_TRANSCRIPTION" to "soniox-api-stt-rt-v6"),
+                        listOf(
+                            AssignmentRow(
+                                purpose = "REALTIME_TRANSCRIPTION",
+                                payloadPurpose = "REALTIME_TRANSCRIPTION",
+                                modelConfigurationId = "soniox-api-stt-rt-v6",
+                                payloadModelConfigurationId = "soniox-api-stt-rt-v6",
+                            ),
+                        ),
                         assignments(connection),
                     )
                     assertEquals(42, revision(connection))
@@ -55,19 +64,31 @@ class PostgresRealtimeTranscriptionPurposeMigrationTest {
         }
     }
 
-    private fun migrate(connection: Connection) = connection.createStatement().use {
-        it.execute(requireNotNull(javaClass.classLoader.getResource(
+    private fun migrate(connection: Connection) = connection.createStatement().use { statement ->
+        listOf(
             "db/migration/postgres/V112__rename_realtime_transcription_purpose.sql",
-        )).readText())
+            "db/migration/postgres/V113__repair_realtime_transcription_assignment_payload.sql",
+        ).forEach { migration ->
+            statement.execute(requireNotNull(javaClass.classLoader.getResource(migration)).readText())
+        }
     }
 
-    private fun assignments(connection: Connection): Map<String, String> =
+    private fun assignments(connection: Connection): List<AssignmentRow> =
         connection.createStatement().use { statement ->
             statement.executeQuery(
-                "SELECT purpose, model_configuration_id FROM ai_runtime_assignments",
+                "SELECT purpose, payload_json::jsonb ->> 'purpose', model_configuration_id, " +
+                    "payload_json::jsonb #>> '{selection,modelConfigurationId}' " +
+                    "FROM ai_runtime_assignments ORDER BY purpose",
             ).use { result ->
-                buildMap {
-                    while (result.next()) put(result.getString(1), result.getString(2))
+                buildList {
+                    while (result.next()) {
+                        add(AssignmentRow(
+                            purpose = result.getString(1),
+                            payloadPurpose = result.getString(2),
+                            modelConfigurationId = result.getString(3),
+                            payloadModelConfigurationId = result.getString(4),
+                        ))
+                    }
                 }
             }
         }
@@ -78,4 +99,11 @@ class PostgresRealtimeTranscriptionPurposeMigrationTest {
             it.getInt(1)
         }
     }
+
+    private data class AssignmentRow(
+        val purpose: String,
+        val payloadPurpose: String,
+        val modelConfigurationId: String,
+        val payloadModelConfigurationId: String,
+    )
 }

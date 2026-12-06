@@ -150,6 +150,7 @@ jobs:
           --tests '*PostgresRuntimeMessageReadTest'
           --tests '*PostgresConversationCompactionRepositoryTest'
           --tests '*PostgresCompactionConfigurationMigrationTest'
+          --tests '*PostgresRealtimeTranscriptionPurposeMigrationTest'
           -Pgromozeka.version=${{ needs.metadata.outputs.version }}
           --console=plain
       - name: Verify Server and Worker
