@@ -1,5 +1,7 @@
 package com.gromozeka.infrastructure.ai.soniox
 
+import com.gromozeka.domain.model.SpeechAvailabilityFailure
+import com.gromozeka.domain.model.SpeechAvailabilityFailure.Code
 import com.gromozeka.domain.model.ai.AiAdmissionOutcome
 import com.gromozeka.domain.model.ai.AiConnection
 import com.gromozeka.domain.model.ai.AiModelCapability
@@ -34,6 +36,15 @@ class SonioxLiveTranscriptionProvider(
             AiModelCapability.REALTIME_TRANSCRIPTION in runtime.modelSpec.capabilities &&
             AiModelCapability.SPEAKER_DIARIZATION in runtime.modelSpec.capabilities
 
+    override fun availabilityFailure(runtime: ResolvedAiRuntime): SpeechAvailabilityFailure? = try {
+        require(supports(runtime)) { "Unsupported Soniox Live transcription runtime" }
+        val connection = runtime.connection as AiConnection.SonioxApi
+        SdkHttpSupport.token(connection, settingsProvider, "SONIOX_API_KEY")
+        null
+    } catch (error: Exception) {
+        SpeechAvailabilityFailure(Code.UNAVAILABLE, diagnostic = error.message)
+    }
+
     override suspend fun open(
         userStableId: String,
         runtime: ResolvedAiRuntime,
@@ -59,7 +70,7 @@ class SonioxLiveTranscriptionProvider(
             nativeTranslationLanguage = nativeTranslationLanguage?.let(::normalizeSonioxLanguageCode),
             httpSettings = connection.httpSettings,
         )
-        val admitted = admission.openSession(runtime.modelConfiguration, "LIVE_TRANSCRIPTION")
+        val admitted = admission.openSession(runtime.modelConfiguration, "REALTIME_TRANSCRIPTION")
         val session = SonioxLiveTranscriptionSession(configuration, admitted)
         try {
             session.start()

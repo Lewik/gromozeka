@@ -11,6 +11,7 @@ import com.gromozeka.presentation.services.AssistantAudioPresentationService
 import com.gromozeka.presentation.services.ClientAudioPlayer
 import com.gromozeka.presentation.services.ClientAudioRecorder
 import com.gromozeka.presentation.services.ClientSideSpeechToTextService
+import com.gromozeka.presentation.services.ClientStreamingDictationService
 import com.gromozeka.presentation.services.ClientFeedbackService
 import com.gromozeka.presentation.services.GlobalHotkeyController
 import com.gromozeka.presentation.services.LiveVoiceInputController
@@ -27,7 +28,7 @@ import com.gromozeka.presentation.services.RemotePttController
 import com.gromozeka.presentation.services.QuickTextActionRunner
 import com.gromozeka.presentation.services.ResourceSoundNotificationPlayer
 import com.gromozeka.presentation.services.RemoteTtsQueue
-import com.gromozeka.presentation.services.PcmClientLiveAudioStreamer
+import com.gromozeka.presentation.services.SequencedPcmAudioStreamer
 import com.gromozeka.presentation.services.AttachmentAcquisitionController
 import com.gromozeka.presentation.services.NoOpAttachmentAcquisitionController
 import com.gromozeka.presentation.services.TabPromptService
@@ -158,9 +159,16 @@ suspend fun createRemoteAppComponents(
         uiFeedbackController = uiFeedbackController,
         scope = scope,
     )
+    val pcmAudioStreamer = SequencedPcmAudioStreamer(audioRecorder) {
+        remoteServices.settingsService.userDeviceSettings.voiceInputSettings.audioInputId
+    }
+    val streamingDictationService = ClientStreamingDictationService(
+        client = remoteServices.realtimeTranscriptionService,
+        audioStreamer = pcmAudioStreamer,
+    )
     val pttController = RemotePttController(
         appViewModel = appViewModel,
-        audioRecorder = audioRecorder,
+        streamingDictationService = streamingDictationService,
         audioTranscriptionService = remoteServices.audioTranscriptionService,
         transcriptionQueue = voiceTranscriptionQueue,
         ttsQueue = ttsQueue,
@@ -226,9 +234,10 @@ suspend fun createRemoteAppComponents(
             securityAuditService = remoteServices.securityAuditService,
             userDirectoryService = remoteServices.userDirectoryService,
             projectMembershipService = remoteServices.projectMembershipService,
-            liveInterpreterService = remoteServices.liveInterpreterService,
+            realtimeTranscriptionService = remoteServices.realtimeTranscriptionService,
+            liveTranslationService = remoteServices.liveTranslationService,
             clientSideSpeechToTextService = clientSideSpeechToTextService,
-            liveAudioStreamer = PcmClientLiveAudioStreamer(audioRecorder),
+            pcmAudioStreamer = pcmAudioStreamer,
             globalHotkeyController = globalHotkeyController,
             pttEventRouter = pttController,
             pttService = pttController,

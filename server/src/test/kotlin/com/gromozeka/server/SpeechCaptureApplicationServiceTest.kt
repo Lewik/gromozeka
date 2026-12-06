@@ -5,7 +5,7 @@ import com.gromozeka.domain.model.SpeechAudioSource
 import com.gromozeka.domain.model.SpeechAvailabilityFailure
 import com.gromozeka.domain.model.User
 import com.gromozeka.domain.model.UserProfile
-import com.gromozeka.domain.model.WorkerAudioInput
+import com.gromozeka.domain.model.AudioInput
 import com.gromozeka.domain.model.WorkerPermission
 import com.gromozeka.domain.model.WorkerResource
 import com.gromozeka.domain.model.ai.AiExecutionTarget
@@ -51,7 +51,7 @@ class SpeechCaptureApplicationServiceTest {
         service.start(owner, user, StartSpeechCaptureRequest("capture-1"))
 
         val start = assertIs<WorkerAudioCaptureRequest.Command.StartAudio>(client.requests.single().command)
-        assertEquals(WorkerAudioInput.SystemDefault.id, start.inputId)
+        assertEquals(AudioInput.SystemDefault.id, start.inputId)
         assertFailsWith<IllegalStateException> {
             service.stop(SpeechCaptureSessionOwner(user.id, "client-2"), "capture-1")
         }
@@ -194,7 +194,7 @@ class SpeechCaptureApplicationServiceTest {
                     backend = UserProfile.SpeechSettings.SpeechToText.Backend.LOCAL_WHISPER,
                     audioSource = SpeechAudioSource.WorkerInput(
                         sourceWorkerId,
-                        WorkerAudioInput.SystemDefault.id,
+                        AudioInput.SystemDefault.id,
                     ),
                     localWhisper = UserProfile.SpeechSettings.SpeechToText.LocalWhisper(
                         executionTarget = AiExecutionTarget.Server,
@@ -243,7 +243,7 @@ class SpeechCaptureApplicationServiceTest {
 
     private fun worker(
         workerId: ConversationRuntimeWorkerId,
-        audioInputs: List<WorkerAudioInput> = listOf(WorkerAudioInput.SystemDefault),
+        audioInputs: List<AudioInput> = listOf(AudioInput.SystemDefault),
     ): WorkerCatalogEntry {
         val now = Instant.parse("2026-07-31T00:00:00Z")
         return WorkerCatalogEntry(

@@ -1,7 +1,8 @@
 package com.gromozeka.presentation.services
 
-import com.gromozeka.client.LiveInterpreterClient
-import com.gromozeka.client.LiveInterpreterRemoteSession
+import com.gromozeka.client.LiveTranslationClient
+import com.gromozeka.client.RealtimeTranscriptionClient
+import com.gromozeka.client.RealtimeTranscriptionRemoteSession
 import com.gromozeka.domain.model.ai.AiModelConfiguration
 import com.gromozeka.domain.model.ai.AiRuntimeSelection
 import com.gromozeka.domain.service.LiveTranscriptionException
@@ -10,7 +11,8 @@ import com.gromozeka.remote.protocol.LiveInterpreterNativeTranslationEvent
 import com.gromozeka.remote.protocol.LiveInterpreterStatusEvent
 import com.gromozeka.remote.protocol.LiveInterpreterStoppedEvent
 import com.gromozeka.remote.protocol.LiveInterpreterTranscriptEvent
-import com.gromozeka.remote.protocol.RemotePcmAudioChunk
+import com.gromozeka.remote.protocol.RealtimeTranscriptionResultMode
+import com.gromozeka.domain.model.PcmAudioChunk
 import com.gromozeka.remote.protocol.ServerPayload
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -37,7 +39,7 @@ class LiveInterpreterControllerTest {
     fun `default hints are editable and empty means auto`() = runTest {
         val client = FakeClient()
         val microphone = FakeMicrophone()
-        val controller = LiveInterpreterController(client, microphone, backgroundScope)
+        val controller = LiveInterpreterController(client, client, microphone, backgroundScope)
         assertEquals(listOf("he", "en", "ru"), parseLiveLanguageHints(controller.state.value.languageHintsText))
         controller.setLanguages("")
         controller.start(selection)
@@ -52,7 +54,7 @@ class LiveInterpreterControllerTest {
     @Test
     fun `partial is replaced by final without duplicating or filtering original language`() = runTest {
         val client = FakeClient()
-        val controller = LiveInterpreterController(client, FakeMicrophone(), backgroundScope)
+        val controller = LiveInterpreterController(client, client, FakeMicrophone(), backgroundScope)
         controller.setLanguages("he, en")
         controller.start(selection)
         runCurrent()
@@ -71,7 +73,7 @@ class LiveInterpreterControllerTest {
     @Test
     fun `final turn order follows committed positions rather than arrival`() = runTest {
         val client = FakeClient()
-        val controller = LiveInterpreterController(client, FakeMicrophone(), backgroundScope)
+        val controller = LiveInterpreterController(client, client, FakeMicrophone(), backgroundScope)
         controller.start(selection)
         runCurrent()
         client.sessions.single().transcript("second", 1, "second", true)
@@ -86,7 +88,7 @@ class LiveInterpreterControllerTest {
     fun `network recovery preserves final text and visibly interrupts a partial`() = runTest {
         val client = FakeClient()
         val mic = FakeMicrophone()
-        val controller = LiveInterpreterController(client, mic, backgroundScope, listOf(100))
+        val controller = LiveInterpreterController(client, client, mic, backgroundScope, listOf(100))
         controller.start(selection)
         runCurrent()
         val old = client.sessions.single()
@@ -99,6 +101,7 @@ class LiveInterpreterControllerTest {
         assertTrue(controller.state.value.entries.any { it is LiveTranscriptEntry.Gap })
         assertTrue(controller.state.value.segments.last().interrupted)
         assertTrue(mic.captures.single().cancelled)
+        assertTrue(old.cancelled)
         assertTrue(old.closed)
         advanceTimeBy(100)
         runCurrent()
@@ -116,7 +119,7 @@ class LiveInterpreterControllerTest {
     fun `non-network capture failure pauses the stage and manual resume keeps text`() = runTest {
         val client = FakeClient()
         val mic = FakeMicrophone()
-        val controller = LiveInterpreterController(client, mic, backgroundScope)
+        val controller = LiveInterpreterController(client, client, mic, backgroundScope)
         controller.useInterfaceNativeTranslationLanguage("en")
         controller.start(selection, "en")
         runCurrent()
@@ -154,7 +157,7 @@ class LiveInterpreterControllerTest {
     @Test
     fun `contract violation does not overwrite a final and does not auto retry`() = runTest {
         val client = FakeClient()
-        val controller = LiveInterpreterController(client, FakeMicrophone(), backgroundScope)
+        val controller = LiveInterpreterController(client, client, FakeMicrophone(), backgroundScope)
         controller.start(selection)
         runCurrent()
         val remote = client.sessions.single()
@@ -172,7 +175,7 @@ class LiveInterpreterControllerTest {
     @Test
     fun `stop during reconnect prevents any later automatic restart`() = runTest {
         val client = FakeClient()
-        val controller = LiveInterpreterController(client, FakeMicrophone(), backgroundScope, listOf(100))
+        val controller = LiveInterpreterController(client, client, FakeMicrophone(), backgroundScope, listOf(100))
         controller.start(selection)
         runCurrent()
         client.sessions.single().output.close(LiveTranscriptionException("network", true))
@@ -189,7 +192,7 @@ class LiveInterpreterControllerTest {
     fun `retry attempts are bounded when startup keeps failing`() = runTest {
         val client = FakeClient().apply { startFailure = LiveTranscriptionException("network", true) }
         val microphone = FakeMicrophone()
-        val controller = LiveInterpreterController(client, microphone, backgroundScope, listOf(10, 20))
+        val controller = LiveInterpreterController(client, client, microphone, backgroundScope, listOf(10, 20))
         controller.start(selection)
         runCurrent()
         advanceTimeBy(10)
@@ -205,12 +208,13 @@ class LiveInterpreterControllerTest {
     fun `owner disposal releases microphone and remote session`() = runTest {
         val client = FakeClient()
         val microphone = FakeMicrophone()
-        val controller = LiveInterpreterController(client, microphone, backgroundScope)
+        val controller = LiveInterpreterController(client, client, microphone, backgroundScope)
         controller.start(selection)
         runCurrent()
         controller.cancel()
         runCurrent()
         assertTrue(microphone.captures.single().cancelled)
+        assertTrue(client.sessions.single().cancelled)
         assertTrue(client.sessions.single().closed)
         assertEquals(LiveInterpreterPhase.STOPPED, controller.state.value.phase)
     }
@@ -218,7 +222,7 @@ class LiveInterpreterControllerTest {
     @Test
     fun `empty final removes an unconfirmed hypothesis instead of publishing it`() = runTest {
         val client = FakeClient()
-        val controller = LiveInterpreterController(client, FakeMicrophone(), backgroundScope)
+        val controller = LiveInterpreterController(client, client, FakeMicrophone(), backgroundScope)
         controller.start(selection)
         runCurrent()
         val remote = client.sessions.single()
@@ -234,7 +238,7 @@ class LiveInterpreterControllerTest {
     @Test
     fun `flush timeout preserves unfinished original and is not reported as successful stop`() = runTest {
         val client = FakeClient()
-        val controller = LiveInterpreterController(client, FakeMicrophone(), backgroundScope)
+        val controller = LiveInterpreterController(client, client, FakeMicrophone(), backgroundScope)
         controller.start(selection)
         runCurrent()
         val remote = client.sessions.single()
@@ -249,6 +253,7 @@ class LiveInterpreterControllerTest {
         assertEquals("unfinished original", controller.state.value.segments.single().text)
         assertTrue(controller.state.value.segments.single().interrupted)
         assertTrue(controller.state.value.entries.any { it is LiveTranscriptEntry.Gap })
+        assertTrue(remote.cancelled)
         assertTrue(remote.closed)
     }
 
@@ -263,7 +268,7 @@ class LiveInterpreterControllerTest {
     @Test
     fun `custom interface locale without an ISO 639-1 primary does not require Soniox`() = runTest {
         val controller = LiveInterpreterController(
-            FakeClient(), FakeMicrophone(), backgroundScope,
+            FakeClient(), FakeClient(), FakeMicrophone(), backgroundScope,
             initialNativeTranslationLanguage = "fil-PH",
         )
         assertEquals(null, controller.state.value.nativeTranslationLanguage)
@@ -274,7 +279,7 @@ class LiveInterpreterControllerTest {
     @Test
     fun `Soniox native targets use the ISO 639-1 primary language`() = runTest {
         val controller = LiveInterpreterController(
-            FakeClient(), FakeMicrophone(), backgroundScope,
+            FakeClient(), FakeClient(), FakeMicrophone(), backgroundScope,
             initialNativeTranslationLanguage = "pt-BR",
         )
         assertEquals("pt", controller.state.value.nativeTranslationLanguage)
@@ -290,7 +295,7 @@ class LiveInterpreterControllerTest {
     fun `native Soniox translation is displayed and suppresses duplicate text translation`() = runTest {
         val client = FakeClient()
         val controller = LiveInterpreterController(
-            client, FakeMicrophone(), backgroundScope,
+            client, client, FakeMicrophone(), backgroundScope,
             initialTranslationLanguages = listOf("ru"),
             initialNativeTranslationLanguage = "ru",
         )
@@ -317,7 +322,7 @@ class LiveInterpreterControllerTest {
         val native = FakeClient()
         var failRussian = true
         val requests = mutableListOf<com.gromozeka.remote.protocol.TranslateLiveTextRequest>()
-        val client = object : LiveInterpreterClient by native {
+        val client = object : RealtimeTranscriptionClient by native, LiveTranslationClient {
             override suspend fun translate(request: com.gromozeka.remote.protocol.TranslateLiveTextRequest): com.gromozeka.remote.protocol.LiveTextTranslatedResponse {
                 requests += request
                 check(request.targetLanguage != "ru" || !failRussian) { "Synthetic translation failure" }
@@ -326,7 +331,7 @@ class LiveInterpreterControllerTest {
             }
         }
         val microphone = FakeMicrophone()
-        val controller = LiveInterpreterController(client, microphone, backgroundScope, initialTranslationLanguages = listOf("ru"))
+        val controller = LiveInterpreterController(client, client, microphone, backgroundScope, initialTranslationLanguages = listOf("ru"))
         controller.start(AiRuntimeSelection(AiModelConfiguration.Id("asr-test")))
         runCurrent()
         native.sessions.single().transcript("one", 0, "Original stays unchanged.", true)
@@ -346,6 +351,7 @@ class LiveInterpreterControllerTest {
         controller.stop()
         runCurrent()
         assertEquals(LiveInterpreterPhase.STOPPED, controller.state.value.phase)
+        assertTrue(!native.sessions.single().cancelled)
         assertTrue(controller.translations.state.value.captureFinished)
     }
 
@@ -353,7 +359,7 @@ class LiveInterpreterControllerTest {
     fun `synchronously completed Stop cannot be overwritten with stopping state`() = runTest {
         val client = FakeClient()
         val immediateScope = CoroutineScope(backgroundScope.coroutineContext + UnconfinedTestDispatcher(testScheduler))
-        val controller = LiveInterpreterController(client, FakeMicrophone(), immediateScope)
+        val controller = LiveInterpreterController(client, client, FakeMicrophone(), immediateScope)
         controller.start(selection)
         assertEquals(LiveInterpreterPhase.LISTENING, controller.state.value.phase)
         controller.stop()
@@ -364,7 +370,7 @@ class LiveInterpreterControllerTest {
     private val LiveInterpreterState.segments: List<LiveTranscriptEntry.Segment>
         get() = entries.filterIsInstance<LiveTranscriptEntry.Segment>()
 
-    private class FakeClient : LiveInterpreterClient {
+    private class FakeClient : RealtimeTranscriptionClient, LiveTranslationClient {
         override suspend fun translate(request: com.gromozeka.remote.protocol.TranslateLiveTextRequest): com.gromozeka.remote.protocol.LiveTextTranslatedResponse =
             error("Unexpected translation in an ASR-only test")
         var starts = 0
@@ -375,21 +381,24 @@ class LiveInterpreterControllerTest {
 
         override suspend fun start(
             languages: List<String>,
-            selection: AiRuntimeSelection,
+            selection: AiRuntimeSelection?,
             nativeTranslationLanguage: String?,
-        ): LiveInterpreterRemoteSession {
+            resultMode: RealtimeTranscriptionResultMode,
+            sessionId: String,
+        ): RealtimeTranscriptionRemoteSession {
             starts += 1
             this.languages += languages.toList()
             nativeTranslationLanguages += nativeTranslationLanguage
             startFailure?.let { throw it }
-            return FakeRemote("session-${sessions.size}").also { sessions += it }
+            return FakeRemote(sessionId).also { sessions += it }
         }
     }
 
-    private class FakeRemote(override val sessionId: String) : LiveInterpreterRemoteSession {
+    private class FakeRemote(override val sessionId: String) : RealtimeTranscriptionRemoteSession {
         val output = Channel<ServerPayload>(Channel.UNLIMITED)
         override val events = output.receiveAsFlow()
         var closed = false
+        var cancelled = false
         var suppressStopEvent = false
         private var stopped = false
         init { output.trySend(LiveInterpreterStatusEvent(sessionId, "interpreter.status.listening")) }
@@ -409,7 +418,7 @@ class LiveInterpreterControllerTest {
                 sessionId, id, position, text, final, targetLanguage, sourceLanguage, speakerId,
             ))
         }
-        override suspend fun sendAudioChunk(chunk: RemotePcmAudioChunk) = Unit
+        override suspend fun sendAudioChunk(chunk: PcmAudioChunk) = Unit
         override suspend fun stop() {
             if (stopped) return
             stopped = true
@@ -417,22 +426,24 @@ class LiveInterpreterControllerTest {
             output.send(LiveInterpreterStoppedEvent(sessionId))
             output.close()
         }
+        override suspend fun cancel() { cancelled = true; output.close() }
         override suspend fun close() { closed = true; output.close() }
     }
 
-    private class FakeMicrophone : ClientLiveAudioStreamer {
+    private class FakeMicrophone : ClientPcmAudioStreamer {
         override val unavailableReason: LocalizedText? = null
         val captures = mutableListOf<FakeCapture>()
-        override suspend fun start(scope: CoroutineScope, onChunk: suspend (RemotePcmAudioChunk) -> Unit): ClientLiveAudioStreamingSession =
+        override suspend fun start(scope: CoroutineScope, onChunk: suspend (PcmAudioChunk) -> Unit): ClientPcmAudioStreamingSession =
             FakeCapture(scope).also { captures += it }
     }
 
-    private class FakeCapture(scope: CoroutineScope) : ClientLiveAudioStreamingSession {
-        val failure = CompletableDeferred<Unit>()
-        private val job: Job = scope.launch { failure.await() }
+    private class FakeCapture(scope: CoroutineScope) : ClientPcmAudioStreamingSession {
+        override val failure = CompletableDeferred<Throwable>()
+        private val gate = CompletableDeferred<Unit>()
+        private val job: Job = scope.launch { gate.await() }
         var cancelled = false
         var stopped = false
         override suspend fun stop() { stopped = true; job.cancelAndJoin() }
-        override fun cancel() { cancelled = true; job.cancel() }
+        override suspend fun cancel() { cancelled = true; job.cancelAndJoin() }
     }
 }

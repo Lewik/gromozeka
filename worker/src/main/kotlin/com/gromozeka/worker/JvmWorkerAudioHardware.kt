@@ -1,15 +1,12 @@
 package com.gromozeka.worker
 
 import com.gromozeka.domain.model.SpeechAudioFormat
-import com.gromozeka.domain.model.WorkerAudioInput
+import com.gromozeka.domain.model.AudioInput
+import com.gromozeka.shared.audio.JvmAudioInputHardware
 import com.gromozeka.shared.audio.SpeechPcmWav
 import java.io.ByteArrayOutputStream
-import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.sound.sampled.AudioFormat
-import javax.sound.sampled.AudioSystem
-import javax.sound.sampled.DataLine
-import javax.sound.sampled.Mixer
 import javax.sound.sampled.TargetDataLine
 import klog.KLoggers
 import kotlinx.coroutines.CoroutineScope
@@ -22,43 +19,28 @@ import kotlinx.coroutines.withContext
 internal object JvmWorkerAudioHardware {
     private val log = KLoggers.logger(this)
     private val format = AudioFormat(16_000f, 16, 1, true, false)
-    private val lineInfo = DataLine.Info(TargetDataLine::class.java, format)
 
-    fun inputs(): List<WorkerAudioInput> = runCatching { discoverInputs() }
+    fun inputs(): List<AudioInput> = runCatching { discoverInputs() }
         .onFailure { error ->
             log.warn(error) { "Worker audio input discovery failed: ${error.message}" }
         }
         .getOrDefault(emptyList())
 
-    private fun discoverInputs(): List<WorkerAudioInput> = buildList {
-        if (AudioSystem.isLineSupported(lineInfo)) {
-            add(WorkerAudioInput.SystemDefault)
+    private fun discoverInputs(): List<AudioInput> = buildList {
+        if (JvmAudioInputHardware.supportsDefault(format)) add(AudioInput.SystemDefault)
+        JvmAudioInputHardware.inputs(format).forEach { input ->
+            add(AudioInput(AudioInput.Id(input.id), input.displayName))
         }
-        AudioSystem.getMixerInfo()
-            .mapNotNull { info ->
-                runCatching { AudioSystem.getMixer(info) }
-                    .getOrNull()
-                    ?.takeIf { it.isLineSupported(lineInfo) }
-                    ?.let {
-                        WorkerAudioInput(
-                            id = WorkerAudioInput.Id("mixer-${info.stableId()}"),
-                            displayName = info.displayName(),
-                        )
-                    }
-            }
-            .distinctBy { it.id }
-            .sortedBy { it.displayName.lowercase() }
-            .forEach(::add)
     }
 
     suspend fun start(
         scope: CoroutineScope,
-        inputId: WorkerAudioInput.Id,
+        inputId: AudioInput.Id,
     ): WorkerAudioCaptureSession = withContext(Dispatchers.IO) {
-        val line = when (inputId) {
-            WorkerAudioInput.SystemDefault.id -> AudioSystem.getLine(lineInfo) as TargetDataLine
-            else -> resolveMixer(inputId).getLine(lineInfo) as TargetDataLine
-        }
+        val line = JvmAudioInputHardware.open(
+            format,
+            if (inputId == AudioInput.SystemDefault.id) null else inputId.value,
+        )
         try {
             line.open(format)
             line.start()
@@ -68,25 +50,6 @@ internal object JvmWorkerAudioHardware {
             throw error
         }
     }
-
-    private fun resolveMixer(inputId: WorkerAudioInput.Id): Mixer =
-        AudioSystem.getMixerInfo()
-            .firstOrNull { WorkerAudioInput.Id("mixer-${it.stableId()}") == inputId }
-            ?.let(AudioSystem::getMixer)
-            ?: error("Worker audio input is not available: ${inputId.value}")
-
-    private fun Mixer.Info.displayName(): String =
-        listOf(name.trim(), vendor.trim())
-            .filter(String::isNotBlank)
-            .distinct()
-            .joinToString(" - ")
-            .ifBlank { "Audio input" }
-
-    private fun Mixer.Info.stableId(): String =
-        MessageDigest.getInstance("SHA-256")
-            .digest("$name\u0000$vendor\u0000$description\u0000$version".encodeToByteArray())
-            .take(12)
-            .joinToString("") { "%02x".format(it) }
 }
 
 internal class WorkerAudioCaptureSession(

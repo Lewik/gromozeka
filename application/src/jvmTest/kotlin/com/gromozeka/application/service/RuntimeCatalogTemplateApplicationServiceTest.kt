@@ -92,7 +92,7 @@ class RuntimeCatalogTemplateApplicationServiceTest {
         assertEquals(false, catalog.connections.single { it.id == realtimeConfiguration.connectionId }.enabled)
         assertEquals(
             AiModelConfiguration.Id("openai-api-gpt-transcribe"),
-            catalog.runtimeSelectionFor(AiRuntimeAssignment.Purpose.LIVE_TRANSCRIPTION)?.modelConfigurationId,
+            catalog.runtimeSelectionFor(AiRuntimeAssignment.Purpose.REALTIME_TRANSCRIPTION)?.modelConfigurationId,
         )
     }
 

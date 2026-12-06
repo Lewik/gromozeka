@@ -9,6 +9,7 @@ import com.gromozeka.remote.protocol.RemoteAudioRecording
 import klog.KLoggers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -28,12 +29,21 @@ class VoiceTranscriptionQueue(
     private val running = mutableSetOf<QueueKey>()
     private var activeMode: QueueMode? = null
 
-    suspend fun submit(recording: RemoteAudioRecording, target: VoiceInputTarget) {
+    suspend fun submit(recording: RemoteAudioRecording, target: VoiceInputTarget) =
+        submit(PendingTranscription.Recording(recording, target))
+
+    suspend fun submitStreaming(
+        sessionId: String,
+        transcript: Deferred<String>,
+        target: VoiceInputTarget,
+    ) = submit(PendingTranscription.Streaming(sessionId, transcript, target))
+
+    private suspend fun submit(pending: PendingTranscription) {
         val (key, start) = mutex.withLock {
             val mode = activeMode ?: configuredMode().also { activeMode = it }
-            val key = mode.key(target)
-            delivery.transcriptionStarted(recording.sessionId, target)
-            queues.getOrPut(key, ::ArrayDeque).addLast(PendingTranscription(recording, target))
+            val key = mode.key(pending.target)
+            delivery.transcriptionStarted(pending.sessionId, pending.target)
+            queues.getOrPut(key, ::ArrayDeque).addLast(pending)
             key to running.add(key)
         }
         if (start) scope.launch { drain(key) }
@@ -73,19 +83,22 @@ class VoiceTranscriptionQueue(
     private suspend fun process(pending: PendingTranscription) {
         var failure: LocalizedText? = null
         try {
-            val text = transcriptionService.transcribe(pending.recording).trim()
+            val text = when (pending) {
+                is PendingTranscription.Recording -> transcriptionService.transcribe(pending.recording)
+                is PendingTranscription.Streaming -> pending.transcript.await()
+            }.trim()
             if (text.isBlank()) {
                 failure = localizedText("voice.emptyTranscript")
-                log.info { "Voice transcription returned blank text: session=${pending.recording.sessionId}" }
+                log.info { "Voice transcription returned blank text: session=${pending.sessionId}" }
             } else if (!delivery.deliver(pending.target, text)) {
                 failure = localizedText("voice.noConversation")
                 log.warn {
                     "Voice transcription target is unavailable: " +
-                        "session=${pending.recording.sessionId} textChars=${text.length}"
+                        "session=${pending.sessionId} textChars=${text.length}"
                 }
             } else {
                 log.info {
-                    "Voice transcription delivered: session=${pending.recording.sessionId} textChars=${text.length}"
+                    "Voice transcription delivered: session=${pending.sessionId} textChars=${text.length}"
                 }
             }
         } catch (error: CancellationException) {
@@ -93,15 +106,15 @@ class VoiceTranscriptionQueue(
             failure = localizedText("voice.recognitionFailed", "error" to error.localizedText())
             log.warn(error) {
                 "Voice transcription was cancelled by its request: " +
-                    "session=${pending.recording.sessionId} error=${error.message}"
+                    "session=${pending.sessionId} error=${error.message}"
             }
         } catch (error: Throwable) {
             failure = localizedText("voice.recognitionFailed", "error" to error.localizedText())
             log.warn(error) {
-                "Voice transcription failed: session=${pending.recording.sessionId} error=${error.message}"
+                "Voice transcription failed: session=${pending.sessionId} error=${error.message}"
             }
         } finally {
-            delivery.transcriptionFinished(pending.recording.sessionId, failure)
+            delivery.transcriptionFinished(pending.sessionId, failure)
         }
         if (failure != null) uiFeedbackController.notifyError()
     }
@@ -117,10 +130,23 @@ class VoiceTranscriptionQueue(
         if (queues.isEmpty() && running.isEmpty()) activeMode = null
     }
 
-    private data class PendingTranscription(
-        val recording: RemoteAudioRecording,
-        val target: VoiceInputTarget,
-    )
+    private sealed interface PendingTranscription {
+        val sessionId: String
+        val target: VoiceInputTarget
+
+        data class Recording(
+            val recording: RemoteAudioRecording,
+            override val target: VoiceInputTarget,
+        ) : PendingTranscription {
+            override val sessionId: String = recording.sessionId
+        }
+
+        data class Streaming(
+            override val sessionId: String,
+            val transcript: Deferred<String>,
+            override val target: VoiceInputTarget,
+        ) : PendingTranscription
+    }
 
     private enum class QueueMode {
         GLOBAL,

@@ -2,105 +2,180 @@
 
 ## User Model
 
-Speech input has two independent choices:
+The PTT route depends on the selected audio source:
 
-- the audio source is either the current client or one exact Worker audio input;
-- the transcription backend is either the model assigned to `SPEECH_TO_TEXT` in the AI catalog or local Whisper.
+- **Current client** captures one selected client microphone and streams PCM through
+  the Server to the model assigned to `REALTIME_TRANSCRIPTION`.
+- **Worker input** captures one exact Worker microphone as a bounded recording and
+  transcribes the resulting WAV through the finite backend: either the model assigned
+  to `SPEECH_TO_TEXT` or Local Whisper.
 
-An offline Worker remains selected and is shown as unavailable. Gromozeka does
-not choose another Worker, retry on another machine, or silently change the
-transcription backend.
+The finite backend also applies to phrase-based continuous voice input. It does not
+select the model used by current-client PTT.
 
-The microphone control describes capture, not background recognition. Its visible
-state is one of `IDLE`, `PREPARING`, `RECORDING`, or `FINALIZING`. Once captured
-audio has been queued, the control returns to `IDLE`, so the next recording can
-start while earlier speech is still being transcribed.
+The current-client source defaults to the operating system's default microphone.
+Desktop and browser clients can instead select an exact microphone in Voice settings;
+Android and iOS currently use the system default input. The device-local selection is
+shared by PTT, the Live tab, and continuous voice input. A missing selected microphone
+remains selected and fails explicitly; Gromozeka does not silently fall back to another
+input. Browser device identifiers are origin-scoped and may change when the browser's
+site data is reset.
+
+An offline Worker remains selected and is shown as unavailable. Gromozeka does not
+choose another Worker, retry on another machine, or silently change either
+transcription route.
 
 ## Interaction Behavior
 
-The on-screen microphone is a bounded tap-to-record control:
+Pointer, focused-keyboard, and global PTT controls share one gesture vocabulary:
 
-- the first tap starts preparing and then recording;
-- a tap while preparing cancels the request;
-- a tap while recording stops and finalizes capture;
-- finalized audio enters the transcription queue independently of the next capture.
+- a short click stops speech playback;
+- a double click interrupts the current conversation turn;
+- a hold starts PTT, and physical release finalizes the phrase;
+- cancelling an active hold discards capture instead of delivering a phrase.
 
-A status surface above the composer mirrors `PREPARING`, `RECORDING`,
-`FINALIZING`, and capture errors. The surface is itself tappable while preparing
-or recording. Supported clients provide distinct haptic feedback when recording
-starts, recording stops, or capture fails.
+Current-client raw press starts speculative local PCM capture before the hold threshold,
+so the beginning of speech is retained. It also captures the destination tab and
+suppresses Gromozeka TTS and configured system audio before recording begins. A click,
+double click, or cancelled press discards that speculative capture without opening a
+Server/provider session. A confirmed hold transfers the same capture, destination,
+and suppression ownership into the recording lifecycle.
 
-External PTT controls retain the richer gesture contract: a single click stops
-speech playback, a double click interrupts the current conversation turn, a
-hold records speech, and a click followed by a hold interrupts before recording.
-The iOS Action Button reports an explicit hold immediately because its system
-event already distinguishes press from release.
+When microphone permission is missing, the grey on-screen microphone is a
+permission-only control: pointer-down requests access, and that press cannot become a
+hold even if access is granted before release. External PTT controls still classify
+short and double clicks, because Stop-TTS and Interrupt do not require microphone
+access.
+
+The visible PTT state is one of `IDLE`, `PREPARING`, `RECORDING`, or `FINALIZING`.
+Supported clients provide distinct haptic feedback when recording starts, release
+begins finalization, or capture fails. The iOS Action Button reports an explicit hold
+immediately because its system event already distinguishes press from release.
+
+## Current-Client Streaming Route
+
+Current-client PTT uses this path:
+
+```text
+raw press
+  -> selected client microphone
+  -> speculative PCM capture + bounded client spool
+  -> confirmed hold
+  -> authenticated WebSocket session
+  -> bounded Server PCM spool
+  -> REALTIME_TRANSCRIPTION provider session
+  -> Server-assembled complete transcript
+  -> client transcription queue
+  -> captured tab / auto-send policy
+```
+
+The client sends ordered mono 16 kHz PCM16 chunks. One sender drains a duration-based
+60-second spool, including audio captured before hold confirmation. The Server has its
+own ordered 60-second backlog budget before the provider. These are transport-stall
+budgets, not maximum phrase durations; each stage fails explicitly rather than losing
+or silently skipping audio when its budget is exceeded.
+
+The Server keeps provider partials and segment ordering internal for ordinary PTT.
+Release stops local capture, drains all accepted PCM, sends graceful Stop, waits for
+provider finals, and returns one complete transcript. The complete result then enters
+`VoiceTranscriptionQueue`, which preserves delivery order and the destination captured
+at raw press.
+
+Cancellation is distinct from release. It sends realtime Cancel, discards retained PCM,
+interrupts provider finalization, closes AI admission as cancelled, and does not build
+or deliver a transcript. A lost connection fails the phrase explicitly; current-client
+PTT does not replay audio or attempt seamless resume.
+
+## Worker Finite Route
+
+Worker PTT uses this path:
+
+```text
+confirmed hold
+  -> Server-owned capture session
+  -> exact Worker and exact audio input
+  -> bounded PCM recording
+  -> WAV returned through the authenticated protocol
+  -> client transcription queue
+  -> finite transcription backend
+       |-- configured SPEECH_TO_TEXT model
+       `-- Local Whisper on Server or exact execution Worker
+  -> captured tab / auto-send policy
+```
+
+The Server binds each Worker capture session to the authenticated user and client
+connection. Disconnecting that client cancels its sessions. The Worker owns the
+operating-system microphone handle, captures mono 16 kHz signed PCM, and enforces a
+maximum capture duration. It advertises the inputs it can currently discover. Failure
+to inspect the host audio subsystem produces an empty input list instead of preventing
+the Worker from starting.
 
 ## Ordering And Concurrency
 
-By default, one client-wide transcription lane preserves capture and delivery
-order across all tabs. A failed or closed-tab delivery does not block later
-recordings.
+By default, one client-wide transcription lane preserves delivery order across all
+tabs. The device-local **Independent voice transcription across tabs** setting creates
+one sequential lane per tab. Different tabs may then finish in either order, while
+phrases addressed to the same tab remain ordered. A mode change takes effect after the
+currently active lanes drain, so it cannot reorder in-flight work.
 
-The device-local **Independent voice transcription across tabs** setting creates
-one sequential lane per tab. Different tabs may then finish in either order,
-while recordings addressed to the same tab remain ordered. A mode change takes
-effect after the currently active lanes drain, so it cannot reorder in-flight
-audio.
+The queue accepts two explicit work types:
 
-Local Whisper has a separate maximum-concurrent-transcriptions setting. Its
-default is one. This limit controls actual Whisper execution when multiple
-transcription lanes or other speech features submit work concurrently.
+- a Worker `Recording`, for which the queue invokes finite transcription;
+- a current-client `Streaming` result, for which realtime recognition is already in
+  progress and the queue awaits the complete transcript before delivery.
 
-## Routing
+A failed recognition or a destination tab that has closed does not block later work.
+Local Whisper has a separate maximum-concurrent-transcriptions setting. That limit
+controls actual finite Whisper execution when independent lanes or phrase-based voice
+input submit work concurrently.
 
-```text
-Client PTT
-  |-- current-client source -> client recorder
-  `-- Worker source -> Server -> exact Worker audio session -> captured WAV
+## Provider Behavior
 
-captured recording -> client transcription queue -> Server speech route
-                                             |-- configured AI model adapter
-                                             `-- local Whisper on Server or exact Worker
-```
+Realtime PTT uses an enabled Server-targeted OpenAI or Soniox model with the
+`REALTIME_TRANSCRIPTION` capability. OpenAI and Soniox use their realtime WebSocket
+transcription contracts; ordinary PTT requests one complete result and does not expose
+provider partials in the composer. Graceful Stop drains pending finals, while Cancel
+terminates the provider session without a transcript.
 
-The configured-model route is provider-specific. OpenAI uploads the complete WAV
-through its transcription API. Soniox uploads the WAV through its Files API, submits
-an asynchronous transcription job, polls it to a terminal state, retrieves the final
-transcript, and immediately deletes both remote resources after that terminal result.
-Cancellation or timeout cleanup is best-effort: an in-flight transcription and its
-file may remain until Soniox's fixed 30-day retention removes them. Ordinary Soniox
-transcription does not enable diarization or native translation; the selected language
-is a hint and the optional speech prompt is sent as Soniox context text.
+Finite configured-model transcription is provider-specific. OpenAI uploads the complete
+WAV through its transcription API. Soniox uploads the WAV through its Files API,
+submits an asynchronous transcription job, polls it to a terminal state, retrieves the
+final transcript, and immediately deletes both remote resources after that terminal
+result. Cancellation or timeout cleanup is best-effort: an in-flight Soniox job and its
+file may remain until Soniox's fixed 30-day retention removes them.
 
-The Server owns Worker capture sessions and binds each session to the
-authenticated user and client connection. Disconnecting that client cancels its
-sessions. The Worker owns the operating-system microphone handle and enforces a
-maximum capture duration.
-
-Worker audio is captured as mono 16 kHz signed 16-bit PCM and returned as WAV
-through the authenticated Server protocol. The Worker advertises the inputs it
-can currently discover. Failure to inspect the host audio subsystem produces an
-empty input list instead of preventing the Worker from starting.
+Ordinary PTT does not enable diarization or native translation. Language selections are
+provider hints rather than a local language allowlist.
 
 ## Ownership Boundaries
 
-- `RemotePttController` owns gestures and the visible capture lifecycle.
-- `VoiceTranscriptionQueue` owns ordering, background recognition, and delivery
-  to the tab captured at recording start.
-- `SpeechCaptureApplicationService` validates routes and owns client-bound
-  Server capture sessions.
+- `UnifiedGestureDetector` owns click, double-click, hold, release, cancellation, and
+  permission-only press classification.
+- `RemotePttController` owns the visible lifecycle, captured destination, TTS/system
+  audio suppression, and source-dependent handoff.
+- `ClientStreamingDictationService` owns speculative current-client PCM, the client
+  spool, realtime transport, complete-result finalization, and realtime cancellation.
+- `LiveInterpreterApplicationService` owns Server PCM ordering, the Server spool,
+  provider lifecycle, final transcript assembly, and AI admission outcome.
+- `VoiceTranscriptionQueue` owns lane ordering and delivery; it invokes finite
+  recognition only for recorded audio and awaits already-running recognition for
+  streaming PTT.
+- `SpeechCaptureApplicationService` owns authenticated Worker capture routing.
 - `WorkerAudioCaptureService` owns Worker microphone sessions.
-- `SpeechTranscriptionService` routes finite transcription to the configured execution target.
-- Local Whisper services enforce the configured execution concurrency.
+- `SpeechTranscriptionService` routes finite transcription to the configured model or
+  Local Whisper execution target.
+- Local Whisper services enforce configured execution concurrency.
 
-Worker audio never bypasses the Server. Capture control, audio, transcription,
-and results use authenticated protocols.
+Worker audio never bypasses the Server. Capture control, audio, transcription, and
+results use authenticated protocols.
 
 ## Verification
 
-Focused tests cover codec round trips, capture ownership, starting a new
-recording while prior transcription is pending, global FIFO order, independent
-tab lanes, same-tab order, failures that release the queue, and Local Whisper
-concurrency. Real microphone verification remains a manual smoke test because
-permissions, devices, and host audio stacks are platform-specific.
+Focused tests cover gesture classification with and without microphone permission,
+speculative capture and output suppression, fixed destination ownership, delayed
+realtime readiness, ordered PCM spools, graceful Stop versus Cancel, provider final
+drain, Worker capture ownership, exact-device selection, global and per-tab queue
+ordering, failed or closed-tab delivery, and Local Whisper concurrency. JVM regression
+and Wasm compilation cover the shared client paths. Real microphone verification
+remains a manual smoke test because permissions, devices, and host audio stacks are
+platform-specific.

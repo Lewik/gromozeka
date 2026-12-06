@@ -1,6 +1,6 @@
 package com.gromozeka.remote.protocol
 
-import com.gromozeka.domain.model.WorkerAudioInput
+import com.gromozeka.domain.model.AudioInput
 import com.gromozeka.domain.service.ConversationRuntimeWorkerId
 import com.gromozeka.domain.service.ConversationRuntimeWorkerIdentity
 import com.gromozeka.domain.service.ConversationRuntimeWorkerSessionId
@@ -23,7 +23,7 @@ class WorkerAudioCaptureGatewayCodecTest {
             target = identity,
             command = WorkerAudioCaptureRequest.Command.StartAudio(
                 sessionId = "capture-1",
-                inputId = WorkerAudioInput.SystemDefault.id,
+                inputId = AudioInput.SystemDefault.id,
             ),
         )
         val handler = object : WorkerAudioCaptureHandler {

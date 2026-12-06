@@ -147,9 +147,14 @@ fun GromozekaAppContent(
     val log = KLoggers.logger("ChatWindow")
     val coroutineScope = rememberCoroutineScope()
     val liveInterpreterController = remember(appComponents, coroutineScope) {
-        LiveInterpreterController(appComponents.liveInterpreterService, appComponents.liveAudioStreamer, coroutineScope,
+        LiveInterpreterController(
+            appComponents.realtimeTranscriptionService,
+            appComponents.liveTranslationService,
+            appComponents.pcmAudioStreamer,
+            coroutineScope,
             initialTranslationLanguages = listOf(localization.languageCode),
-            initialNativeTranslationLanguage = localization.languageCode)
+            initialNativeTranslationLanguage = localization.languageCode,
+        )
     }
     LaunchedEffect(localization.languageCode, liveInterpreterController) {
         liveInterpreterController.translations.useInterfaceLanguage(localization.languageCode)
@@ -465,6 +470,7 @@ fun GromozekaAppContent(
                                 aiUsageReportService = appComponents.aiUsageReportService,
                                 runtimeCatalogTemplateService = appComponents.runtimeCatalogTemplateService,
                                 workerCatalogService = appComponents.workerCatalogService,
+                                clientAudioInputs = appComponents.pcmAudioStreamer::availableAudioInputs,
                                 mcpServerService = appComponents.mcpServerService,
                                 distributionService = appComponents.distributionService,
                                 deviceConnectionService = appComponents.deviceConnectionService,

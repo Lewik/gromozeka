@@ -6,7 +6,7 @@ import com.gromozeka.domain.model.SpeechAvailabilityFailure
 import com.gromozeka.domain.model.SpeechAvailabilityFailure.Code
 import com.gromozeka.domain.model.User
 import com.gromozeka.domain.model.UserProfile
-import com.gromozeka.domain.model.WorkerAudioInput
+import com.gromozeka.domain.model.AudioInput
 import com.gromozeka.domain.model.WorkerPermission
 import com.gromozeka.domain.model.failSpeechAvailability
 import com.gromozeka.domain.model.ai.AiExecutionTarget
@@ -349,7 +349,7 @@ class SpeechCaptureApplicationService(
 
     private data class SpeechCaptureRoute(
         val worker: ConversationRuntimeWorkerIdentity,
-        val inputId: WorkerAudioInput.Id,
+        val inputId: AudioInput.Id,
     )
 
     private companion object {

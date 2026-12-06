@@ -1,5 +1,7 @@
 package com.gromozeka.infrastructure.ai.openai
 
+import com.gromozeka.domain.model.SpeechAvailabilityFailure
+import com.gromozeka.domain.model.SpeechAvailabilityFailure.Code
 import com.gromozeka.domain.model.ai.AiAdmissionOutcome
 import com.gromozeka.domain.model.ai.AiConnection
 import com.gromozeka.domain.model.ai.AiExecutionTarget
@@ -70,6 +72,15 @@ class OpenAiLiveTranscriptionProvider(
         runtime.connection.kind == AiConnection.Kind.OPENAI_API &&
             runtime.modelConfiguration.providerModelId in NATIVE_REALTIME_MODELS
 
+    override fun availabilityFailure(runtime: ResolvedAiRuntime): SpeechAvailabilityFailure? = try {
+        require(supports(runtime)) { "Unsupported OpenAI Live transcription runtime" }
+        clients.resolveBaseUrl(runtime.connection)
+        clients.resolveApiKey(runtime.connection)
+        null
+    } catch (error: Exception) {
+        SpeechAvailabilityFailure(Code.UNAVAILABLE, diagnostic = error.message)
+    }
+
     override suspend fun open(
         userStableId: String,
         runtime: ResolvedAiRuntime,
@@ -87,7 +98,7 @@ class OpenAiLiveTranscriptionProvider(
             languages = languages,
             httpSettings = SdkHttpSupport.settings(runtime.connection),
         )
-        val admitted = admission.openSession(runtime.modelConfiguration, "LIVE_TRANSCRIPTION")
+        val admitted = admission.openSession(runtime.modelConfiguration, "REALTIME_TRANSCRIPTION")
         val session = OpenAiLiveTranscriptionSession(configuration, userStableId, admitted)
         try {
             session.start()

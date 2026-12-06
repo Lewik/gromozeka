@@ -1,5 +1,9 @@
 package com.gromozeka.infrastructure.ai
 
+import com.gromozeka.domain.model.SpeechAvailabilityException
+import com.gromozeka.domain.model.SpeechAvailabilityFailure
+import com.gromozeka.domain.model.SpeechAvailabilityFailure.Code
+import com.gromozeka.domain.model.failSpeechAvailability
 import com.gromozeka.domain.model.ai.AiExecutionTarget
 import com.gromozeka.domain.model.ai.AiModelCapability
 import com.gromozeka.domain.model.ai.AiRuntimeSelection
@@ -11,6 +15,8 @@ import org.springframework.stereotype.Service
 
 interface LiveTranscriptionBackend {
     fun supports(runtime: ResolvedAiRuntime): Boolean
+
+    fun availabilityFailure(runtime: ResolvedAiRuntime): SpeechAvailabilityFailure?
 
     suspend fun open(
         userStableId: String,
@@ -25,15 +31,32 @@ class RoutingLiveTranscriptionProvider(
     private val configurations: AiConfigurationProvider,
     private val backends: List<LiveTranscriptionBackend>,
 ) : LiveTranscriptionProvider {
+    override fun availabilityFailure(selection: AiRuntimeSelection): SpeechAvailabilityFailure? = try {
+        val route = resolveRoute(selection)
+        route.backend.availabilityFailure(route.runtime)
+    } catch (error: SpeechAvailabilityException) {
+        error.failure
+    } catch (error: Exception) {
+        SpeechAvailabilityFailure(Code.UNAVAILABLE, diagnostic = error.message)
+    }
+
     override suspend fun open(
         userStableId: String,
         selection: AiRuntimeSelection,
         languages: List<String>,
         nativeTranslationLanguage: String?,
     ): LiveTranscriptionSession {
+        val route = resolveRoute(selection)
+        return route.backend.open(userStableId, route.runtime, languages, nativeTranslationLanguage)
+    }
+
+    private fun resolveRoute(selection: AiRuntimeSelection): Route {
         val runtime = configurations.resolveAiRuntime(selection)
-        require(runtime.connection.executionTarget == AiExecutionTarget.Server) {
-            "Live transcription requires a Server-targeted connection"
+        if (!runtime.connection.enabled) {
+            failSpeechAvailability(Code.CONNECTION_DISABLED, "connection" to runtime.connection.id.value)
+        }
+        if (runtime.connection.executionTarget != AiExecutionTarget.Server) {
+            failSpeechAvailability(Code.REALTIME_REQUIRES_SERVER)
         }
         require(AiModelCapability.REALTIME_TRANSCRIPTION in runtime.modelSpec.capabilities) {
             "The selected model does not support Live transcription"
@@ -43,6 +66,11 @@ class RoutingLiveTranscriptionProvider(
             "Expected one Live transcription backend for ${runtime.connection.kind}/" +
                 "${runtime.modelConfiguration.providerModelId}, found ${matching.size}"
         }
-        return matching.single().open(userStableId, runtime, languages, nativeTranslationLanguage)
+        return Route(runtime, matching.single())
     }
+
+    private data class Route(
+        val runtime: ResolvedAiRuntime,
+        val backend: LiveTranscriptionBackend,
+    )
 }

@@ -1,6 +1,6 @@
 package com.gromozeka.presentation.services
 
-import com.gromozeka.client.LiveInterpreterClient
+import com.gromozeka.client.LiveTranslationClient
 import com.gromozeka.domain.model.ai.AiModelConfiguration
 import com.gromozeka.domain.model.ai.AiRuntimeSelection
 import com.gromozeka.domain.model.ai.AiUsage
@@ -69,7 +69,7 @@ internal data class LiveTranslationState(
 }
 
 internal class LiveTranslationController(
-    private val client: LiveInterpreterClient,
+    private val client: LiveTranslationClient,
     scope: CoroutineScope,
     initialLanguages: List<String>,
     private val blockCharacters: Int = 1_000,

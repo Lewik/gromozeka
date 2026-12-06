@@ -5,7 +5,8 @@ import com.gromozeka.client.RemoteConnectionState
 import com.gromozeka.client.RemoteClientPresentationService
 import com.gromozeka.client.RemoteDistributionService
 import com.gromozeka.client.RemoteDeviceConnectionClient
-import com.gromozeka.client.RemoteLiveInterpreterService
+import com.gromozeka.client.RemoteLiveTranslationService
+import com.gromozeka.client.RemoteRealtimeTranscriptionService
 import com.gromozeka.client.RemoteMemoryActionItemService
 import com.gromozeka.client.RemoteMcpServerService
 import com.gromozeka.client.RemotePersonalAccessTokenService
@@ -29,7 +30,7 @@ import com.gromozeka.domain.service.WorkspaceCatalogService
 import com.gromozeka.domain.service.WorkspaceManagementService
 import com.gromozeka.domain.service.WorkerCatalogService
 import com.gromozeka.presentation.services.GlobalHotkeyController
-import com.gromozeka.presentation.services.ClientLiveAudioStreamer
+import com.gromozeka.presentation.services.ClientPcmAudioStreamer
 import com.gromozeka.presentation.services.ClientSideSpeechToTextService
 import com.gromozeka.presentation.services.LiveVoiceInputService
 import com.gromozeka.presentation.services.OllamaModelService
@@ -77,9 +78,10 @@ data class AppComponents(
     val securityAuditService: RemoteSecurityAuditService,
     val userDirectoryService: RemoteUserDirectoryService,
     val projectMembershipService: RemoteProjectMembershipService,
-    val liveInterpreterService: RemoteLiveInterpreterService,
+    val realtimeTranscriptionService: RemoteRealtimeTranscriptionService,
+    val liveTranslationService: RemoteLiveTranslationService,
     val clientSideSpeechToTextService: ClientSideSpeechToTextService,
-    val liveAudioStreamer: ClientLiveAudioStreamer,
+    val pcmAudioStreamer: ClientPcmAudioStreamer,
     val globalHotkeyController: GlobalHotkeyController,
     val pttEventRouter: PttEventHandler,
     val pttService: PttRecordingService,

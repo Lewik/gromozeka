@@ -1,7 +1,7 @@
 package com.gromozeka.domain.service
 
 import com.gromozeka.domain.model.SpeechAudioFormat
-import com.gromozeka.domain.model.WorkerAudioInput
+import com.gromozeka.domain.model.AudioInput
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonClassDiscriminator
@@ -18,7 +18,7 @@ data class WorkerAudioCaptureRequest(
         @SerialName("start_audio")
         data class StartAudio(
             val sessionId: String,
-            val inputId: WorkerAudioInput.Id,
+            val inputId: AudioInput.Id,
         ) : Command {
             init {
                 validateSessionId(sessionId)

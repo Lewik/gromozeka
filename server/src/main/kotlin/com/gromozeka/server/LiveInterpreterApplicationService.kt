@@ -1,5 +1,7 @@
 package com.gromozeka.server
 
+import com.gromozeka.domain.model.SpeechAvailabilityFailure
+import com.gromozeka.domain.model.SpeechAvailabilityFailure.Code
 import com.gromozeka.domain.model.User
 import com.gromozeka.domain.model.ai.AiAdmissionOutcome
 import com.gromozeka.domain.model.ai.AiRuntimeAssignment
@@ -9,6 +11,7 @@ import com.gromozeka.domain.service.LiveTranscriptionException
 import com.gromozeka.domain.service.LiveTranscriptionProvider
 import com.gromozeka.domain.service.LiveTranscriptionSession
 import com.gromozeka.domain.service.LiveTranscriptionTurnDetection
+import com.gromozeka.remote.protocol.CancelLiveInterpreterCommand
 import com.gromozeka.remote.protocol.LiveInterpreterAudioChunkCommand
 import com.gromozeka.remote.protocol.LiveInterpreterFailedEvent
 import com.gromozeka.remote.protocol.LiveInterpreterNativeTranslationEvent
@@ -16,11 +19,15 @@ import com.gromozeka.remote.protocol.LiveInterpreterStartedResponse
 import com.gromozeka.remote.protocol.LiveInterpreterStatusEvent
 import com.gromozeka.remote.protocol.LiveInterpreterStoppedEvent
 import com.gromozeka.remote.protocol.LiveInterpreterTranscriptEvent
-import com.gromozeka.remote.protocol.RemotePcmAudioChunk
-import com.gromozeka.remote.protocol.RemotePcmByteOrder
+import com.gromozeka.remote.protocol.RealtimeTranscriptionAvailabilityResponse
+import com.gromozeka.remote.protocol.RealtimeTranscriptionCompletedEvent
+import com.gromozeka.remote.protocol.RealtimeTranscriptionResultMode
+import com.gromozeka.domain.model.PcmAudioChunk
+import com.gromozeka.domain.model.PcmByteOrder
 import com.gromozeka.remote.protocol.ServerPayload
 import com.gromozeka.remote.protocol.StartLiveInterpreterRequest
 import com.gromozeka.remote.protocol.StopLiveInterpreterCommand
+import com.gromozeka.shared.audio.SpeechPcmWav
 import klog.KLoggers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -64,6 +71,22 @@ class LiveInterpreterApplicationService(
     private val log = KLoggers.logger(this)
     private val sessions = ConcurrentHashMap<String, Session>()
 
+    internal fun availability(user: User): RealtimeTranscriptionAvailabilityResponse {
+        if (!user.canUseAi) {
+            return RealtimeTranscriptionAvailabilityResponse(
+                SpeechAvailabilityFailure(Code.UNAVAILABLE, diagnostic = "AI access is not allowed for this user"),
+            )
+        }
+        val selection = try {
+            aiConfigurationProvider.runtimeSelectionFor(AiRuntimeAssignment.Purpose.REALTIME_TRANSCRIPTION)
+        } catch (error: Exception) {
+            return RealtimeTranscriptionAvailabilityResponse(
+                SpeechAvailabilityFailure(Code.SPEECH_TO_TEXT_DISABLED, diagnostic = error.message),
+            )
+        }
+        return RealtimeTranscriptionAvailabilityResponse(transcriptionProvider.availabilityFailure(selection))
+    }
+
     internal fun start(
         owner: LiveInterpreterSessionOwner,
         user: User,
@@ -74,7 +97,7 @@ class LiveInterpreterApplicationService(
         check(user.canUseAi) { "AI access is not allowed for this user" }
         return synchronized(owner.lock) {
             check(!owner.closed) { "Live connection owner is closed" }
-            check(request.sessionId !in owner.canceledStarts) { "Live start was canceled" }
+            check(!owner.canceledStarts.remove(request.sessionId)) { "Live start was canceled" }
             val session = Session(owner, request, eventSink)
             check(sessions.putIfAbsent(request.sessionId, session) == null) { "Live session id is already in use" }
             try {
@@ -106,17 +129,41 @@ class LiveInterpreterApplicationService(
 
     internal fun stop(owner: LiveInterpreterSessionOwner, command: StopLiveInterpreterCommand): Boolean = synchronized(owner.lock) {
         if (owner.closed) return@synchronized false
-        // Stop may overtake its Start RPC while that RPC is still being authorized.
-        if (owner.canceledStarts.size >= 1_024 && command.sessionId !in owner.canceledStarts) {
+        val session = sessions[command.sessionId]?.takeIf { it.owner === owner }
+        if (session != null) return@synchronized session.stop()
+
+        recordCanceledStart(owner, command.sessionId)
+        false
+    }
+
+    internal suspend fun cancel(owner: LiveInterpreterSessionOwner, command: CancelLiveInterpreterCommand): Boolean {
+        val session = synchronized(owner.lock) {
+            if (owner.closed) return@synchronized null
+            val existing = sessions[command.sessionId]?.takeIf { it.owner === owner }
+            if (existing == null) {
+                recordCanceledStart(owner, command.sessionId)
+                null
+            } else if (sessions.remove(command.sessionId, existing)) {
+                existing
+            } else {
+                null
+            }
+        } ?: return false
+        session.cancel()
+        return true
+    }
+
+    private fun recordCanceledStart(owner: LiveInterpreterSessionOwner, sessionId: String) {
+        // A terminal command may overtake its Start RPC while that RPC is still being authorized.
+        if (owner.canceledStarts.size >= 1_024 && sessionId !in owner.canceledStarts) {
             owner.closed = true
             owner.canceledStarts.clear()
             sessions.values.filter { it.owner === owner }.forEach {
                 it.abort(LiveTranscriptionException("Live cancellation limit reached; reconnect the client to start again", retryable = false))
             }
-            return@synchronized false
+            return
         }
-        owner.canceledStarts += command.sessionId
-        sessions[command.sessionId]?.takeIf { it.owner === owner }?.stop() ?: false
+        owner.canceledStarts += sessionId
     }
 
     internal suspend fun stopOwnedBy(owner: LiveInterpreterSessionOwner): Int {
@@ -135,7 +182,7 @@ class LiveInterpreterApplicationService(
         private val eventSink: suspend (ServerPayload) -> Unit,
     ) {
         val id = request.sessionId
-        private val input = Channel<RemotePcmAudioChunk>(64)
+        private val input = LivePcmAudioSpool()
         private val accepting = AtomicBoolean(true)
         private val listening = AtomicBoolean(false)
         private val inputFailure = AtomicReference<Exception?>(null)
@@ -154,7 +201,7 @@ class LiveInterpreterApplicationService(
             }
         }
 
-        fun append(chunk: RemotePcmAudioChunk): Boolean {
+        fun append(chunk: PcmAudioChunk): Boolean {
             if (!accepting.get()) return false
             if (chunk.data.size > 32_000) {
                 abort(IllegalArgumentException("Live microphone chunks must not exceed one second of PCM audio"))
@@ -163,12 +210,19 @@ class LiveInterpreterApplicationService(
             return enqueue(chunk)
         }
 
-        private fun enqueue(value: RemotePcmAudioChunk): Boolean {
+        private fun enqueue(value: PcmAudioChunk): Boolean {
             if (!accepting.get()) return false
-            val result = input.trySend(value)
-            if (result.isSuccess) return true
-            if (!result.isClosed) abort(LiveTranscriptionException("Live audio buffer overflow; some audio was lost", retryable = true))
-            return false
+            return when (input.tryAppend(value)) {
+                LivePcmAudioSpool.AppendResult.ACCEPTED -> true
+                LivePcmAudioSpool.AppendResult.CLOSED -> false
+                LivePcmAudioSpool.AppendResult.OVERFLOW -> {
+                    abort(LiveTranscriptionException(
+                        "Live audio buffer exceeded $LIVE_AUDIO_BUFFER_SECONDS seconds; some audio was lost",
+                        retryable = true,
+                    ))
+                    false
+                }
+            }
         }
 
         fun stop(): Boolean {
@@ -195,7 +249,7 @@ class LiveInterpreterApplicationService(
             var failure: Exception? = null
             try {
                 val selection = request.transcriptionRuntimeSelection
-                    ?: aiConfigurationProvider.runtimeSelectionFor(AiRuntimeAssignment.Purpose.LIVE_TRANSCRIPTION)
+                    ?: aiConfigurationProvider.runtimeSelectionFor(AiRuntimeAssignment.Purpose.REALTIME_TRANSCRIPTION)
                 val connection = transcriptionProvider.open(
                     owner.userId.value, selection, request.languages, request.nativeTranslationLanguage,
                 )
@@ -205,16 +259,20 @@ class LiveInterpreterApplicationService(
                 emit(LiveInterpreterStatusEvent(id, "interpreter.status.listening"))
                 coroutineScope {
                     val timeline = LiveTranscriptTimeline(id)
+                    val emitSegments = request.resultMode == RealtimeTranscriptionResultMode.SEGMENTS
                     val collector = launch {
-                        connection.events.collect { event -> timeline.accept(event).forEach { emit(it) } }
+                        connection.events.collect { event ->
+                            val projected = timeline.accept(event)
+                            if (emitSegments) projected.forEach { emit(it) }
+                        }
                         if (accepting.get()) throw LiveTranscriptionException("Live transcription stream ended unexpectedly", retryable = true)
                     }
                     val detector = if (connection.turnDetection == LiveTranscriptionTurnDetection.CLIENT)
                         LiveAudioTurnDetector() else null
                     var nextSequence = 0
-                    for (chunk in input) {
+                    input.drain { chunk ->
                         require(chunk.sequenceNumber == nextSequence) { "Live audio chunk sequence is not contiguous" }
-                        require(chunk.sampleRate == 16_000 && chunk.channels == 1 && chunk.byteOrder == RemotePcmByteOrder.BIG_ENDIAN) {
+                        require(chunk.sampleRate == 16_000 && chunk.channels == 1 && chunk.byteOrder == PcmByteOrder.BIG_ENDIAN) {
                             "Live requires mono 16 kHz big-endian PCM16 microphone audio"
                         }
                         nextSequence += 1
@@ -224,6 +282,9 @@ class LiveInterpreterApplicationService(
                     connection.finishInput()
                     collector.join()
                     timeline.requireDrained()
+                    if (!emitSegments) {
+                        emit(RealtimeTranscriptionCompletedEvent(id, timeline.completeTranscript()))
+                    }
                 }
                 outcome = AiAdmissionOutcome.SUCCEEDED
             } catch (error: CancellationException) {
@@ -270,6 +331,64 @@ class LiveInterpreterApplicationService(
                 log.warn { "Live terminal event could not be delivered: session=$id type=${error::class.simpleName}" }
             }
         }
+    }
+}
+
+private const val LIVE_AUDIO_BUFFER_SECONDS = 60
+private val LIVE_AUDIO_BUFFER_BYTES = LIVE_AUDIO_BUFFER_SECONDS.toLong() *
+    SpeechPcmWav.SAMPLE_RATE * SpeechPcmWav.CHANNELS * (SpeechPcmWav.BITS_PER_SAMPLE / 8)
+
+private class LivePcmAudioSpool(
+    private val maximumBufferedBytes: Long = LIVE_AUDIO_BUFFER_BYTES,
+) {
+    private val lock = Any()
+    private val channel = Channel<PcmAudioChunk>(Channel.UNLIMITED)
+    private var bufferedBytes = 0L
+    private var closed = false
+    private var discarded = false
+
+    fun tryAppend(chunk: PcmAudioChunk): AppendResult = synchronized(lock) {
+        if (closed) return@synchronized AppendResult.CLOSED
+        val nextBufferedBytes = bufferedBytes + chunk.data.size
+        if (nextBufferedBytes > maximumBufferedBytes) return@synchronized AppendResult.OVERFLOW
+        check(channel.trySend(chunk).isSuccess) { "Live PCM spool rejected audio while open" }
+        bufferedBytes = nextBufferedBytes
+        AppendResult.ACCEPTED
+    }
+
+    suspend fun drain(send: suspend (PcmAudioChunk) -> Unit) {
+        for (chunk in channel) {
+            send(chunk)
+            synchronized(lock) {
+                if (!discarded) {
+                    bufferedBytes -= chunk.data.size
+                    check(bufferedBytes >= 0) { "Live PCM spool byte accounting became negative" }
+                }
+            }
+        }
+    }
+
+    fun close() {
+        synchronized(lock) {
+            if (closed) return
+            closed = true
+            channel.close()
+        }
+    }
+
+    fun cancel() {
+        synchronized(lock) {
+            closed = true
+            discarded = true
+            bufferedBytes = 0
+            channel.cancel()
+        }
+    }
+
+    enum class AppendResult {
+        ACCEPTED,
+        CLOSED,
+        OVERFLOW,
     }
 }
 
@@ -330,10 +449,33 @@ internal class LiveTranscriptTimeline(private val sessionId: String) {
     fun requireDrained() {
         check(latest.values.none { !it.isFinal }) { "Live stream ended with an incomplete transcript" }
         check(latest.keys.all { it in positions }) { "Live stream ended with an uncommitted transcript" }
+        check(positions.keys.all { it in latest }) { "Live stream ended without a final transcript for a committed item" }
         check(latestTranslations.values.none { !it.isFinal }) { "Live stream ended with an incomplete native translation" }
         check(latestTranslations.keys.all { it in positions }) { "Live stream ended with an uncommitted native translation" }
     }
+
+    fun completeTranscript(): String {
+        requireDrained()
+        val ordered = positions.entries.sortedBy { it.value }.map { latest.getValue(it.key).text }
+        return combineRealtimeTranscriptSegments(ordered)
+    }
 }
+
+internal fun combineRealtimeTranscriptSegments(segments: List<String>): String {
+    val combined = buildString {
+        segments.forEach { segment ->
+            if (segment.isEmpty()) return@forEach
+            val needsSpace = isNotEmpty() && !last().isWhitespace() && !segment.first().isWhitespace() &&
+                !last().isCjkCharacter() && !segment.first().isCjkCharacter()
+            if (needsSpace) append(' ')
+            append(segment)
+            check(length <= 65_536) { "Complete realtime transcript is too long" }
+        }
+    }
+    return combined.trim()
+}
+
+private fun Char.isCjkCharacter(): Boolean = code in 0x3400..0x9FFF || code in 0xF900..0xFAFF
 
 internal class LiveAudioTurnDetector(
     private val silenceMillis: Long = 1_500,

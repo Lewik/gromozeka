@@ -15,7 +15,7 @@ import com.gromozeka.remote.protocol.LiveVoiceProviderVadStatusEvent
 import com.gromozeka.remote.protocol.LiveVoiceProviderVadStoppedEvent
 import com.gromozeka.remote.protocol.LiveVoiceProviderVadTranscriptCompletedEvent
 import com.gromozeka.remote.protocol.LiveVoiceProviderVadTranscriptDeltaEvent
-import com.gromozeka.remote.protocol.RemotePcmByteOrder
+import com.gromozeka.domain.model.PcmByteOrder
 import com.gromozeka.remote.protocol.ServerPayload
 import com.gromozeka.remote.protocol.StartLiveVoiceProviderVadRequest
 import com.gromozeka.remote.protocol.StopLiveVoiceProviderVadCommand
@@ -164,8 +164,8 @@ class LiveVoiceProviderVadApplicationService(
                 sampleRate = chunk.sampleRate,
                 channels = chunk.channels,
                 byteOrder = when (chunk.byteOrder) {
-                    RemotePcmByteOrder.BIG_ENDIAN -> OpenAiRealtimePcmByteOrder.BIG_ENDIAN
-                    RemotePcmByteOrder.LITTLE_ENDIAN -> OpenAiRealtimePcmByteOrder.LITTLE_ENDIAN
+                    PcmByteOrder.BIG_ENDIAN -> OpenAiRealtimePcmByteOrder.BIG_ENDIAN
+                    PcmByteOrder.LITTLE_ENDIAN -> OpenAiRealtimePcmByteOrder.LITTLE_ENDIAN
                 },
             )
             return true

@@ -12,8 +12,8 @@ import com.gromozeka.domain.model.UserDeviceSettings
 import com.gromozeka.domain.service.SettingsService
 import com.gromozeka.remote.protocol.RemoteAudioChunk
 import com.gromozeka.remote.protocol.RemoteAudioRecording
-import com.gromozeka.remote.protocol.RemotePcmAudioChunk
-import com.gromozeka.remote.protocol.RemotePcmByteOrder
+import com.gromozeka.domain.model.PcmAudioChunk
+import com.gromozeka.domain.model.PcmByteOrder
 import com.gromozeka.remote.protocol.LiveVoiceProviderVadFailedEvent
 import com.gromozeka.remote.protocol.LiveVoiceProviderVadSpeechStartedEvent
 import com.gromozeka.remote.protocol.LiveVoiceProviderVadSpeechStoppedEvent
@@ -95,7 +95,7 @@ class LiveVoiceInputController(
     private val _statusMessage = MutableStateFlow<LocalizedText?>(null)
     private val _unavailableReason = MutableStateFlow<LocalizedText?>(null)
     private var sessionJob: Job? = null
-    private var recordingSession: ClientAudioRecordingSession? = null
+    private var captureSession: ClientAudioCaptureSession? = null
 
     override val state: StateFlow<LiveVoiceInputState> = _state
     override val target: StateFlow<VoiceInputTarget?> = _target
@@ -134,7 +134,7 @@ class LiveVoiceInputController(
         val lifecycle = mutex.withLock {
             ActiveLiveVoiceSession(
                 job = sessionJob,
-                recordingSession = recordingSession,
+                captureSession = captureSession,
             ).also {
                 sessionJob = null
             }
@@ -142,11 +142,11 @@ class LiveVoiceInputController(
         if (lifecycle.job != null) {
             lifecycle.job.cancelAndJoin()
         } else {
-            lifecycle.recordingSession?.cancel()
+            lifecycle.captureSession?.cancel()
         }
         mutex.withLock {
-            if (recordingSession == lifecycle.recordingSession) {
-                recordingSession = null
+            if (captureSession == lifecycle.captureSession) {
+                captureSession = null
             }
         }
         finishStopped()
@@ -161,10 +161,12 @@ class LiveVoiceInputController(
     }
 
     override fun shutdown() {
-        sessionJob?.cancel()
-        recordingSession?.cancel()
+        val job = sessionJob
+        val capture = captureSession
+        job?.cancel()
+        if (capture != null) scope.launch { capture.cancel() }
         sessionJob = null
-        recordingSession = null
+        captureSession = null
     }
 
     private suspend fun runLiveSession() {
@@ -181,8 +183,11 @@ class LiveVoiceInputController(
         var speaking = false
         var terminalStatus: LocalizedText? = null
         try {
-            val session = audioRecorder.start(scope)
-            mutex.withLock { recordingSession = session }
+            val session = audioRecorder.startStreaming(
+                scope,
+                settingsService.userDeviceSettings.voiceInputSettings.audioInputId,
+            )
+            mutex.withLock { captureSession = session }
             _state.value = LiveVoiceInputState.LISTENING
             _statusMessage.value = localizedText("voice.listening")
 
@@ -269,9 +274,9 @@ class LiveVoiceInputController(
             log.warn(error) { "Live voice input failed: ${error.message}" }
             terminalStatus = localizedText("voice.liveStopped", "error" to error.localizedText())
         } finally {
-            recordingSession?.cancel()
+            captureSession?.cancel()
             mutex.withLock {
-                recordingSession = null
+                captureSession = null
                 if (sessionJob == ownJob) {
                     sessionJob = null
                 }
@@ -286,8 +291,11 @@ class LiveVoiceInputController(
         var providerSession: com.gromozeka.client.LiveVoiceProviderVadSession? = null
         try {
             val speechToText = settingsService.userProfile.speechSettings.speechToText
-            val recording = audioRecorder.start(scope)
-            mutex.withLock { recordingSession = recording }
+            val recording = audioRecorder.startStreaming(
+                scope,
+                settingsService.userDeviceSettings.voiceInputSettings.audioInputId,
+            )
+            mutex.withLock { captureSession = recording }
             providerSession = liveVoiceProviderVadService.start(
                 languageCode = speechToText.mainLanguageCode,
                 prompt = null,
@@ -317,13 +325,13 @@ class LiveVoiceInputController(
                             }
                         }
                         providerSession?.sendAudioChunk(
-                            RemotePcmAudioChunk(
+                            PcmAudioChunk(
                                 sequenceNumber = sequenceNumber++,
                                 data = chunk,
                                 sampleRate = SpeechPcmWav.SAMPLE_RATE,
                                 channels = SpeechPcmWav.CHANNELS,
                                 bitsPerSample = SpeechPcmWav.BITS_PER_SAMPLE,
-                                byteOrder = RemotePcmByteOrder.BIG_ENDIAN,
+                                byteOrder = PcmByteOrder.BIG_ENDIAN,
                             )
                         )
                     }
@@ -396,11 +404,11 @@ class LiveVoiceInputController(
             log.warn(error) { "Provider VAD live voice input failed: ${error.message}" }
             terminalStatus = terminalStatus ?: localizedText("voice.providerStopped", "error" to error.localizedText())
         } finally {
-            recordingSession?.cancel()
+            captureSession?.cancel()
             runCatching { providerSession?.stop() }
             providerSession?.closeLocally()
             mutex.withLock {
-                recordingSession = null
+                captureSession = null
                 if (sessionJob == ownJob) {
                     sessionJob = null
                 }
@@ -496,7 +504,7 @@ class LiveVoiceInputController(
 
     private data class ActiveLiveVoiceSession(
         val job: Job?,
-        val recordingSession: ClientAudioRecordingSession?,
+        val captureSession: ClientAudioCaptureSession?,
     )
 
     private data class VoiceUtterance(val pcmBigEndian: ByteArray, val target: VoiceInputTarget?)

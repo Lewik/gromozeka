@@ -9,6 +9,7 @@ import com.gromozeka.domain.model.Artifact
 import com.gromozeka.domain.model.ArtifactUpload
 import com.gromozeka.domain.service.ActiveGenerationSnapshot
 import com.gromozeka.domain.service.ConversationRuntimeEvent
+import com.gromozeka.remote.protocol.CancelLiveInterpreterCommand
 import com.gromozeka.remote.protocol.ClientActivityKind
 import com.gromozeka.remote.protocol.ClientInstanceId
 import com.gromozeka.remote.protocol.ClientPayload
@@ -33,6 +34,7 @@ import com.gromozeka.remote.protocol.LiveInterpreterStartedResponse
 import com.gromozeka.remote.protocol.LiveInterpreterStatusEvent
 import com.gromozeka.remote.protocol.LiveInterpreterStoppedEvent
 import com.gromozeka.remote.protocol.LiveInterpreterTranscriptEvent
+import com.gromozeka.remote.protocol.RealtimeTranscriptionCompletedEvent
 import com.gromozeka.remote.protocol.LiveVoiceProviderVadAudioChunkCommand
 import com.gromozeka.remote.protocol.LiveVoiceProviderVadFailedEvent
 import com.gromozeka.remote.protocol.LiveVoiceProviderVadSpeechStartedEvent
@@ -47,7 +49,7 @@ import com.gromozeka.remote.protocol.ObserveConversationCommand
 import com.gromozeka.remote.protocol.ObserveStateSyncCommand
 import com.gromozeka.remote.protocol.PullStateSyncRequest
 import com.gromozeka.remote.protocol.RemoteClientPlatform
-import com.gromozeka.remote.protocol.RemotePcmAudioChunk
+import com.gromozeka.domain.model.PcmAudioChunk
 import com.gromozeka.remote.protocol.RemoteProtocolCodec
 import com.gromozeka.remote.protocol.RemoteProtocolEncoding
 import com.gromozeka.remote.protocol.RemoteStateSyncCursor
@@ -132,6 +134,8 @@ internal class GromozekaWsClient(
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob()),
     private val clientInstanceId: ClientInstanceId,
     private val clientPlatform: RemoteClientPlatform,
+    private val sendWebSocketFrame: suspend (DefaultClientWebSocketSession, Frame) -> Unit =
+        { session, frame -> session.outgoing.send(frame) },
 ) {
     private val log = GromozekaLogging.logger("GromozekaWsClient")
     internal val serverHttpBaseUrl = url
@@ -157,7 +161,7 @@ internal class GromozekaWsClient(
     private val conversationSubscriptions = mutableMapOf<String, ConversationSubscription>()
     private val conversationEventSequences = mutableMapOf<Conversation.Id, Long>()
     private val stateSubscriptions = mutableMapOf<String, RemoteStateSubscription>()
-    private val liveInterpreterSessions = mutableMapOf<String, LiveInterpreterClientSession>()
+    private val realtimeTranscriptionSessions = mutableMapOf<String, RealtimeTranscriptionClientSession>()
     private val liveVoiceProviderVadSessions = mutableMapOf<String, Channel<ServerPayload>>()
 
     fun reportActivity(kind: ClientActivityKind) {
@@ -521,12 +525,12 @@ internal class GromozekaWsClient(
         }
     }
 
-    suspend fun startLiveInterpreter(request: StartLiveInterpreterRequest): LiveInterpreterClientSession {
+    suspend fun startRealtimeTranscription(request: StartLiveInterpreterRequest): RealtimeTranscriptionClientSession {
         val connection = ensureConnected().session
-        val registered = LiveInterpreterClientSession(request.sessionId, Channel(64), connection)
+        val registered = RealtimeTranscriptionClientSession(request.sessionId, Channel(64), connection)
         registryMutex.withLock {
-            check(request.sessionId !in liveInterpreterSessions) { "Live session id is already registered" }
-            liveInterpreterSessions[request.sessionId] = registered
+            check(request.sessionId !in realtimeTranscriptionSessions) { "Live session id is already registered" }
+            realtimeTranscriptionSessions[request.sessionId] = registered
         }
         try {
             when (val response = this.request(request, connection)) {
@@ -538,19 +542,19 @@ internal class GromozekaWsClient(
         } catch (error: Throwable) {
             withContext(NonCancellable) {
                 try {
-                    withTimeout(2_000) { sendEnvelope(connection, GromozekaClientEnvelope(uuid7(), StopLiveInterpreterCommand(request.sessionId))) }
+                    withTimeout(2_000) { cancelRealtimeTranscription(request.sessionId) }
                 } catch (cleanupError: Exception) {
-                    log.warn { "Live start cleanup could not be sent: type=${cleanupError::class.simpleName}" }
+                    log.warn { "Live start cancellation could not be sent: type=${cleanupError::class.simpleName}" }
                 } finally {
-                    closeLiveInterpreterSession(request.sessionId)
+                    closeRealtimeTranscriptionSession(request.sessionId)
                 }
             }
             throw error
         }
     }
 
-    suspend fun sendLiveInterpreterAudioChunk(sessionId: String, chunk: RemotePcmAudioChunk) {
-        val registered = registryMutex.withLock { liveInterpreterSessions[sessionId] }
+    suspend fun sendRealtimeTranscriptionAudioChunk(sessionId: String, chunk: PcmAudioChunk) {
+        val registered = registryMutex.withLock { realtimeTranscriptionSessions[sessionId] }
             ?: throw LiveTranscriptionException("Live remote session is no longer connected", retryable = true)
         try {
             withTimeout(10_000) {
@@ -569,13 +573,28 @@ internal class GromozekaWsClient(
         }
     }
 
-    suspend fun stopLiveInterpreter(sessionId: String) {
-        val registered = registryMutex.withLock { liveInterpreterSessions[sessionId] } ?: return
+    suspend fun stopRealtimeTranscription(sessionId: String) {
+        val registered = registryMutex.withLock { realtimeTranscriptionSessions[sessionId] } ?: return
         sendEnvelope(registered.connection, GromozekaClientEnvelope(uuid7(), StopLiveInterpreterCommand(sessionId)))
     }
 
-    suspend fun closeLiveInterpreterSession(sessionId: String) {
-        registryMutex.withLock { liveInterpreterSessions.remove(sessionId) }?.channel?.close()
+    suspend fun cancelRealtimeTranscription(sessionId: String) {
+        val registered = registryMutex.withLock { realtimeTranscriptionSessions[sessionId] } ?: return
+        try {
+            sendEnvelope(
+                registered.connection,
+                GromozekaClientEnvelope(uuid7(), CancelLiveInterpreterCommand(sessionId)),
+            )
+        } catch (error: CancellationException) {
+            withContext(NonCancellable) {
+                handleConnectionLoss(registered.connection, error)
+            }
+            throw error
+        }
+    }
+
+    suspend fun closeRealtimeTranscriptionSession(sessionId: String) {
+        registryMutex.withLock { realtimeTranscriptionSessions.remove(sessionId) }?.channel?.close()
     }
 
     suspend fun startLiveVoiceProviderVad(
@@ -591,7 +610,7 @@ internal class GromozekaWsClient(
 
     suspend fun sendLiveVoiceProviderVadAudioChunk(
         sessionId: String,
-        chunk: RemotePcmAudioChunk,
+        chunk: PcmAudioChunk,
     ) {
         send(LiveVoiceProviderVadAudioChunkCommand(sessionId, chunk))
     }
@@ -646,7 +665,7 @@ internal class GromozekaWsClient(
             RemoteProtocolEncoding.CBOR -> Frame.Binary(true, RemoteProtocolCodec.encodeClientBinary(envelope))
             RemoteProtocolEncoding.JSON -> Frame.Text(RemoteProtocolCodec.encodeClientText(envelope))
         }
-        activeSession.outgoing.send(frame)
+        sendWebSocketFrame(activeSession, frame)
     }
 
     fun setEncoding(encoding: RemoteProtocolEncoding) {
@@ -734,16 +753,17 @@ internal class GromozekaWsClient(
                     is SpeechSynthesisChunkEvent -> routeStreamEvent(payload.streamId, payload)
                     is SpeechSynthesisCompletedEvent -> routeStreamEvent(payload.streamId, payload)
                     is SpeechSynthesisFailedEvent -> routeStreamEvent(payload.streamId, payload)
-                    is LiveInterpreterStatusEvent -> routeLiveInterpreterEvent(payload.sessionId, payload)
-                    is LiveInterpreterTranscriptEvent -> routeLiveInterpreterEvent(payload.sessionId, payload)
-                    is LiveInterpreterNativeTranslationEvent -> routeLiveInterpreterEvent(payload.sessionId, payload)
+                    is LiveInterpreterStatusEvent -> routeRealtimeTranscriptionEvent(payload.sessionId, payload)
+                    is LiveInterpreterTranscriptEvent -> routeRealtimeTranscriptionEvent(payload.sessionId, payload)
+                    is RealtimeTranscriptionCompletedEvent -> routeRealtimeTranscriptionEvent(payload.sessionId, payload)
+                    is LiveInterpreterNativeTranslationEvent -> routeRealtimeTranscriptionEvent(payload.sessionId, payload)
                     is LiveInterpreterStoppedEvent -> {
-                        routeLiveInterpreterEvent(payload.sessionId, payload)
-                        closeLiveInterpreterSession(payload.sessionId)
+                        routeRealtimeTranscriptionEvent(payload.sessionId, payload)
+                        closeRealtimeTranscriptionSession(payload.sessionId)
                     }
                     is LiveInterpreterFailedEvent -> {
-                        routeLiveInterpreterEvent(payload.sessionId, payload)
-                        closeLiveInterpreterSession(payload.sessionId)
+                        routeRealtimeTranscriptionEvent(payload.sessionId, payload)
+                        closeRealtimeTranscriptionSession(payload.sessionId)
                     }
                     is LiveVoiceProviderVadStatusEvent ->
                         routeLiveVoiceProviderVadEvent(payload.sessionId, payload)
@@ -890,22 +910,22 @@ internal class GromozekaWsClient(
     private suspend fun failNonResumableOperations(error: Throwable) {
         val pendingRequests: List<CompletableDeferred<ServerResponse>>
         val activeStreams: List<Channel<ServerPayload>>
-        val activeInterpreterSessions: List<Channel<ServerPayload>>
+        val activeRealtimeTranscriptionSessions: List<Channel<ServerPayload>>
         val activeLiveVoiceProviderVadSessions: List<Channel<ServerPayload>>
         registryMutex.withLock {
             pendingRequests = pending.values.toList()
             pending.clear()
             activeStreams = streams.values.toList()
             streams.clear()
-            activeInterpreterSessions = liveInterpreterSessions.values.map { it.channel }
-            liveInterpreterSessions.clear()
+            activeRealtimeTranscriptionSessions = realtimeTranscriptionSessions.values.map { it.channel }
+            realtimeTranscriptionSessions.clear()
             activeLiveVoiceProviderVadSessions = liveVoiceProviderVadSessions.values.toList()
             liveVoiceProviderVadSessions.clear()
         }
         val connectionError = RemoteConnectionLostException(error)
         pendingRequests.forEach { it.completeExceptionally(connectionError) }
         activeStreams.forEach { it.close(error) }
-        activeInterpreterSessions.forEach { it.close(connectionError) }
+        activeRealtimeTranscriptionSessions.forEach { it.close(connectionError) }
         activeLiveVoiceProviderVadSessions.forEach { it.close(error) }
     }
 
@@ -977,12 +997,12 @@ internal class GromozekaWsClient(
         }?.send(payload)
     }
 
-    private suspend fun routeLiveInterpreterEvent(sessionId: String, payload: ServerPayload) {
-        val registered = registryMutex.withLock { liveInterpreterSessions[sessionId] } ?: return
+    private suspend fun routeRealtimeTranscriptionEvent(sessionId: String, payload: ServerPayload) {
+        val registered = registryMutex.withLock { realtimeTranscriptionSessions[sessionId] } ?: return
         val result = registered.channel.trySend(payload)
         if (!result.isSuccess && !result.isClosed) {
             registered.channel.close(LiveTranscriptionException("Live event buffer overflow", retryable = true))
-            sendEnvelope(registered.connection, GromozekaClientEnvelope(uuid7(), StopLiveInterpreterCommand(sessionId)))
+            withTimeout(2_000) { cancelRealtimeTranscription(sessionId) }
         }
     }
 
@@ -1049,7 +1069,7 @@ private fun StateSyncCursor.toRemoteStateSyncCursor(): RemoteStateSyncCursor = R
     generation = generation,
 )
 
-internal class LiveInterpreterClientSession(
+internal class RealtimeTranscriptionClientSession(
     val sessionId: String,
     internal val channel: Channel<ServerPayload>,
     internal val connection: DefaultClientWebSocketSession,

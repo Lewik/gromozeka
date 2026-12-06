@@ -32,6 +32,7 @@ internal fun publishDesktopAudioChunk(channel: Channel<ByteArray>, chunk: ByteAr
 class DesktopRecordingSession(
     private val config: AudioConfig,
     private val scope: CoroutineScope,
+    private val inputId: String? = null,
 ) : RecordingSession {
 
     private val audioChannel = Channel<ByteArray>(capacity = if (config.retainRecording) {
@@ -75,7 +76,7 @@ class DesktopRecordingSession(
             throw UnsupportedOperationException("Audio line not supported: $format")
         }
 
-        targetDataLine = (AudioSystem.getLine(info) as TargetDataLine).apply {
+        targetDataLine = JvmAudioInputHardware.open(format, inputId).apply {
             open(format)
             start()
         }

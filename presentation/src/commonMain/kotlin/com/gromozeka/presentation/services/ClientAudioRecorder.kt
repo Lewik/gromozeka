@@ -4,6 +4,7 @@ import com.gromozeka.presentation.services.translation.LocalizedText
 import com.gromozeka.presentation.services.translation.LocalizedTextException
 import com.gromozeka.presentation.services.translation.localizedText
 
+import com.gromozeka.domain.model.AudioInput
 import com.gromozeka.domain.model.SpeechAudioFormat
 import com.gromozeka.remote.protocol.RemoteAudioChunk
 import com.gromozeka.remote.protocol.RemoteAudioRecording
@@ -12,6 +13,12 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 
 interface ClientAudioRecorder {
+    suspend fun isMicrophonePermissionGranted(): Boolean = true
+
+    suspend fun requestMicrophonePermission(): Boolean = true
+
+    suspend fun availableAudioInputs(): List<AudioInput> = listOf(AudioInput.SystemDefault)
+
     val unavailableReason: LocalizedText?
         get() = null
 
@@ -21,16 +28,18 @@ interface ClientAudioRecorder {
     val streamingUnavailableReason: LocalizedText?
         get() = unavailableReason ?: if (!supportsStreamingAudioChunks) localizedText("interpreter.streamingUnavailable") else null
 
-    suspend fun start(scope: CoroutineScope): ClientAudioRecordingSession
+    suspend fun start(scope: CoroutineScope, inputId: AudioInput.Id): ClientAudioRecordingSession
 
-    suspend fun startStreaming(scope: CoroutineScope): ClientAudioCaptureSession =
+    suspend fun startStreaming(scope: CoroutineScope, inputId: AudioInput.Id): ClientAudioCaptureSession =
         throw LocalizedTextException(localizedText("interpreter.streamingUnavailable"))
 }
 
 interface ClientAudioCaptureSession {
     val audioChunks: Flow<ByteArray>
     suspend fun stop()
-    fun cancel()
+
+    /** Returns only after the platform microphone is released. */
+    suspend fun cancel()
 }
 
 interface ClientAudioRecordingSession {
@@ -68,6 +77,6 @@ data class ClientRecordedAudio(
 object NoOpClientAudioRecorder : ClientAudioRecorder {
     override val unavailableReason: LocalizedText = localizedText("voice.unavailable")
 
-    override suspend fun start(scope: CoroutineScope): ClientAudioRecordingSession =
+    override suspend fun start(scope: CoroutineScope, inputId: AudioInput.Id): ClientAudioRecordingSession =
         throw LocalizedTextException(localizedText("voice.unavailable"))
 }

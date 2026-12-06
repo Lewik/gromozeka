@@ -1,7 +1,8 @@
 package com.gromozeka.presentation.services
 
-import com.gromozeka.client.LiveInterpreterClient
-import com.gromozeka.client.LiveInterpreterRemoteSession
+import com.gromozeka.client.LiveTranslationClient
+import com.gromozeka.client.RealtimeTranscriptionClient
+import com.gromozeka.client.RealtimeTranscriptionRemoteSession
 import com.gromozeka.domain.model.ai.AiModelConfiguration
 import com.gromozeka.domain.model.ai.AiRuntimeSelection
 import com.gromozeka.domain.service.LiveTranscriptionException
@@ -22,6 +23,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -108,15 +110,16 @@ data class LiveInterpreterState(
 )
 
 class LiveInterpreterController(
-    private val client: LiveInterpreterClient,
-    private val audioStreamer: ClientLiveAudioStreamer,
+    private val transcriptionClient: RealtimeTranscriptionClient,
+    translationClient: LiveTranslationClient,
+    private val audioStreamer: ClientPcmAudioStreamer,
     private val scope: CoroutineScope,
     private val reconnectDelaysMillis: List<Long> = listOf(1_500, 3_000, 6_000),
     initialTranslationLanguages: List<String> = emptyList(),
     initialNativeTranslationLanguage: String? = null,
 ) {
     private val log = KLoggers.logger(this)
-    internal val translations = LiveTranslationController(client, scope, initialTranslationLanguages)
+    internal val translations = LiveTranslationController(translationClient, scope, initialTranslationLanguages)
     private val mutableState = MutableStateFlow(LiveInterpreterState(
         nativeTranslationLanguage = initialNativeTranslationLanguage?.let(::sonioxLanguageCodeOrNull),
         translationSessionId = translations.state.value.sessionId,
@@ -252,13 +255,14 @@ class LiveInterpreterController(
         epoch: Int,
         onFinalTranscript: () -> Unit,
     ) {
-        var remote: LiveInterpreterRemoteSession? = null
-        var audio: ClientLiveAudioStreamingSession? = null
+        var remote: RealtimeTranscriptionRemoteSession? = null
+        var audio: ClientPcmAudioStreamingSession? = null
+        var completedGracefully = false
         try {
             coroutineScope {
                 translations.beginEpoch(epoch)
                 val connected = withTimeout(25_000) {
-                    client.start(languages, selection, nativeTranslationLanguage)
+                    transcriptionClient.start(languages, selection, nativeTranslationLanguage)
                 }
                 remote = connected
                 val ready = CompletableDeferred<Unit>()
@@ -303,25 +307,36 @@ class LiveInterpreterController(
                         stopRequested.onAwait { false }
                     }
                 }
-                if (canCapture && !stopRequested.isCompleted) {
+                val audioFailureMonitor = if (canCapture && !stopRequested.isCompleted) {
                     audio = audioStreamer.start(this) { connected.sendAudioChunk(it) }
                     mutableState.update { it.copy(phase = LiveInterpreterPhase.LISTENING, status = localizedText("interpreter.status.listening")) }
-                    stopRequested.await()
+                    launch { throw requireNotNull(audio).failure.await() }
+                } else {
+                    null
                 }
+                if (audioFailureMonitor != null) stopRequested.await()
                 withTimeout(20_000) {
                     audio?.stop()
+                    audioFailureMonitor?.cancelAndJoin()
                     connected.stop()
                     stopped.await()
                     reader.join()
                     translations.finish()
                 }
             }
+            completedGracefully = true
         } finally {
             withContext(NonCancellable) {
                 try {
                     audio?.cancel()
                 } finally {
-                    withTimeout(3_000) { remote?.close() }
+                    withTimeout(3_000) {
+                        try {
+                            if (!completedGracefully) remote?.cancel()
+                        } finally {
+                            remote?.close()
+                        }
+                    }
                 }
             }
         }

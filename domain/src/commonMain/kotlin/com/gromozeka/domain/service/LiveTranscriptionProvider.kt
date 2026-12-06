@@ -1,10 +1,13 @@
 package com.gromozeka.domain.service
 
+import com.gromozeka.domain.model.SpeechAvailabilityFailure
 import com.gromozeka.domain.model.ai.AiAdmissionOutcome
 import com.gromozeka.domain.model.ai.AiRuntimeSelection
 import kotlinx.coroutines.flow.Flow
 
 interface LiveTranscriptionProvider {
+    fun availabilityFailure(selection: AiRuntimeSelection): SpeechAvailabilityFailure?
+
     suspend fun open(
         userStableId: String,
         selection: AiRuntimeSelection,

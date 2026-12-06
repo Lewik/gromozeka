@@ -1,7 +1,10 @@
 package com.gromozeka.server
 
+import com.gromozeka.domain.model.SpeechAvailabilityFailure
+import com.gromozeka.domain.model.SpeechAvailabilityFailure.Code
 import com.gromozeka.domain.model.User
 import com.gromozeka.domain.model.ai.AiAdmissionOutcome
+import com.gromozeka.domain.model.ai.AiRuntimeAssignment
 import com.gromozeka.domain.model.ai.AiModelConfiguration
 import com.gromozeka.domain.model.ai.AiRuntimeSelection
 import com.gromozeka.domain.service.AiConfigurationProvider
@@ -10,12 +13,15 @@ import com.gromozeka.domain.service.LiveTranscriptionException
 import com.gromozeka.domain.service.LiveTranscriptionProvider
 import com.gromozeka.domain.service.LiveTranscriptionSession
 import com.gromozeka.domain.service.LiveTranscriptionTurnDetection
+import com.gromozeka.remote.protocol.CancelLiveInterpreterCommand
 import com.gromozeka.remote.protocol.LiveInterpreterAudioChunkCommand
 import com.gromozeka.remote.protocol.LiveInterpreterFailedEvent
 import com.gromozeka.remote.protocol.LiveInterpreterStatusEvent
 import com.gromozeka.remote.protocol.LiveInterpreterStoppedEvent
 import com.gromozeka.remote.protocol.LiveInterpreterTranscriptEvent
-import com.gromozeka.remote.protocol.RemotePcmAudioChunk
+import com.gromozeka.remote.protocol.RealtimeTranscriptionCompletedEvent
+import com.gromozeka.remote.protocol.RealtimeTranscriptionResultMode
+import com.gromozeka.domain.model.PcmAudioChunk
 import com.gromozeka.remote.protocol.ServerPayload
 import com.gromozeka.remote.protocol.StartLiveInterpreterRequest
 import com.gromozeka.remote.protocol.StopLiveInterpreterCommand
@@ -32,12 +38,14 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.mockito.Mockito
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertFailsWith
+import kotlin.test.assertIs
 import kotlin.test.assertTrue
 import kotlin.time.Instant
 
@@ -45,7 +53,8 @@ class LiveInterpreterSessionOwnershipTest {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val provider = FakeProvider()
     private val selection = AiRuntimeSelection(AiModelConfiguration.Id("live-test-model"))
-    private val service = LiveInterpreterApplicationService(provider, Mockito.mock(AiConfigurationProvider::class.java), scope)
+    private val configurations = Mockito.mock(AiConfigurationProvider::class.java)
+    private val service = LiveInterpreterApplicationService(provider, configurations, scope)
 
     @AfterTest
     fun tearDown() {
@@ -62,6 +71,27 @@ class LiveInterpreterSessionOwnershipTest {
             service.start(owner, user("user-1", aiAllowed = false), request("denied")) {}
         }
         assertTrue(provider.opened.tryReceive().isFailure)
+    }
+
+    @Test
+    fun `realtime availability reports a missing assignment before start`() {
+        Mockito.`when`(configurations.runtimeSelectionFor(AiRuntimeAssignment.Purpose.REALTIME_TRANSCRIPTION))
+            .thenThrow(IllegalStateException("missing assignment"))
+
+        val failure = service.availability(user("user-1")).unavailableReason
+
+        assertEquals(Code.SPEECH_TO_TEXT_DISABLED, failure?.code)
+        assertEquals("missing assignment", failure?.diagnostic)
+    }
+
+    @Test
+    fun `realtime availability preserves the provider configuration failure`() {
+        val expected = SpeechAvailabilityFailure(Code.UNAVAILABLE, diagnostic = "missing credential")
+        Mockito.`when`(configurations.runtimeSelectionFor(AiRuntimeAssignment.Purpose.REALTIME_TRANSCRIPTION))
+            .thenReturn(selection)
+        provider.staticAvailabilityFailure = expected
+
+        assertEquals(expected, service.availability(user("user-1")).unavailableReason)
     }
 
     @Test
@@ -88,19 +118,34 @@ class LiveInterpreterSessionOwnershipTest {
         listOf(owner("user-1", "connection-2"), owner("user-2", "connection-1")).forEach { foreign ->
             assertFalse(service.append(foreign, user(foreign.userId.value), audio("live-1")))
             assertFalse(service.stop(foreign, StopLiveInterpreterCommand("live-1")))
+            assertFalse(service.cancel(foreign, CancelLiveInterpreterCommand("live-1")))
         }
         assertTrue(service.stop(owner, StopLiveInterpreterCommand("live-1")))
     }
 
     @Test
-    fun `disconnect cleanup cancels only sessions owned by that connection`() = runBlocking {
+    fun `disconnect cleanup cancels admission without finishing and preserves other connections`() = runBlocking {
+        provider.turnDetection = LiveTranscriptionTurnDetection.PROVIDER
         val disconnected = owner("user-1", "connection-1")
+        val disconnectedEvents = Channel<ServerPayload>(Channel.UNLIMITED)
+        service.start(disconnected, user(disconnected.userId.value), request("live-1")) { disconnectedEvents.send(it) }
+        val disconnectedUpstream = withTimeout(3_000) { provider.opened.receive() }
+        disconnectedEvents.next<LiveInterpreterStatusEvent>()
+
         val remaining = owner("user-1", "connection-2")
-        service.start(disconnected, user(disconnected.userId.value), request("live-1")) {}
-        service.start(remaining, user(remaining.userId.value), request("live-2")) {}
+        val remainingEvents = Channel<ServerPayload>(Channel.UNLIMITED)
+        service.start(remaining, user(remaining.userId.value), request("live-2")) { remainingEvents.send(it) }
+        val remainingUpstream = withTimeout(3_000) { provider.opened.receive() }
+        remainingEvents.next<LiveInterpreterStatusEvent>()
+
         assertEquals(1, service.stopOwnedBy(disconnected))
+        assertEquals(AiAdmissionOutcome.CANCELLED, disconnectedUpstream.closed.await())
+        assertEquals(0, disconnectedUpstream.finishCalls.get())
         assertFalse(service.stop(disconnected, StopLiveInterpreterCommand("live-1")))
+
         assertTrue(service.stop(remaining, StopLiveInterpreterCommand("live-2")))
+        remainingEvents.next<LiveInterpreterStoppedEvent>()
+        assertEquals(AiAdmissionOutcome.SUCCEEDED, remainingUpstream.closed.await())
     }
 
     @Test
@@ -115,6 +160,52 @@ class LiveInterpreterSessionOwnershipTest {
         assertTrue(service.stop(owner, StopLiveInterpreterCommand("live-1")))
         assertEquals(1, service.stopOwnedBy(owner))
         assertEquals(0, service.stopOwnedBy(owner))
+    }
+
+    @Test
+    fun `explicit cancel after listening discards input without finishing a transcript`() = runBlocking {
+        provider.turnDetection = LiveTranscriptionTurnDetection.PROVIDER
+        val owner = owner("user-1", "connection-1")
+        val events = Channel<ServerPayload>(Channel.UNLIMITED)
+        service.start(
+            owner,
+            user(owner.userId.value),
+            request("cancelled-dictation").copy(resultMode = RealtimeTranscriptionResultMode.COMPLETE_TRANSCRIPT),
+        ) { events.send(it) }
+        val upstream = withTimeout(3_000) { provider.opened.receive() }
+        events.next<LiveInterpreterStatusEvent>()
+        assertTrue(service.append(owner, user(owner.userId.value), audio("cancelled-dictation")))
+        withTimeout(3_000) { upstream.audio.receive() }
+
+        assertTrue(service.cancel(owner, CancelLiveInterpreterCommand("cancelled-dictation")))
+
+        events.next<LiveInterpreterStoppedEvent>()
+        assertEquals(AiAdmissionOutcome.CANCELLED, upstream.closed.await())
+        assertEquals(0, upstream.finishCalls.get())
+        assertTrue(events.tryReceive().isFailure)
+    }
+
+    @Test
+    fun `explicit cancel interrupts an in-flight graceful finalization`() = runBlocking {
+        provider.turnDetection = LiveTranscriptionTurnDetection.PROVIDER
+        val owner = owner("user-1", "connection-1")
+        val events = Channel<ServerPayload>(Channel.UNLIMITED)
+        service.start(owner, user(owner.userId.value), request("cancel-finalizing")) { events.send(it) }
+        val upstream = withTimeout(3_000) { provider.opened.receive() }
+        events.next<LiveInterpreterStatusEvent>()
+        val finishEntered = CompletableDeferred<Unit>()
+        upstream.finishAction = {
+            finishEntered.complete(Unit)
+            awaitCancellation()
+        }
+
+        assertTrue(service.stop(owner, StopLiveInterpreterCommand("cancel-finalizing")))
+        withTimeout(3_000) { finishEntered.await() }
+        assertTrue(service.cancel(owner, CancelLiveInterpreterCommand("cancel-finalizing")))
+
+        events.next<LiveInterpreterStoppedEvent>()
+        assertEquals(AiAdmissionOutcome.CANCELLED, upstream.closed.await())
+        assertEquals(1, upstream.finishCalls.get())
     }
 
     @Test
@@ -136,10 +227,10 @@ class LiveInterpreterSessionOwnershipTest {
         assertEquals(null, partial.sequenceNumber)
         assertFalse(partial.isFinal)
         val silence = ByteArray(25_600)
-        assertTrue(service.append(owner, user(owner.userId.value), LiveInterpreterAudioChunkCommand("live-1", RemotePcmAudioChunk(1, silence))))
+        assertTrue(service.append(owner, user(owner.userId.value), LiveInterpreterAudioChunkCommand("live-1", PcmAudioChunk(1, silence))))
         assertContentEquals(silence, withTimeout(3_000) { upstream.audio.receive() })
         assertTrue(upstream.commits.tryReceive().isFailure)
-        assertTrue(service.append(owner, user(owner.userId.value), LiveInterpreterAudioChunkCommand("live-1", RemotePcmAudioChunk(2, silence))))
+        assertTrue(service.append(owner, user(owner.userId.value), LiveInterpreterAudioChunkCommand("live-1", PcmAudioChunk(2, silence))))
         assertContentEquals(silence, withTimeout(3_000) { upstream.audio.receive() })
         withTimeout(3_000) { upstream.commits.receive() }
         upstream.output.send(LiveTranscriptionEvent.Committed("a", null))
@@ -155,6 +246,31 @@ class LiveInterpreterSessionOwnershipTest {
     }
 
     @Test
+    fun `complete transcript mode assembles finals on the Server without segment events`() = runBlocking {
+        provider.turnDetection = LiveTranscriptionTurnDetection.PROVIDER
+        val owner = owner("user-1", "connection-1")
+        val events = Channel<ServerPayload>(Channel.UNLIMITED)
+        service.start(
+            owner,
+            user(owner.userId.value),
+            request("dictation").copy(resultMode = RealtimeTranscriptionResultMode.COMPLETE_TRANSCRIPT),
+        ) { events.send(it) }
+        val upstream = withTimeout(3_000) { provider.opened.receive() }
+        events.next<LiveInterpreterStatusEvent>()
+        upstream.output.send(LiveTranscriptionEvent.Committed("a", null))
+        upstream.output.send(LiveTranscriptionEvent.Committed("b", "a"))
+        upstream.output.send(LiveTranscriptionEvent.Transcript("b", "world.", true))
+        upstream.output.send(LiveTranscriptionEvent.Transcript("a", "Hello", true))
+
+        assertTrue(service.stop(owner, StopLiveInterpreterCommand("dictation")))
+
+        val completed = assertIs<RealtimeTranscriptionCompletedEvent>(withTimeout(3_000) { events.receive() })
+        assertEquals("Hello world.", completed.text)
+        events.next<LiveInterpreterStoppedEvent>()
+        assertEquals(AiAdmissionOutcome.SUCCEEDED, upstream.closed.await())
+    }
+
+    @Test
     fun `provider owns turn boundaries without competing silence or long turn commits`() = runBlocking {
         provider.turnDetection = LiveTranscriptionTurnDetection.PROVIDER
         val owner = owner("user-1", "connection-1")
@@ -164,7 +280,7 @@ class LiveInterpreterSessionOwnershipTest {
         events.next<LiveInterpreterStatusEvent>()
         for (sequence in 0 until 22) {
             val pcm = ByteArray(32_000) { if (sequence < 20) (it % 127).toByte() else 0 }
-            assertTrue(service.append(owner, user(owner.userId.value), LiveInterpreterAudioChunkCommand("provider-vad", RemotePcmAudioChunk(sequence, pcm))))
+            assertTrue(service.append(owner, user(owner.userId.value), LiveInterpreterAudioChunkCommand("provider-vad", PcmAudioChunk(sequence, pcm))))
             assertContentEquals(pcm, withTimeout(3_000) { upstream.audio.receive() })
         }
         assertTrue(upstream.commits.tryReceive().isFailure)
@@ -175,6 +291,71 @@ class LiveInterpreterSessionOwnershipTest {
         events.next<LiveInterpreterStoppedEvent>()
         assertEquals(AiAdmissionOutcome.SUCCEEDED, upstream.closed.await())
         assertTrue(upstream.commits.tryReceive().isFailure)
+    }
+
+    @Test
+    fun `provider stall buffers ten seconds and drains PCM in order`() = runBlocking {
+        provider.turnDetection = LiveTranscriptionTurnDetection.PROVIDER
+        val owner = owner("user-1", "connection-1")
+        val events = Channel<ServerPayload>(Channel.UNLIMITED)
+        service.start(owner, user(owner.userId.value), request("buffered")) { events.send(it) }
+        val upstream = withTimeout(3_000) { provider.opened.receive() }
+        events.next<LiveInterpreterStatusEvent>()
+        val gate = CompletableDeferred<Unit>()
+        upstream.appendAction = { pcm ->
+            gate.await()
+            upstream.audio.send(pcm.copyOf())
+        }
+
+        repeat(100) { sequence ->
+            val pcm = ByteArray(3_200).also { it[0] = sequence.toByte() }
+            assertTrue(service.append(
+                owner,
+                user(owner.userId.value),
+                LiveInterpreterAudioChunkCommand("buffered", PcmAudioChunk(sequence, pcm)),
+            ))
+        }
+        assertTrue(upstream.audio.tryReceive().isFailure)
+
+        gate.complete(Unit)
+        repeat(100) { sequence ->
+            val pcm = withTimeout(3_000) { upstream.audio.receive() }
+            assertEquals(sequence.toByte(), pcm[0])
+        }
+        assertTrue(service.stop(owner, StopLiveInterpreterCommand("buffered")))
+        events.next<LiveInterpreterStoppedEvent>()
+        assertEquals(AiAdmissionOutcome.SUCCEEDED, upstream.closed.await())
+    }
+
+    @Test
+    fun `provider stall fails explicitly only after one minute of buffered PCM`() = runBlocking {
+        provider.turnDetection = LiveTranscriptionTurnDetection.PROVIDER
+        val owner = owner("user-1", "connection-1")
+        val events = Channel<ServerPayload>(Channel.UNLIMITED)
+        service.start(owner, user(owner.userId.value), request("overflow")) { events.send(it) }
+        val upstream = withTimeout(3_000) { provider.opened.receive() }
+        events.next<LiveInterpreterStatusEvent>()
+        val gate = CompletableDeferred<Unit>()
+        upstream.appendAction = { gate.await() }
+
+        repeat(60) { sequence ->
+            assertTrue(service.append(
+                owner,
+                user(owner.userId.value),
+                LiveInterpreterAudioChunkCommand("overflow", PcmAudioChunk(sequence, ByteArray(32_000))),
+            ))
+        }
+        assertFalse(service.append(
+            owner,
+            user(owner.userId.value),
+            LiveInterpreterAudioChunkCommand("overflow", PcmAudioChunk(60, ByteArray(32_000))),
+        ))
+
+        val failure = events.next<LiveInterpreterFailedEvent>()
+        assertTrue(failure.retryable)
+        assertTrue(failure.message.contains("60 seconds"))
+        events.next<LiveInterpreterStoppedEvent>()
+        assertEquals(AiAdmissionOutcome.FAILED, upstream.closed.await())
     }
 
     @Test
@@ -205,7 +386,7 @@ class LiveInterpreterSessionOwnershipTest {
         service.start(owner, user(owner.userId.value), request("live-1")) { events.send(it) }
         val upstream = withTimeout(3_000) { provider.opened.receive() }
         events.next<LiveInterpreterStatusEvent>()
-        assertTrue(service.append(owner, user(owner.userId.value), audio("live-1").copy(chunk = RemotePcmAudioChunk(2, ByteArray(3_200)))))
+        assertTrue(service.append(owner, user(owner.userId.value), audio("live-1").copy(chunk = PcmAudioChunk(2, ByteArray(3_200)))))
         assertFalse(events.next<LiveInterpreterFailedEvent>().retryable)
         events.next<LiveInterpreterStoppedEvent>()
         assertTrue(upstream.audio.tryReceive().isFailure)
@@ -231,6 +412,18 @@ class LiveInterpreterSessionOwnershipTest {
         val owner = owner("user-1", "connection-1")
         assertFalse(service.stop(owner, StopLiveInterpreterCommand("late-start")))
         assertFailsWith<IllegalStateException> { service.start(owner, user(owner.userId.value), request("late-start")) {} }
+        assertTrue(owner.canceledStarts.isEmpty())
+        assertTrue(provider.opened.tryReceive().isFailure)
+    }
+
+    @Test
+    fun `cancel received before delayed start prevents opening a hidden provider session`() = runBlocking {
+        val owner = owner("user-1", "connection-1")
+        assertFalse(service.cancel(owner, CancelLiveInterpreterCommand("late-cancelled-start")))
+        assertFailsWith<IllegalStateException> {
+            service.start(owner, user(owner.userId.value), request("late-cancelled-start")) {}
+        }
+        assertTrue(owner.canceledStarts.isEmpty())
         assertTrue(provider.opened.tryReceive().isFailure)
     }
 
@@ -249,8 +442,26 @@ class LiveInterpreterSessionOwnershipTest {
             val id = "immediate-$index"
             service.start(owner, user(owner.userId.value), request(id)) {}
             assertTrue(service.stop(owner, StopLiveInterpreterCommand(id)))
-            assertFailsWith<IllegalStateException> { service.start(owner, user(owner.userId.value), request(id)) {} }
         }
+        assertTrue(owner.canceledStarts.isEmpty())
+    }
+
+    @Test
+    fun `normal sequential sessions do not consume the stop before start budget`() = runBlocking {
+        val owner = owner("user-1", "connection-1")
+        repeat(1_025) { index ->
+            val id = "sequential-$index"
+            val events = Channel<ServerPayload>(Channel.UNLIMITED)
+            service.start(owner, user(owner.userId.value), request(id)) { events.send(it) }
+            val upstream = withTimeout(3_000) { provider.opened.receive() }
+            events.next<LiveInterpreterStatusEvent>()
+
+            assertTrue(service.stop(owner, StopLiveInterpreterCommand(id)))
+            events.next<LiveInterpreterStoppedEvent>()
+            assertEquals(AiAdmissionOutcome.SUCCEEDED, upstream.closed.await())
+        }
+        assertFalse(owner.closed)
+        assertTrue(owner.canceledStarts.isEmpty())
     }
 
     private fun request(id: String) = StartLiveInterpreterRequest(id, transcriptionRuntimeSelection = selection)
@@ -264,7 +475,7 @@ class LiveInterpreterSessionOwnershipTest {
         aiAllowed = aiAllowed,
     )
     private fun audio(id: String, bytes: ByteArray = ByteArray(3_200)) =
-        LiveInterpreterAudioChunkCommand(id, RemotePcmAudioChunk(0, bytes))
+        LiveInterpreterAudioChunkCommand(id, PcmAudioChunk(0, bytes))
 
     private suspend inline fun <reified T : ServerPayload> Channel<ServerPayload>.next(): T = withTimeout(3_000) {
         var event = receive()
@@ -274,9 +485,14 @@ class LiveInterpreterSessionOwnershipTest {
 
     private class FakeProvider : LiveTranscriptionProvider {
         val opened = Channel<FakeSession>(Channel.UNLIMITED)
+        var staticAvailabilityFailure: SpeechAvailabilityFailure? = null
         var lastLanguages: List<String>? = null
         var lastSelection: AiRuntimeSelection? = null
         var turnDetection = LiveTranscriptionTurnDetection.CLIENT
+
+        override fun availabilityFailure(selection: AiRuntimeSelection): SpeechAvailabilityFailure? =
+            staticAvailabilityFailure
+
         override suspend fun open(
             userStableId: String,
             selection: AiRuntimeSelection,
@@ -295,10 +511,15 @@ class LiveInterpreterSessionOwnershipTest {
         val audio = Channel<ByteArray>(Channel.UNLIMITED)
         val closed = CompletableDeferred<AiAdmissionOutcome>()
         val commits = Channel<Unit>(Channel.UNLIMITED)
+        val finishCalls = AtomicInteger()
+        var appendAction: suspend (ByteArray) -> Unit = { audio.send(it.copyOf()) }
         var finishAction: suspend () -> Unit = { output.close() }
-        override suspend fun appendAudio(pcm: ByteArray) { audio.send(pcm.copyOf()) }
+        override suspend fun appendAudio(pcm: ByteArray) = appendAction(pcm)
         override suspend fun commit() { commits.send(Unit) }
-        override suspend fun finishInput() = finishAction()
+        override suspend fun finishInput() {
+            finishCalls.incrementAndGet()
+            finishAction()
+        }
         override suspend fun close(outcome: AiAdmissionOutcome) { closed.complete(outcome); output.close() }
     }
 }
