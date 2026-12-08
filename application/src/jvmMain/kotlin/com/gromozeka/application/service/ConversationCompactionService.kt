@@ -464,11 +464,11 @@ class ConversationCompactionService internal constructor(
         return when (policy.mode) {
             AiModelConfiguration.TokenCounting.Mode.LOCAL -> local()
             AiModelConfiguration.TokenCounting.Mode.CURRENT ->
-                if (resolved.connection.kind.hasContextCountApi) runtime.inspectContext(request) else local()
+                if (resolved.connection.hasContextCountApi) runtime.inspectContext(request) else local()
             AiModelConfiguration.TokenCounting.Mode.MODEL_CONFIGURATION -> {
                 val selection = AiRuntimeSelection(requireNotNull(policy.modelConfigurationId))
                 val counter = configurations.resolveAiRuntime(selection)
-                check(counter.connection.kind.hasContextCountApi) { "Selected context counter has no count API" }
+                check(counter.connection.hasContextCountApi) { "Selected context counter has no count API" }
                 var opaqueTokens = 0L
                 val messages = projected.messages.mapNotNull { message ->
                     val (opaque, portable) = message.content.partition { item ->

@@ -8,6 +8,8 @@
     "ai.connection.responses_streaming_description": "在应用内部接收流；验证和完整回复保持不变。",
     "ai.connection.responses_stored_continuation": "使用提供商存储的会话续接",
     "ai.connection.responses_stored_continuation_description": "在提供商处存储上下文（store:true），并通过 previous_response_id 发送新的历史项目。",
+    "ai.connection.responses_input_token_count": "Responses 输入令牌计数",
+    "ai.connection.responses_input_token_count_description": "调用 /responses/input_tokens 以精确计算上下文。对于支持 Responses 和压缩但没有此 endpoint 的网关，请禁用此选项。",
     "ai.compaction.proactive_threshold": "预压缩阈值（令牌）",
     "ai.compaction.proactive_hint": "留空可禁用回复后的后台准备。必须低于阻塞阈值。",
     "chat.activity.compactionPreparing": "正在准备压缩",

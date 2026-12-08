@@ -136,7 +136,7 @@ internal class OpenAiSdkRuntimeBackend(
                     webSearchTool = ProviderNativeTool.OPENAI_API_WEB_SEARCH,
                     supportsNativeCompaction = true,
                     supportsDetachedNativeCompaction = true,
-                    supportsProviderTokenCount = true,
+                    supportsProviderTokenCount = connection.responsesInputTokenCountEnabled,
                     streaming = connection.responsesStreamingEnabled,
                 ),
                 continuations = responsesContinuations,
@@ -144,6 +144,7 @@ internal class OpenAiSdkRuntimeBackend(
                     Json.encodeToString(connection.httpSettings) + "\n" + Json.encodeToString(connection.executionTarget)
                 } else null,
                 quotaEnabled = modelConfiguration.tpm != null,
+                tokenCountingMode = modelConfiguration.compaction.tokenCounting.mode,
                 generation = ModelGenerationPolicy(runtime.modelSpec),
                 tokenEstimator = tokenEstimator,
             )

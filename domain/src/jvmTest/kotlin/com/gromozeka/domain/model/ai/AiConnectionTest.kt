@@ -14,10 +14,17 @@ class AiConnectionTest {
         val original = Json.decodeFromString<AiConnection>("""{"connectionKind":"openai_api","id":"api","displayName":"API"}""") as AiConnection.OpenAiApi
         assertEquals(false, original.responsesStreamingEnabled)
         assertEquals(false, original.responsesStoredContinuationEnabled)
-        for (stream in listOf(false, true)) for (stored in listOf(false, true)) {
-            val changed = original.copy(responsesStreamingEnabled = stream, responsesStoredContinuationEnabled = stored)
+        assertEquals(true, original.responsesInputTokenCountEnabled)
+        assertEquals(true, original.hasContextCountApi)
+        for (stream in listOf(false, true)) for (stored in listOf(false, true)) for (count in listOf(false, true)) {
+            val changed = original.copy(
+                responsesStreamingEnabled = stream,
+                responsesStoredContinuationEnabled = stored,
+                responsesInputTokenCountEnabled = count,
+            )
             val decoded = Json.decodeFromString<AiConnection>(Json.encodeToString<AiConnection>(changed))
             assertEquals(changed, decoded)
+            assertEquals(count, decoded.hasContextCountApi)
         }
     }
 

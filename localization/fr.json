@@ -8,6 +8,8 @@
     "ai.connection.responses_streaming_description": "Recevoir le flux en interne ; la validation et la réponse complète restent inchangées.",
     "ai.connection.responses_stored_continuation": "Continuation stockée chez le fournisseur",
     "ai.connection.responses_stored_continuation_description": "Stocker le contexte chez le fournisseur (store:true) et envoyer les nouveaux éléments avec previous_response_id.",
+    "ai.connection.responses_input_token_count": "Comptage des jetons d’entrée Responses",
+    "ai.connection.responses_input_token_count_description": "Appeler /responses/input_tokens pour compter précisément le contexte. Désactivez cette option pour les passerelles qui prennent en charge Responses et la compaction sans cet endpoint.",
     "ai.compaction.proactive_threshold": "Seuil de compactage anticipé (tokens)",
     "ai.compaction.proactive_hint": "Laisser vide désactive la préparation après les réponses. Doit être inférieur au seuil bloquant.",
     "chat.activity.compactionPreparing": "Préparation du compactage",

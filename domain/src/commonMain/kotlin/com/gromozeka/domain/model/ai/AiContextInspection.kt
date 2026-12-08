@@ -212,6 +212,10 @@ object AiRequestTokenEstimate : PortableAiRequestTokenEstimator() {
     }
 }
 
-/** Adapter support, not a claim that the configured endpoint is reachable. */
-val AiConnection.Kind.hasContextCountApi: Boolean
-    get() = this == AiConnection.Kind.OPENAI_API || this == AiConnection.Kind.ANTHROPIC_API
+/** Explicit connection capability, not a claim inferred from a gateway URL. */
+val AiConnection.hasContextCountApi: Boolean
+    get() = when (this) {
+        is AiConnection.OpenAiApi -> responsesInputTokenCountEnabled
+        is AiConnection.AnthropicApi -> true
+        else -> false
+    }

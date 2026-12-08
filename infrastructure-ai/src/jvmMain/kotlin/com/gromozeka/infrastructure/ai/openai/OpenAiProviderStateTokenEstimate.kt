@@ -63,6 +63,7 @@ object OpenAiProviderStateTokenEstimate {
 
     enum class MeasurementPrecision(val wireName: String) {
         PROVIDER_COUNT("provider_count"),
+        LOCAL_ESTIMATE("local_estimate"),
         USAGE_UPPER_BOUND("usage_upper_bound"),
     }
 
@@ -79,6 +80,22 @@ object OpenAiProviderStateTokenEstimate {
                 imageTokens,
                 dimensionsBySource,
                 OpaqueCiphertextPolicy.LEGACY_HEURISTIC,
+            ).toLong()
+        })
+    }
+
+    /** Counts visible retained items while excluding provider-owned opaque ciphertext. */
+    fun visibleReplayTokens(
+        state: JsonObject,
+        imageTokens: (Conversation.Message.ImageDimensions?) -> Int = AiRequestTokenEstimate::imageTokens,
+    ): Int {
+        val dimensionsBySource = imageDimensionsBySource(state)
+        return checked(replayItems(state).sumOf { item ->
+            itemTokens(
+                item,
+                imageTokens,
+                dimensionsBySource,
+                OpaqueCiphertextPolicy.EXCLUDE,
             ).toLong()
         })
     }
@@ -331,7 +348,8 @@ object OpenAiProviderStateTokenEstimate {
      * client-side budgeting heuristics. Codex documents /12 as observed roughly threefold replay-cache
      * payload growth followed by the ordinary four-bytes-per-token approximation; it is explicitly not
      * a tokenizer measurement and can underestimate older checkpoints. Fresh state carries a provider
-     * count or a usage upper bound instead. Change [ID] before changing these coefficients.
+     * count, an explicit local estimate, or a usage upper bound instead. Change [ID] before changing
+     * these coefficients.
      */
     private fun reasoningTokens(encodedContent: String): Int {
         val decodedBytes = encodedContent.length.toLong() * 3 / 4

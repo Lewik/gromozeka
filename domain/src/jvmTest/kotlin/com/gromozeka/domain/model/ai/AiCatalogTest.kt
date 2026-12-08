@@ -285,6 +285,9 @@ class AiCatalogTest {
         assertFailsWith<IllegalArgumentException> { configured.copy(connections = configured.connections + noApi,
             modelSpecs = configured.modelSpecs + configured.modelSpecFor(main)!!.copy(provider = com.gromozeka.domain.model.AiProvider.CUSTOM),
             modelConfigurations = configured.modelConfigurations.map { if (it.id == counter.id) it.copy(connectionId = noApi.id) else it }) }
+        val responsesWithoutCount = (configured.connections.single() as AiConnection.OpenAiApi)
+            .copy(responsesInputTokenCountEnabled = false)
+        assertFailsWith<IllegalArgumentException> { configured.copy(connections = listOf(responsesWithoutCount)) }
         // References choose an endpoint/model, not a recursive policy chain.
         configured.copy(modelConfigurations = configured.modelConfigurations.map { if (it.id == counter.id)
             it.copy(compaction = it.compaction.copy(tokenCounting = policy.copy(modelConfigurationId = main.id))) else it })

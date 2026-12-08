@@ -1120,6 +1120,9 @@ private fun ConnectionDialog(
     var responsesStoredContinuationEnabled by remember {
         mutableStateOf((existing as? AiConnection.OpenAiApi)?.responsesStoredContinuationEnabled ?: false)
     }
+    var responsesInputTokenCountEnabled by remember {
+        mutableStateOf((existing as? AiConnection.OpenAiApi)?.responsesInputTokenCountEnabled ?: true)
+    }
     var executionTarget by remember {
         mutableStateOf(existing?.executionTarget ?: AiExecutionTarget.Server)
     }
@@ -1302,6 +1305,15 @@ private fun ConnectionDialog(
                         Column {
                             Text(translation.text("ai.connection.responses_stored_continuation"))
                             Text(translation.text("ai.connection.responses_stored_continuation_description"),
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Switch(checked = responsesInputTokenCountEnabled, onCheckedChange = { responsesInputTokenCountEnabled = it })
+                        Spacer(Modifier.width(8.dp))
+                        Column {
+                            Text(translation.text("ai.connection.responses_input_token_count"))
+                            Text(translation.text("ai.connection.responses_input_token_count_description"),
                                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
@@ -1624,6 +1636,7 @@ private fun ConnectionDialog(
                             webSearchEnabled = webSearchEnabled,
                             responsesStreamingEnabled = responsesStreamingEnabled,
                             responsesStoredContinuationEnabled = responsesStoredContinuationEnabled,
+                            responsesInputTokenCountEnabled = responsesInputTokenCountEnabled,
                             baseUrl = baseUrl,
                             secretMode = secretMode,
                             secretValue = secretValue,
@@ -1675,6 +1688,7 @@ private fun createConnection(
     webSearchEnabled: Boolean,
     responsesStreamingEnabled: Boolean,
     responsesStoredContinuationEnabled: Boolean,
+    responsesInputTokenCountEnabled: Boolean,
     baseUrl: String,
     secretMode: String,
     secretValue: String,
@@ -1724,6 +1738,7 @@ private fun createConnection(
             webSearchEnabled = webSearchEnabled,
             responsesStreamingEnabled = responsesStreamingEnabled,
             responsesStoredContinuationEnabled = responsesStoredContinuationEnabled,
+            responsesInputTokenCountEnabled = responsesInputTokenCountEnabled,
             executionTarget = executionTarget,
             httpSettings = httpSettings,
         )
@@ -2022,7 +2037,7 @@ private fun ModelConfigurationDialog(
                             value = counterConfigurationId,
                             options = listOf<AiModelConfiguration.Id?>(null) + configurations.filter { candidate ->
                                 candidate.enabled && candidate.id.value != id.trim() &&
-                                    connections.firstOrNull { it.id == candidate.connectionId }?.kind?.hasContextCountApi == true &&
+                                    connections.firstOrNull { it.id == candidate.connectionId }?.hasContextCountApi == true &&
                                     modelSpecs.any { spec -> spec.id == candidate.providerModelId && spec.limits.textGeneration != null &&
                                         spec.provider == connections.firstOrNull { it.id == candidate.connectionId }?.kind?.provider }
                             }.map { it.id },

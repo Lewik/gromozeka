@@ -420,7 +420,7 @@ class SdkHttpExecutionTest {
             val countBody = """{"object":"response.input_tokens","input_tokens":77}"""
             SdkHttpTestServer(countBody).use { server ->
                 val connection = api.connection(server.origin)
-                if (!connection.kind.hasContextCountApi) return@use
+                if (!connection.hasContextCountApi) return@use
                 val sources = Sources()
                 val rt = runtime(connection, sources)
                 assertEquals(AiContextInspection.Precision.ESTIMATE, rt.inspectContext(request(), allowProviderCount = false).precision)
@@ -434,7 +434,7 @@ class SdkHttpExecutionTest {
             }
             SdkHttpTestServer(listOf(SdkHttpTestServer.Reply(ERROR, 404))).use { server ->
                 val connection = api.connection(server.origin)
-                if (!connection.kind.hasContextCountApi) return@use
+                if (!connection.hasContextCountApi) return@use
                 assertFailsWith<AiCallException> { runtime(connection).inspectContext(request()) }
                 assertEquals(1, server.requests.size, "A failed enabled counter must not fall back to another API")
             }
