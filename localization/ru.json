@@ -8,6 +8,8 @@
     "ai.connection.responses_streaming_description": "Принимать ответ потоком внутри приложения; проверка и полный ответ не меняются.",
     "ai.connection.responses_stored_continuation": "Продолжение истории у провайдера",
     "ai.connection.responses_stored_continuation_description": "Хранить контекст у провайдера (store:true) и отправлять новые элементы истории с previous_response_id.",
+    "ai.connection.responses_input_token_count": "Подсчёт входных токенов Responses",
+    "ai.connection.responses_input_token_count_description": "Вызывать /responses/input_tokens для точного подсчёта контекста. Отключите для шлюзов, которые поддерживают Responses и компактификацию без этого endpoint.",
     "ai.compaction.proactive_threshold": "Порог прекомпактификации (токены)",
     "ai.compaction.proactive_hint": "Пустое значение отключает подготовку после ответа. Порог должен быть ниже блокирующего.",
     "chat.activity.compactionPreparing": "Подготовка компакта",

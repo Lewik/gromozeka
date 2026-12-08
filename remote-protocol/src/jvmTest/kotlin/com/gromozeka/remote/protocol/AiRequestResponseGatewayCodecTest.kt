@@ -51,8 +51,11 @@ class AiRequestResponseGatewayCodecTest {
     fun responsesOptionsAndContinuationScopeReachTheSelectedWorker() = runBlocking<Unit> {
         val fixture = TestHandler()
         val connection = (fixture.runtime.connection as AiConnection.OpenAiApi).copy(
-            responsesStreamingEnabled = true, responsesStoredContinuationEnabled = true,
-            executionTarget = AiExecutionTarget.Worker("worker-test"))
+            responsesStreamingEnabled = true,
+            responsesStoredContinuationEnabled = true,
+            responsesInputTokenCountEnabled = false,
+            executionTarget = AiExecutionTarget.Worker("worker-test"),
+        )
         val selected = fixture.runtime.copy(connection = connection)
         val scope = mapOf("userId" to "actor", "projectId" to "project", "conversationId" to "conversation",
             "threadId" to "branch", "agentDefinitionId" to "agent")

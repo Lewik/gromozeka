@@ -8,6 +8,8 @@
     "ai.connection.responses_streaming_description": "내부적으로 스트림을 수신합니다. 검증과 전체 응답은 변경되지 않습니다.",
     "ai.connection.responses_stored_continuation": "공급자에 저장된 대화 이어가기",
     "ai.connection.responses_stored_continuation_description": "공급자에 문맥을 저장하고(store:true) previous_response_id와 새 기록 항목을 전송합니다.",
+    "ai.connection.responses_input_token_count": "Responses 입력 토큰 계산",
+    "ai.connection.responses_input_token_count_description": "정확한 컨텍스트 계산을 위해 /responses/input_tokens를 호출합니다. 이 endpoint 없이 Responses와 압축을 지원하는 게이트웨이에서는 비활성화하세요.",
     "ai.compaction.proactive_threshold": "사전 압축 임계값(토큰)",
     "ai.compaction.proactive_hint": "비워 두면 응답 후 준비를 비활성화합니다. 차단 임계값보다 작아야 합니다.",
     "chat.activity.compactionPreparing": "압축 준비 중",

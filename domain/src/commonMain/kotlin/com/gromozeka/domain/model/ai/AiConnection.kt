@@ -166,6 +166,7 @@ sealed interface AiConnection {
         val responsesStoredContinuationEnabled: Boolean = false,
         override val executionTarget: AiExecutionTarget = AiExecutionTarget.Server,
         override val httpSettings: AiHttpSettings = AiHttpSettings(),
+        val responsesInputTokenCountEnabled: Boolean = true,
     ) : AiConnection, ConfigurableHttpAiConnection {
         override val kind = Kind.OPENAI_API
 

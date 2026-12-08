@@ -92,6 +92,8 @@ internal class OpenAiResponsesSdkRuntime(
     private val continuations: OpenAiResponsesContinuations,
     private val continuationSettingsIdentity: String? = null,
     private val quotaEnabled: Boolean,
+    private val tokenCountingMode: AiModelConfiguration.TokenCounting.Mode =
+        AiModelConfiguration.TokenCounting.Mode.CURRENT,
     generation: ModelGenerationPolicy = ModelGenerationPolicy(),
     override val tokenEstimator: AiRequestTokenEstimator,
     private val messageMapper: OpenAiResponsesMessageMapper = OpenAiResponsesMessageMapper(
@@ -143,21 +145,33 @@ internal class OpenAiResponsesSdkRuntime(
             client.async().responses().compact(ResponseCompactParams.builder().body(compactBody).build(),
                 com.openai.core.RequestOptions.builder().timeout(remaining).build())
         }
-        val compactedOutput = JsonArray(compacted.output().map {
-            Json.parseToJsonElement(jsonMapper().writeValueAsString(it))
-        })
-        val countBody = jsonMapper().readValue(JsonObject(mapOf(
-            "model" to JsonPrimitive(modelName),
-            "input" to compactedOutput,
-        )).toString(), InputTokenCountParams.Body::class.java)
-        val countOptions = options.copy(usagePurpose = "CONTEXT_COUNT")
-        val inputTokens = executor.call(countOptions) { client, remaining, _ ->
-            client.async().responses().inputTokens().count(
-                InputTokenCountParams.builder().body(countBody).build(),
-                com.openai.core.RequestOptions.builder().timeout(remaining).build(),
-            ).thenApply { Math.toIntExact(it.inputTokens()) }
+        val providerInputTokens = if (
+            provider.supportsProviderTokenCount &&
+            tokenCountingMode == AiModelConfiguration.TokenCounting.Mode.CURRENT
+        ) {
+            val compactedOutput = JsonArray(compacted.output().map {
+                Json.parseToJsonElement(jsonMapper().writeValueAsString(it))
+            })
+            val countBody = jsonMapper().readValue(JsonObject(mapOf(
+                "model" to JsonPrimitive(modelName),
+                "input" to compactedOutput,
+            )).toString(), InputTokenCountParams.Body::class.java)
+            val countOptions = options.copy(usagePurpose = "CONTEXT_COUNT")
+            executor.call(countOptions) { client, remaining, _ ->
+                client.async().responses().inputTokens().count(
+                    InputTokenCountParams.builder().body(countBody).build(),
+                    com.openai.core.RequestOptions.builder().timeout(remaining).build(),
+                ).thenApply { Math.toIntExact(it.inputTokens()) }
+            }
+        } else {
+            null
         }
-        return messageMapper.toCompactionResponse(compacted, request, inputTokens)
+        return messageMapper.toCompactionResponse(
+            compacted,
+            request,
+            providerInputTokens,
+            tokenEstimator::imageTokens,
+        )
     }
 
     override suspend fun call(request: AiRuntimeRequest): AiRuntimeResponse {
@@ -434,17 +448,28 @@ internal class OpenAiResponsesMessageMapper(
     fun toCompactionResponse(
         response: CompactedResponse,
         request: AiRuntimeRequest,
-        inputTokens: Int,
+        providerInputTokens: Int?,
+        imageTokens: (Conversation.Message.ImageDimensions?) -> Int,
     ): AiRuntimeResponse {
         val window = JsonArray(response.output().map { Json.parseToJsonElement(jsonMapper().writeValueAsString(it)) })
         validateCompactionWindow(window)
+        val stateWithoutMeasurement = OpenAiProviderStateTokenEstimate.attachImageDimensions(
+            JsonObject(mapOf("replay_window" to window)),
+            request,
+        )
+        val inputTokens = providerInputTokens ?: Math.addExact(
+            OpenAiProviderStateTokenEstimate.visibleReplayTokens(stateWithoutMeasurement, imageTokens),
+            Math.toIntExact(response.usage().outputTokens()),
+        )
+        val precision = if (providerInputTokens != null) {
+            OpenAiProviderStateTokenEstimate.MeasurementPrecision.PROVIDER_COUNT
+        } else {
+            OpenAiProviderStateTokenEstimate.MeasurementPrecision.LOCAL_ESTIMATE
+        }
         val state = OpenAiProviderStateTokenEstimate.attachInputTokenMeasurement(
-            OpenAiProviderStateTokenEstimate.attachImageDimensions(
-                JsonObject(mapOf("replay_window" to window)),
-                request,
-            ),
+            stateWithoutMeasurement,
             inputTokens,
-            OpenAiProviderStateTokenEstimate.MeasurementPrecision.PROVIDER_COUNT,
+            precision,
         )
         return AiRuntimeResponse(
             messages = listOf(AiAssistantMessage(listOf(ContextCompactionResult(

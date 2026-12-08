@@ -210,6 +210,50 @@ class OpenAiResponsesCompactionTest {
     }
 
     @Test
+    fun `native compact skips unavailable or disabled Responses token counting`() = runBlocking {
+        val retainedText = "x".repeat(4_000)
+        val retained = """{"type":"message","id":"retained","role":"assistant","status":"completed","content":[{"type":"output_text","text":"$retainedText","annotations":[]}]}"""
+        val cases = listOf(
+            false to AiModelConfiguration.TokenCounting.Mode.CURRENT,
+            true to AiModelConfiguration.TokenCounting.Mode.LOCAL,
+        )
+        for ((countEnabled, countMode) in cases) {
+            SdkHttpTestServer(compactedResponse(retained, COMPACT)).use { server ->
+                val backend = OpenAiSdkRuntimeBackend(
+                    OpenAiSdkClientFactory(Sources, httpClients),
+                    admission = TestAiAdmission(),
+                    responsesContinuations = OpenAiResponsesContinuations(),
+                )
+                val provider = RoutingAiRuntimeProvider(listOf(backend))
+                val resolved = resolved(
+                    connection("${server.origin}/api/llm", responsesInputTokenCountEnabled = countEnabled),
+                    tokenCountingMode = countMode,
+                )
+                val runtime = provider.getRuntime(resolved, null)
+                val original = request(listOf(text("old")))
+                val compacted = runtime.compact(
+                    original.copy(options = original.options.copy(usagePurpose = "CONTEXT_COMPACTION")),
+                )
+                val stored = persist(compacted)
+                val checkpoint = stored.single().content.single() as Compaction
+                val state = (checkpoint.payload as Compaction.Payload.OpaqueProviderState).state
+                val measurement = state.getValue("input_token_measurement").jsonObject
+                val continued = request(stored + text("continue"))
+                val inspection = runtime.inspectContext(
+                    continued,
+                    allowProviderCount = countMode == AiModelConfiguration.TokenCounting.Mode.CURRENT,
+                )
+
+                assertEquals(listOf("/api/llm/responses/compact"), server.requests.map { it.target })
+                assertTrue(measurement.getValue("tokens").jsonPrimitive.int > 1_000)
+                assertEquals("local_estimate", measurement.getValue("precision").jsonPrimitive.content)
+                assertEquals(AiContextInspection.Precision.ESTIMATE, inspection.precision)
+                assertTrue(inspection.nativeCompactionAvailable)
+            }
+        }
+    }
+
+    @Test
     fun `gateway sends retained reasoning on the next inference and the next standalone compact`() = runBlocking {
         fun reasoning(id: String) = """{"type":"reasoning","id":"$id","summary":[],"encrypted_content":"encrypted-$id"}"""
         val first = reasoning("rs_first")
@@ -312,12 +356,28 @@ class OpenAiResponsesCompactionTest {
 
     private fun toolResult() = text("result").copy(content = listOf(ContentItem.ToolResult(ContentItem.ToolCall.Id("tool-1"), "lookup", listOf(ContentItem.ToolResult.Data.Text("found")))))
 
-    private fun connection(baseUrl: String) = AiConnection.OpenAiApi(AiConnection.Id(CONNECTION), "Gateway Responses", enabled = true,
-        baseUrl = baseUrl, apiKey = SecretRef.Inline(TOKEN), httpSettings = AiHttpSettings(noProxy = listOf("*")))
+    private fun connection(
+        baseUrl: String,
+        responsesInputTokenCountEnabled: Boolean = true,
+    ) = AiConnection.OpenAiApi(
+        AiConnection.Id(CONNECTION),
+        "Gateway Responses",
+        enabled = true,
+        baseUrl = baseUrl,
+        apiKey = SecretRef.Inline(TOKEN),
+        responsesInputTokenCountEnabled = responsesInputTokenCountEnabled,
+        httpSettings = AiHttpSettings(noProxy = listOf("*")),
+    )
 
-    private fun resolved(connection: AiConnection) = ResolvedAiRuntime(connection,
+    private fun resolved(
+        connection: AiConnection,
+        tokenCountingMode: AiModelConfiguration.TokenCounting.Mode = AiModelConfiguration.TokenCounting.Mode.CURRENT,
+    ) = ResolvedAiRuntime(connection,
         AiModelConfiguration(AiModelConfiguration.Id("configuration"), connection.id, MODEL, "Gateway model",
-            defaultParameters = AiModelConfiguration.DefaultParameters(timeoutSeconds = 10)),
+            defaultParameters = AiModelConfiguration.DefaultParameters(timeoutSeconds = 10),
+            compaction = AiModelConfiguration.Compaction(
+                tokenCounting = AiModelConfiguration.TokenCounting(tokenCountingMode),
+            )),
         AiModelSpec(
             MODEL,
             connection.kind.provider,

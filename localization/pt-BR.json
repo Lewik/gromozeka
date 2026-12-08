@@ -8,6 +8,8 @@
     "ai.connection.responses_streaming_description": "Receber o fluxo internamente; a validação e a resposta completa não mudam.",
     "ai.connection.responses_stored_continuation": "Continuação armazenada no provedor",
     "ai.connection.responses_stored_continuation_description": "Armazenar o contexto no provedor (store:true) e enviar novos itens do histórico com previous_response_id.",
+    "ai.connection.responses_input_token_count": "Contagem de tokens de entrada do Responses",
+    "ai.connection.responses_input_token_count_description": "Chamar /responses/input_tokens para uma contagem exata do contexto. Desative para gateways que oferecem Responses e compactação sem esse endpoint.",
     "ai.compaction.proactive_threshold": "Limite de compactação antecipada (tokens)",
     "ai.compaction.proactive_hint": "Vazio desativa a preparação após as respostas. Deve ser inferior ao limite de bloqueio.",
     "chat.activity.compactionPreparing": "Preparando compactação",

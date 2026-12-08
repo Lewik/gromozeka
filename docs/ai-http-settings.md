@@ -175,8 +175,10 @@ Server and Workers require a coordinated upgrade.
 
 The executor is selected before execution:
 
-- OpenAI API Responses: `/responses/input_tokens` counts fresh/invalidated contexts when selected, and
-  `/responses/compact` returns a complete native replay window. Its order and
+- OpenAI API Responses: `/responses/input_tokens` counts fresh/invalidated contexts
+  when selected and declared available by the connection. Gateways without that
+  endpoint use an explicit local replay-window estimate informed by compact output
+  usage. `/responses/compact` returns a complete native replay window. Its order and
   encrypted items are preserved. Compact-only requests omit `instructions` to
   avoid invalidating subsequent preserved reasoning; ordinary generation still
   receives its instructions. Ordinary `/responses` calls remain stateless
@@ -363,24 +365,38 @@ Subscription WebSocket and Bedrock transports are separate and unchanged. Connec
 pooling itself does not enable SSE, `store`, `previous_response_id`, or provider-side
 conversation state; those are independent opt-in settings described below.
 
-## Responses streaming and stored continuation
+## Responses streaming, stored continuation and token counting
 
-`OPENAI_API` connections have two independent opt-in options, both false by default:
+`OPENAI_API` connections have independent Responses protocol options:
 
 ```json
 {
   "responsesStreamingEnabled": true,
-  "responsesStoredContinuationEnabled": true
+  "responsesStoredContinuationEnabled": true,
+  "responsesInputTokenCountEnabled": false
 }
 ```
 
-These are Responses protocol settings, not `httpSettings`. They work with the
-ordinary native API and compatible Responses gateways such as TrueFoundry.
-They do not change Chat Completions, Anthropic, Bedrock or subscription WebSocket.
-No production connection is enabled automatically.
+Streaming and stored continuation are opt-in and default to false. Input-token
+counting defaults to true for the native OpenAI API contract, including existing
+serialized connections that do not contain this field. Disable it explicitly for
+gateways such as TrueFoundry that support `/responses` and
+`/responses/compact` without exposing `/responses/input_tokens`. This capability
+controls both preflight provider counts and the exact retained-window count after
+standalone compaction. When it is disabled, `CURRENT` uses the local counting path,
+and standalone native compaction records an explicit local estimate combining
+visible replay items with the compact response's `output_tokens`, instead of calling
+an unavailable endpoint. `LOCAL` never calls the endpoint even when the
+connection declares it. Gateway protocol
+**42** carries this capability to Worker execution; update Server and Workers together.
 
-Official SIWC always uses streaming with `store=false`; it does not expose either
-setting. Its fixed endpoint and OAuth transport also do not inherit configurable
+These are Responses protocol settings, not `httpSettings`. They do not change Chat
+Completions, Anthropic, Bedrock or subscription WebSocket. No production connection
+is enabled automatically, and endpoint failures never silently change a declared
+capability.
+
+Official SIWC always uses streaming with `store=false`; it does not expose these
+settings. Its fixed endpoint and OAuth transport also do not inherit configurable
 API-key HTTP headers, proxy or retry settings from `OPENAI_API`.
 
 With streaming enabled, the installed SDK consumes SSE internally and returns the

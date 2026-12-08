@@ -89,7 +89,7 @@ data class AiCatalog(
                     require(counter != null && counter.enabled && modelSpecFor(counter)?.limits?.textGeneration != null) {
                         "Token counting references a missing, disabled or non-text configuration: ${counterId.value}"
                     }
-                    require(connectionFor(counter)?.kind?.hasContextCountApi == true) {
+                    require(connectionFor(counter)?.hasContextCountApi == true) {
                         "The selected token counter has no count API: ${counterId.value}"
                     }
                 }
