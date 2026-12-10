@@ -30,7 +30,7 @@ fun normalizeNestedMarkdownFences(markdown: String): String {
             continue
         }
 
-        var nestedDepth = 0
+        val nestedOpeningLengths = mutableListOf<Int>()
         var maximumNestedLength = 0
         var closingIndex = -1
         var index = openingIndex + 1
@@ -38,12 +38,14 @@ fun normalizeNestedMarkdownFences(markdown: String): String {
             val fence = parseBacktickFence(lines[index])
             if (fence != null) {
                 if (fence.info.isNotEmpty()) {
-                    nestedDepth += 1
+                    nestedOpeningLengths += fence.length
                     maximumNestedLength = maxOf(maximumNestedLength, fence.length)
-                } else if (nestedDepth > 0) {
+                } else if (nestedOpeningLengths.isNotEmpty()) {
                     maximumNestedLength = maxOf(maximumNestedLength, fence.length)
-                    nestedDepth -= 1
-                } else {
+                    if (fence.length >= nestedOpeningLengths.last()) {
+                        nestedOpeningLengths.removeAt(nestedOpeningLengths.lastIndex)
+                    }
+                } else if (fence.length >= opening.length) {
                     closingIndex = index
                     break
                 }

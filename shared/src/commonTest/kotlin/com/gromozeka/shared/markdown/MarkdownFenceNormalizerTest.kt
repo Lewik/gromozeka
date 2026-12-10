@@ -76,6 +76,14 @@ class MarkdownFenceNormalizerTest {
     }
 
     @Test
+    fun `short bare fence inside a longer nested fence does not close it`() {
+        val source = "```markdown\n````kotlin\n```\n````\n```\nAfter"
+        val expected = "`````markdown\n````kotlin\n```\n````\n`````\nAfter"
+
+        assertEquals(expected, normalizeNestedMarkdownFences(source))
+    }
+
+    @Test
     fun `preserves CRLF and a trailing newline while widening delimiters`() {
         val source = "```markdown\r\n```kotlin\r\nval value = 1\r\n```\r\n```\r\n"
         val expected = "````markdown\r\n```kotlin\r\nval value = 1\r\n```\r\n````\r\n"
