@@ -63,6 +63,15 @@ class CopyableMarkdownBlockTest {
     }
 
     @Test
+    fun copyableBlockKeepsNestedMarkdownFencesInTheCopiedBody() {
+        verifyCopyableBlock(
+            width = 390,
+            height = 844,
+            code = "# Guide\n```kotlin\nval value = 1\n```\nAfter the example.",
+        )
+    }
+
+    @Test
     fun desktopBlockWrapsLongLinesAndCopiesOriginalText() {
         verifyCopyableBlock(width = 1280, height = 800, code = longCode, expectWrapping = true)
     }

@@ -161,6 +161,30 @@ class GromozekaMarkdownRenderingTest {
     }
 
     @Test
+    fun malformedOuterFenceKeepsNestedMarkdownCodeAndFollowingProseTogether() = runDesktopComposeUiTest {
+        val source = """
+            ```markdown
+            # Guide
+            ```kotlin
+            val value = 1
+            ```
+            Still inside the Markdown document.
+            ```
+            After **bold** text.
+        """.trimIndent()
+        setContent {
+            CompositionLocalProvider(LocalInspectionMode provides true) {
+                GromozekaTheme { GromozekaMarkdown(source) }
+            }
+        }
+
+        onNodeWithText("# Guide", substring = true).assertExists()
+        onNodeWithText("val value = 1", substring = true).assertExists()
+        onNodeWithText("Still inside the Markdown document.", substring = true).assertExists()
+        onNodeWithText("After bold text.").assertExists()
+    }
+
+    @Test
     fun asynchronousHighlighterExceptionDoesNotEscapeTheConversation() = runDesktopComposeUiTest {
         val calls = AtomicInteger()
         val highlighter = CodeHighlightBoundary { _, _, _ ->

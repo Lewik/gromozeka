@@ -22,6 +22,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.gromozeka.shared.markdown.normalizeNestedMarkdownFences
 import com.mikepenz.markdown.compose.LocalMarkdownColors
 import com.mikepenz.markdown.compose.LocalMarkdownDimens
 import com.mikepenz.markdown.compose.LocalMarkdownPadding
@@ -101,7 +102,7 @@ internal fun parseMarkdownForPresentation(
     parser: MarkdownParserBoundary = DefaultMarkdownParser,
     onFailure: (String, Int, Exception) -> Unit = ::reportMarkdownFailure,
 ): State = try {
-    parser.parse(content).also { state ->
+    parser.parse(normalizeNestedMarkdownFences(content)).also { state ->
         // The upstream parser catches Throwable. Restore cancellation/fatal-error semantics here.
         if (state is State.Error) throw state.result
         if (state is State.Success) validateMarkdownNode(state.node, state.content.length)

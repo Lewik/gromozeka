@@ -29,6 +29,26 @@ class TelegramRenderingTest {
         assertTrue(chunks.all { it.contains("language-kotlin") })
     }
 
+    @Test fun `malformed outer fence keeps nested Markdown code and following formatting`() {
+        val source = """
+            ```markdown
+            # Guide
+            ```kotlin
+            val value = 1
+            ```
+            Still inside the Markdown document.
+            ```
+            After **bold** text.
+        """.trimIndent()
+        val html = TelegramMarkdown.render(source).single()
+
+        assertTrue(html.contains("<pre><code class=\"language-markdown\">"))
+        assertTrue(html.contains("```kotlin"))
+        assertTrue(html.contains("Still inside the Markdown document."))
+        assertTrue(html.contains("After <b>bold</b> text."))
+        assertValidHtml(html)
+    }
+
     @Test fun `unsafe links are plain text and nested quotes are flattened`() {
         val html = TelegramMarkdown.render("[unsafe](javascript:alert)\n\n> Outer\n> > Inner").single()
         assertFalse(html.contains("href")); assertEquals(1, Regex("<blockquote>").findAll(html).count())

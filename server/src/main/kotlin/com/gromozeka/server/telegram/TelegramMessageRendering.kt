@@ -2,6 +2,7 @@ package com.gromozeka.server.telegram
 
 import com.gromozeka.domain.model.*
 import com.gromozeka.shared.localization.*
+import com.gromozeka.shared.markdown.normalizeNestedMarkdownFences
 import org.commonmark.node.*
 import org.commonmark.parser.Parser
 
@@ -100,7 +101,7 @@ internal object TelegramMarkdown {
                 else -> content()
             }
         }
-        render(parser.parse(markdown))
+        render(parser.parse(normalizeNestedMarkdownFences(markdown)))
         if (footer.isNotBlank()) output.text(footer)
         if (expandableText.isNotBlank()) {
             output.text("\n")
