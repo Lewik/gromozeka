@@ -84,6 +84,14 @@ class MarkdownFenceNormalizerTest {
     }
 
     @Test
+    fun `info fence inside an active nested fence remains literal content`() {
+        val source = "```markdown\n````kotlin\n```json\n````\n```\nAfter"
+        val expected = "`````markdown\n````kotlin\n```json\n````\n`````\nAfter"
+
+        assertEquals(expected, normalizeNestedMarkdownFences(source))
+    }
+
+    @Test
     fun `preserves CRLF and a trailing newline while widening delimiters`() {
         val source = "```markdown\r\n```kotlin\r\nval value = 1\r\n```\r\n```\r\n"
         val expected = "````markdown\r\n```kotlin\r\nval value = 1\r\n```\r\n````\r\n"
