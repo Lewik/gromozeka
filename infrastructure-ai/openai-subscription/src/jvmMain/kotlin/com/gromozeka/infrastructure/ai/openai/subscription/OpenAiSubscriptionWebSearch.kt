@@ -100,6 +100,7 @@ class OpenAiSubscriptionWebSearch(private val client: OpenAiSubscriptionResponse
             providerMetadata = mapOf(
                 "provider" to AiConnection.Kind.OPENAI_SUBSCRIPTION.name,
                 "connectionId" to connectionId,
+                "modelConfigurationId" to configuration.id.value,
                 "model" to modelName,
                 "conversationKey" to conversationKey,
             ),

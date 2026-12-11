@@ -88,6 +88,7 @@ class OpenAiSubscriptionWebSearchTest {
             val result = assertNotNull(search.executePending(request(history), session, "conversation", testModelConfiguration(connectionId, model), true))
             val toolResult = result.messages.single().content.single() as ContentItem.ToolResult
             assertEquals(output, (toolResult.result.single() as ContentItem.ToolResult.Data.Text).content)
+            assertEquals("configuration", result.providerMetadata["modelConfigurationId"])
             history += persisted(result)
             assertEquals(1, calls.size)
             assertEquals("conversation", calls.single()["id"]?.jsonPrimitive?.content)
