@@ -49,6 +49,29 @@ class TelegramRenderingTest {
         assertValidHtml(html)
     }
 
+    @Test fun `literal tilde and HTML blocks keep backtick examples unchanged`() {
+        val nestedExample = "```markdown\n```kotlin\nx\n```\n```"
+        val tilde = TelegramMarkdown.render("~~~text\n$nestedExample\n~~~").single()
+        val html = TelegramMarkdown.render("<pre>\n$nestedExample\n</pre>").single()
+
+        assertTrue(tilde.contains("```markdown")); assertFalse(tilde.contains("````markdown"))
+        assertTrue(html.contains("```markdown")); assertFalse(html.contains("````markdown"))
+        assertTrue(html.contains("&lt;pre&gt;")); assertValidHtml(tilde); assertValidHtml(html)
+    }
+
+    @Test fun `malformed Markdown containers are repaired inside quotes and lists`() {
+        val quote = TelegramMarkdown.render(
+            "> ```markdown\n> before\n> ```kotlin\n> x\n> ```\n> after\n> ```",
+        ).single()
+        val list = TelegramMarkdown.render(
+            "- ```markdown\n  ```json\n  {}\n  ```\n  ```",
+        ).single()
+
+        assertEquals(1, Regex("<pre>").findAll(quote).count()); assertTrue(quote.contains("<blockquote>"))
+        assertEquals(1, Regex("<pre>").findAll(list).count()); assertTrue(list.contains("• "))
+        assertValidHtml(quote); assertValidHtml(list)
+    }
+
     @Test fun `unsafe links are plain text and nested quotes are flattened`() {
         val html = TelegramMarkdown.render("[unsafe](javascript:alert)\n\n> Outer\n> > Inner").single()
         assertFalse(html.contains("href")); assertEquals(1, Regex("<blockquote>").findAll(html).count())
