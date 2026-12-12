@@ -7,6 +7,7 @@ import dev.snipme.highlights.model.BoldHighlight
 import dev.snipme.highlights.model.ColorHighlight
 import dev.snipme.highlights.model.PhraseLocation
 import kotlinx.coroutines.CancellationException
+import org.intellij.markdown.MarkdownElementTypes
 import org.intellij.markdown.ast.ASTNode
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -129,6 +130,23 @@ class MarkdownRenderingSafetyTest {
         assertSame(valid, parseMarkdownForPresentation(source, MarkdownParserBoundary { valid }) { _, _, _ ->
             error("Valid AST must remain usable")
         })
+    }
+
+    @Test
+    fun parserBoundaryPreservesLiteralBlocksAndRepairsBlockquoteContainers() {
+        val literal = "~~~text\n```markdown\n```kotlin\nx\n```\n```\n~~~"
+        var parsedLiteral: String? = null
+        parseMarkdownForPresentation(literal, MarkdownParserBoundary { source ->
+            parsedLiteral = source
+            parseMarkdown(source)
+        }) { _, _, error -> throw error }
+        assertEquals(literal, parsedLiteral)
+
+        val quote = "> ```markdown\n> before\n> ```kotlin\n> x\n> ```\n> after\n> ```"
+        val state = assertIs<State.Success>(parseMarkdownForPresentation(quote))
+        val blockQuote = state.node.children.single { it.type == MarkdownElementTypes.BLOCK_QUOTE }
+        assertEquals(1, blockQuote.children.count { it.type == MarkdownElementTypes.CODE_FENCE })
+        assertFalse(blockQuote.children.any { it.type == MarkdownElementTypes.PARAGRAPH })
     }
 
     @Test

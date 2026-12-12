@@ -63,6 +63,25 @@ class CopyableMarkdownBlockTest {
     }
 
     @Test
+    fun copyableBlockKeepsNestedMarkdownFencesInTheCopiedBody() {
+        verifyCopyableBlock(
+            width = 390,
+            height = 844,
+            code = "# Guide\n```kotlin\nval value = 1\n```\nAfter the example.",
+        )
+    }
+
+    @Test
+    fun tildeCopyableBlockKeepsLiteralBacktickExamplesUnchanged() {
+        verifyCopyableBlock(
+            width = 390,
+            height = 844,
+            fence = "~~~",
+            code = "```markdown\n```kotlin\nval value = 1\n```\n```",
+        )
+    }
+
+    @Test
     fun desktopBlockWrapsLongLinesAndCopiesOriginalText() {
         verifyCopyableBlock(width = 1280, height = 800, code = longCode, expectWrapping = true)
     }
@@ -85,6 +104,7 @@ class CopyableMarkdownBlockTest {
         height: Int,
         failHighlighting: Boolean = false,
         code: String = "./gradlew migrate",
+        fence: String = "```",
         expectWrapping: Boolean = false,
     ) = runDesktopComposeUiTest(
         width = width,
@@ -99,7 +119,7 @@ class CopyableMarkdownBlockTest {
                 LocalInspectionMode provides true, LocalCodeHighlightBoundary provides highlighter) {
                 MaterialTheme {
                     GromozekaMarkdown(
-                        content = "```gromozeka-copy label=\"Run migration\" icon=\"terminal\" language=\"bash\"\n$code\n```",
+                        content = "${fence}gromozeka-copy label=\"Run migration\" icon=\"terminal\" language=\"bash\"\n$code\n$fence",
                     )
                 }
             }
