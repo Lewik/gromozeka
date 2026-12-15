@@ -463,11 +463,22 @@ blocks so text from different people is not merged into one translatable passage
 Sentence punctuation closes a final segment; an eight-second safety threshold waits
 for the next word boundary and therefore never splits a Soniox subword token.
 
-The provider keeps the API key on the Server, sends periodic keepalives, drains the
-WebSocket with an empty text frame on Stop, and waits for Soniox's `finished` response.
-A single stream supports up to 300 minutes according to the provider contract; longer
-meetings still require a future planned handoff. Realtime speaker labels can change
-while provisional and are bound only when final tokens arrive.
+The provider keeps the API key on the Server and enables Soniox stream reconnect.
+Application-level pings detect a silently lost connection and acknowledge the numbered
+audio journal. A replacement WebSocket presents the provider's reconnect token and last
+received response sequence, suppresses replayed responses by `seq`, and resends only
+messages after Soniox's `last_request`. Incoming PCM remains in a duration-bounded
+20-second journal during the handoff; exhausting that bound fails the stage explicitly
+instead of silently losing audio. Stop is a numbered empty text frame and remains
+reconnectable until Soniox returns `finished`.
+
+A successful handoff preserves the same provider stream, transcript, language state and
+speaker identities. If its reconnect window closes or the provider refuses the handoff,
+the existing Live recovery starts a new stage and marks the resulting source gap. A
+single Soniox stream supports up to 300 minutes according to the provider contract;
+reconnect does not reset that limit, so longer meetings still require a future planned
+handoff. Realtime speaker labels can change while provisional and are bound only when
+final tokens arrive.
 
 Live 2 can also enable Soniox's native one-way speech translation for one target
 language on the same WebSocket. The original and translated token chunks remain
