@@ -62,6 +62,7 @@ class SonioxLiveTranscriptionProviderTest {
         assertEquals("true", request.getValue("enable_language_identification").jsonPrimitive.content)
         assertEquals("true", request.getValue("enable_speaker_diarization").jsonPrimitive.content)
         assertEquals("false", request.getValue("enable_endpoint_detection").jsonPrimitive.content)
+        assertEquals("true", request.getValue("enable_reconnect").jsonPrimitive.content)
         val translation = request.getValue("translation").jsonObject
         assertEquals("one_way", translation.getValue("type").jsonPrimitive.content)
         assertEquals("ru", translation.getValue("target_language").jsonPrimitive.content)

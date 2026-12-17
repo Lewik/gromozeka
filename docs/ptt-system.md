@@ -135,7 +135,10 @@ Realtime PTT uses an enabled Server-targeted OpenAI or Soniox model with the
 `REALTIME_TRANSCRIPTION` capability. OpenAI and Soniox use their realtime WebSocket
 transcription contracts; ordinary PTT requests one complete result and does not expose
 provider partials in the composer. Graceful Stop drains pending finals, while Cancel
-terminates the provider session without a transcript.
+terminates the provider session without a transcript. Soniox keeps one logical provider
+stream across transient WebSocket loss by replaying only provider-unacknowledged PCM;
+if that bounded reconnect fails, the phrase fails explicitly rather than returning a
+truncated transcript.
 
 Finite configured-model transcription is provider-specific. OpenAI uploads the complete
 WAV through its transcription API. Soniox uploads the WAV through its Files API,
