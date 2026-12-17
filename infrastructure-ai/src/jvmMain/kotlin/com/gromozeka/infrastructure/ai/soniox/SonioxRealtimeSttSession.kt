@@ -5,6 +5,7 @@ import java.net.URI
 import java.net.http.WebSocket
 import java.net.http.WebSocketHandshakeException
 import java.nio.ByteBuffer
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -21,6 +22,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -66,18 +68,23 @@ internal class SonioxRealtimeSttSession(
     private val writeMutex = Mutex()
     private val closed = AtomicBoolean(false)
     private val finishingInput = AtomicBoolean(false)
+    private val terminalResponseReceived = AtomicBoolean(false)
     private val finished = CompletableDeferred<Unit>()
     private val reconnectNegotiated = CompletableDeferred<Unit>()
     private val failure = AtomicReference<Exception?>(null)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val responseChannel = Channel<SonioxRealtimeResponse>(128)
     private val reconnectState = SonioxReconnectState(configuration.idleTimeoutMillis * 1_000_000L)
     private val pingIntervalMillis = timing.pingIntervalMillis
         ?: minOf(configuration.idleTimeoutMillis / 4L, 2_000L)
     private var pingJob: Job? = null
     private var reconnectJob: Job? = null
+    private var responseDeliveryJob: Job? = null
     private var generation = 0L
+    private var connectingConnection: ConnectionState? = null
     private var activeConnection: ConnectionState? = null
     private var attemptConnection: ConnectionState? = null
+    private var reconnectCheckpoint: ReconnectCheckpoint? = null
     private var inboundGeneration = 0L
     private var currentAttemptGeneration: Long? = null
     private var reconnecting = false
@@ -106,9 +113,10 @@ internal class SonioxRealtimeSttSession(
             }
         }
         if (!adopted) {
-            connection.socket?.abort()
+            connection.abort()
             throw CancellationException("Soniox realtime session was closed during startup")
         }
+        startResponseDelivery()
         try {
             sendText(connection, configuration.startRequest())
             withTimeout(timing.initialReconnectTimeoutMillis) { reconnectNegotiated.await() }
@@ -123,7 +131,7 @@ internal class SonioxRealtimeSttSession(
             fail(actual)
             throw actual
         } catch (error: CancellationException) {
-            connection.socket?.abort()
+            connection.abort()
             throw error
         } catch (error: Exception) {
             val actual = failure.get() ?: connectionFailure("Soniox realtime startup failed", error)
@@ -172,19 +180,31 @@ internal class SonioxRealtimeSttSession(
         val cancellation = CancellationException("Soniox realtime session was closed")
         reconnectNegotiated.cancel(cancellation)
         finished.cancel(cancellation)
+        responseChannel.close(cancellation)
+        val checkpoint = synchronized(stateLock) {
+            reconnectCheckpoint.also { reconnectCheckpoint = null }
+        }
+        checkpoint?.completion?.cancel(cancellation)
         pingJob?.cancelAndJoin()
         reconnectJob?.cancelAndJoin()
+        responseDeliveryJob?.cancelAndJoin()
         scope.cancel()
         val connections = synchronized(stateLock) {
-            listOfNotNull(activeConnection, attemptConnection).distinctBy(ConnectionState::generation).also {
-                activeConnection = null
-                attemptConnection = null
-                inboundGeneration = 0
-                currentAttemptGeneration = null
-            }
+            listOfNotNull(connectingConnection, activeConnection, attemptConnection)
+                .distinctBy(ConnectionState::generation).also {
+                    connectingConnection = null
+                    activeConnection = null
+                    attemptConnection = null
+                    inboundGeneration = 0
+                    currentAttemptGeneration = null
+                }
         }
         connections.forEach { connection ->
-            val socket = connection.socket ?: return@forEach
+            val socket = connection.socket
+            if (socket == null) {
+                connection.abort()
+                return@forEach
+            }
             try {
                 withContext(Dispatchers.IO) {
                     socket.sendClose(WebSocket.NORMAL_CLOSURE, "stopped").get(2, TimeUnit.SECONDS)
@@ -192,7 +212,7 @@ internal class SonioxRealtimeSttSession(
             } catch (_: Exception) {
                 // Closing is best effort after the explicit Soniox drain or failure.
             } finally {
-                socket.abort()
+                connection.abort()
             }
         }
     }
@@ -217,10 +237,26 @@ internal class SonioxRealtimeSttSession(
         }
     }
 
+    private fun startResponseDelivery() {
+        check(responseDeliveryJob == null) { "Soniox response delivery already started" }
+        responseDeliveryJob = scope.launch {
+            try {
+                for (response in responseChannel) {
+                    onResponse(response)
+                    if (response.finished) finished.complete(Unit)
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                fail(error)
+            }
+        }
+    }
+
     private fun startPingLoop() {
         pingJob = scope.launch {
             try {
-                while (isActive && !closed.get() && !finished.isCompleted) {
+                while (isActive && !closed.get() && !terminalResponseReceived.get()) {
                     delay(pingIntervalMillis)
                     val overdue = synchronized(stateLock) {
                         activeConnection?.takeIf {
@@ -265,31 +301,37 @@ internal class SonioxRealtimeSttSession(
     }
 
     private fun connectionLost(connection: ConnectionState, cause: Exception) {
-        connection.lost.set(true)
-        connection.socket?.abort()
-        if (closed.get() || finished.isCompleted || failure.get() != null) return
+        connection.abort()
+        if (closed.get() || terminalResponseReceived.get() || failure.get() != null) return
         var startReconnect = false
         var terminalFailure: Exception? = null
+        var checkpoint: ReconnectCheckpoint? = null
         synchronized(stateLock) {
             val relevant = connection.generation == inboundGeneration ||
+                connection.generation == connectingConnection?.generation ||
                 connection.generation == activeConnection?.generation ||
                 connection.generation == currentAttemptGeneration
             if (!relevant) return
+            checkpoint = reconnectCheckpoint?.takeIf { it.generation == connection.generation }
+            if (checkpoint != null) reconnectCheckpoint = null
+            if (connectingConnection?.generation == connection.generation) connectingConnection = null
             if (activeConnection?.generation == connection.generation) activeConnection = null
             if (inboundGeneration == connection.generation) inboundGeneration = 0
-            if (reconnecting) return
-            try {
-                reconnectState.prepareReconnect()
-                reconnecting = true
-                startReconnect = true
-            } catch (error: Exception) {
-                terminalFailure = LiveTranscriptionException(
-                    "Soniox realtime connection was interrupted before reconnect was available",
-                    retryable = true,
-                    cause = cause,
-                )
+            if (!reconnecting) {
+                try {
+                    reconnectState.prepareReconnect()
+                    reconnecting = true
+                    startReconnect = true
+                } catch (error: Exception) {
+                    terminalFailure = LiveTranscriptionException(
+                        "Soniox realtime connection was interrupted before reconnect was available",
+                        retryable = true,
+                        cause = cause,
+                    )
+                }
             }
         }
+        checkpoint?.completion?.completeExceptionally(cause)
         terminalFailure?.let(::fail)
         if (!startReconnect) return
         log.warn(cause) { "Soniox realtime connection was interrupted; reconnecting the same stream" }
@@ -301,7 +343,7 @@ internal class SonioxRealtimeSttSession(
     private suspend fun reconnectLoop(initialCause: Exception) {
         var lastError: Exception = initialCause
         var retryDelayMillis = timing.retryDelayMillis
-        while (scope.isActive && !closed.get() && !finished.isCompleted && failure.get() == null) {
+        while (scope.isActive && !closed.get() && !terminalResponseReceived.get() && failure.get() == null) {
             val snapshot = try {
                 synchronized(stateLock) {
                     if (reconnectState.reconnectAttemptSucceededWithoutResponse() >= SONIOX_MAX_SILENT_RECONNECTS) {
@@ -372,12 +414,29 @@ internal class SonioxRealtimeSttSession(
                         reconnectState.unconfirmedMessages()
                     }
                     messages.forEach { sendPayload(connection, it.payload) }
-                    synchronized(stateLock) {
+                    val checkpoint = synchronized(stateLock) {
                         check(currentAttemptGeneration == connection.generation) {
                             "Soniox reconnect attempt ownership changed"
                         }
                         check(!connection.lost.get()) {
                             "Soniox reconnect connection was lost while resending audio"
+                        }
+                        val ping = reconnectState.nextPing(System.nanoTime())
+                        val completion = CompletableDeferred<Unit>()
+                        reconnectCheckpoint = ReconnectCheckpoint(connection.generation, ping.id, completion)
+                        ping to completion
+                    }
+                    sendText(connection, checkpoint.first.payload)
+                    withTimeout(pingIntervalMillis) { checkpoint.second.await() }
+                    synchronized(stateLock) {
+                        check(currentAttemptGeneration == connection.generation) {
+                            "Soniox reconnect attempt ownership changed"
+                        }
+                        check(!connection.lost.get()) {
+                            "Soniox reconnect connection was lost before acknowledging resent audio"
+                        }
+                        check(reconnectCheckpoint == null) {
+                            "Soniox reconnect checkpoint was not acknowledged"
                         }
                         activeConnection = connection
                         attemptConnection = null
@@ -403,14 +462,17 @@ internal class SonioxRealtimeSttSession(
                     return
                 }
                 lastError = actual
-                connection.lost.set(true)
-                connection.socket?.abort()
-                synchronized(stateLock) {
+                connection.abort()
+                val checkpoint = synchronized(stateLock) {
+                    val owned = reconnectCheckpoint?.takeIf { it.generation == connection.generation }
+                    if (owned != null) reconnectCheckpoint = null
                     if (activeConnection?.generation == connection.generation) activeConnection = null
                     if (attemptConnection?.generation == connection.generation) attemptConnection = null
                     if (currentAttemptGeneration == connection.generation) currentAttemptGeneration = null
                     if (inboundGeneration == connection.generation) inboundGeneration = 0
+                    owned
                 }
+                checkpoint?.completion?.completeExceptionally(actual)
                 delayBeforeReconnectRetry(retryDelayMillis, snapshot.deadlineNanos)
                 retryDelayMillis = minOf(retryDelayMillis * 2, 2_000L)
             }
@@ -448,17 +510,33 @@ internal class SonioxRealtimeSttSession(
             initiallyAccepted = initiallyAccepted,
             reconnectReply = reconnectReply,
         )
-        val builder = httpClient.newWebSocketBuilder()
-        configuration.requestHeaders().forEach { (name, value) -> builder.header(name, value) }
-        val socket = runInterruptible(Dispatchers.IO) {
-            builder.buildAsync(endpoint, Listener(connection)).get(timeoutMillis, TimeUnit.MILLISECONDS)
+        synchronized(stateLock) {
+            check(connectingConnection == null) { "Soniox WebSocket connection attempt already exists" }
+            connectingConnection = connection
         }
-        connection.socket = socket
-        if (connection.lost.get()) {
-            socket.abort()
-            throw LiveTranscriptionException("Soniox realtime connection closed during startup", retryable = true)
+        try {
+            val builder = httpClient.newWebSocketBuilder()
+            configuration.requestHeaders().forEach { (name, value) -> builder.header(name, value) }
+            val handshake = builder.buildAsync(endpoint, Listener(connection))
+            connection.handshake = handshake
+            val socket = runInterruptible(Dispatchers.IO) {
+                handshake.get(timeoutMillis, TimeUnit.MILLISECONDS)
+            }
+            connection.socket = socket
+            if (closed.get() || connection.lost.get()) {
+                connection.abort()
+                throw LiveTranscriptionException("Soniox realtime connection closed during startup", retryable = true)
+            }
+            return connection
+        } catch (error: Exception) {
+            connection.abort()
+            throw error
+        } finally {
+            connection.handshake = null
+            synchronized(stateLock) {
+                if (connectingConnection?.generation == connection.generation) connectingConnection = null
+            }
         }
-        return connection
     }
 
     private suspend fun sendPayload(connection: ConnectionState, payload: SonioxOutboundMessage) {
@@ -502,8 +580,15 @@ internal class SonioxRealtimeSttSession(
                 }
                 reconnectNegotiated.complete(Unit)
             }
-            "pong" -> synchronized(stateLock) {
-                if (connection.generation == inboundGeneration) reconnectState.acceptPong(response.id, now)
+            "pong" -> {
+                val checkpoint = synchronized(stateLock) {
+                    if (connection.generation != inboundGeneration) return@synchronized null
+                    reconnectState.acceptPong(response.id, now)
+                    reconnectCheckpoint?.takeIf {
+                        it.generation == connection.generation && it.pingId == response.id
+                    }?.also { reconnectCheckpoint = null }
+                }
+                checkpoint?.completion?.complete(Unit)
             }
             null -> handleTranscriptionResponse(connection, response, now)
             else -> throw IllegalArgumentException("Unsupported Soniox realtime event type: ${response.type}")
@@ -572,9 +657,11 @@ internal class SonioxRealtimeSttSession(
             }
             finalAudioMillis = response.finalAudioMillis
             totalAudioMillis = response.totalAudioMillis
+            if (response.finished) terminalResponseReceived.set(true)
+            if (!responseChannel.trySend(response).isSuccess) {
+                throw LiveTranscriptionException("Soniox realtime response buffer overflow", retryable = true)
+            }
         }
-        onResponse(response)
-        if (response.finished) finished.complete(Unit)
     }
 
     private fun fail(error: Exception) {
@@ -584,17 +671,24 @@ internal class SonioxRealtimeSttSession(
         } finally {
             reconnectNegotiated.completeExceptionally(error)
             finished.completeExceptionally(error)
+            responseChannel.close(error)
             pingJob?.cancel()
             reconnectJob?.cancel()
-            val connections = synchronized(stateLock) {
-                listOfNotNull(activeConnection, attemptConnection).distinctBy(ConnectionState::generation).also {
-                    activeConnection = null
-                    attemptConnection = null
-                    inboundGeneration = 0
-                    currentAttemptGeneration = null
-                }
+            responseDeliveryJob?.cancel()
+            val state = synchronized(stateLock) {
+                val connections = listOfNotNull(connectingConnection, activeConnection, attemptConnection)
+                    .distinctBy(ConnectionState::generation)
+                val checkpoint = reconnectCheckpoint
+                connectingConnection = null
+                activeConnection = null
+                attemptConnection = null
+                reconnectCheckpoint = null
+                inboundGeneration = 0
+                currentAttemptGeneration = null
+                connections to checkpoint
             }
-            connections.forEach { it.socket?.abort() }
+            state.second?.completion?.completeExceptionally(error)
+            state.first.forEach(ConnectionState::abort)
         }
     }
 
@@ -619,7 +713,8 @@ internal class SonioxRealtimeSttSession(
         private val messageBuffer = StringBuilder()
 
         override fun onOpen(webSocket: WebSocket) {
-            webSocket.request(1)
+            connection.socket = webSocket
+            if (closed.get() || connection.lost.get()) webSocket.abort() else webSocket.request(1)
         }
 
         override fun onText(webSocket: WebSocket, data: CharSequence, last: Boolean): CompletionStage<*>? {
@@ -654,7 +749,7 @@ internal class SonioxRealtimeSttSession(
                 cause = error,
             )
             if (!connection.accepted.get()) {
-                connection.lost.set(true)
+                connection.abort()
                 connection.reconnectReply?.completeExceptionally(interrupted)
             } else {
                 connectionLost(connection, interrupted)
@@ -662,13 +757,13 @@ internal class SonioxRealtimeSttSession(
         }
 
         override fun onClose(webSocket: WebSocket, statusCode: Int, reason: String): CompletionStage<*>? {
-            if (!closed.get() && !finished.isCompleted) {
+            if (!closed.get() && !terminalResponseReceived.get()) {
                 val interrupted = LiveTranscriptionException(
                     "Soniox realtime connection closed (code $statusCode)",
                     retryable = true,
                 )
                 if (!connection.accepted.get()) {
-                    connection.lost.set(true)
+                    connection.abort()
                     connection.reconnectReply?.completeExceptionally(interrupted)
                 } else {
                     connectionLost(connection, interrupted)
@@ -678,6 +773,12 @@ internal class SonioxRealtimeSttSession(
         }
     }
 
+    private data class ReconnectCheckpoint(
+        val generation: Long,
+        val pingId: Long,
+        val completion: CompletableDeferred<Unit>,
+    )
+
     private class ConnectionState(
         val generation: Long,
         initiallyAccepted: Boolean,
@@ -685,6 +786,13 @@ internal class SonioxRealtimeSttSession(
     ) {
         val accepted = AtomicBoolean(initiallyAccepted)
         val lost = AtomicBoolean(false)
+        @Volatile var handshake: CompletableFuture<WebSocket>? = null
         @Volatile var socket: WebSocket? = null
+
+        fun abort() {
+            lost.set(true)
+            handshake?.cancel(true)
+            socket?.abort()
+        }
     }
 }

@@ -14,10 +14,18 @@ import io.ktor.websocket.close
 import io.ktor.websocket.readBytes
 import io.ktor.websocket.readText
 import io.ktor.websocket.send
+import java.net.ServerSocket
+import java.net.SocketException
+import java.net.SocketTimeoutException
+import java.security.MessageDigest
+import java.util.Base64
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -52,6 +60,149 @@ class SonioxRealtimeReconnectSocketTest {
             withTimeout(1_000) { session.close() }
             assertFailsWith<CancellationException> { starting.await() }
         }
+    }
+
+    @Test
+    fun `response callbacks remain ordered while a replacement socket starts`() = runBlocking {
+        val firstCallbackEntered = CompletableDeferred<Unit>()
+        val releaseFirstCallback = CountDownLatch(1)
+        val secondResponseSent = CompletableDeferred<Unit>()
+        val callbackOrder = CopyOnWriteArrayList<Long>()
+        withSocketServer(
+            initial = { reconnectUrl ->
+                receiveCounted(respondToPings = false)
+                send(reconnectOffer("ordered-token", reconnectUrl))
+                receiveCounted(respondToPings = false)
+                send(transcript(seq = 1, text = "one", startMillis = 0, endMillis = 100))
+                for (frame in incoming) { /* Block pongs so the callback overlaps reconnect. */ }
+            },
+            reconnect = {
+                val request = receiveCounted().textJson()
+                assertEquals("1", request.getValue("last_seq").jsonPrimitive.content)
+                send("""{"type":"reconnected","reconnect_token":"next-token","last_request":1}""")
+                send(transcript(seq = 2, text = " two", startMillis = 100, endMillis = 200))
+                secondResponseSent.complete(Unit)
+                assertEquals("", receiveCounted().textData())
+                send(finished(seq = 3, finalAudioMillis = 200))
+            },
+        ) { baseUrl ->
+            val session = session(
+                baseUrl = baseUrl,
+                onResponse = { response ->
+                    if (response.tokens.isNotEmpty()) {
+                        if (response.seq == 1L) {
+                            firstCallbackEntered.complete(Unit)
+                            check(releaseFirstCallback.await(2, TimeUnit.SECONDS)) { "First callback was not released" }
+                        }
+                        callbackOrder += requireNotNull(response.seq)
+                    }
+                },
+                onFailure = {},
+                pingIntervalMillis = 50,
+            )
+            try {
+                withTimeout(10_000) {
+                    session.start()
+                    session.appendAudio(byteArrayOf(1, 2))
+                    firstCallbackEntered.await()
+                    secondResponseSent.await()
+                    delay(100)
+                    releaseFirstCallback.countDown()
+                    while (callbackOrder.size < 2) delay(10)
+                    session.finishInput()
+                }
+            } finally {
+                releaseFirstCallback.countDown()
+                session.close()
+            }
+            assertEquals(listOf(1L, 2L), callbackOrder)
+        }
+    }
+
+    @Test
+    fun `reconnect checkpoint releases a full resend journal before accepting new audio`() = runBlocking {
+        val resent = CompletableDeferred<Unit>()
+        val frame = ByteArray(SONIOX_MAX_AUDIO_FRAME_BYTES) { 1 }
+        withSocketServer(
+            initial = { reconnectUrl ->
+                receiveCounted(respondToPings = false)
+                send(reconnectOffer("capacity-token", reconnectUrl))
+                repeat(20) { assertContentEquals(frame, receiveCounted(respondToPings = false).binaryData()) }
+                close(CloseReason(CloseReason.Codes.INTERNAL_ERROR, "synthetic drop"))
+            },
+            reconnect = {
+                receiveCounted()
+                send("""{"type":"reconnected","reconnect_token":"next-token","last_request":0}""")
+                repeat(20) { assertContentEquals(frame, receiveCounted().binaryData()) }
+                resent.complete(Unit)
+                assertContentEquals(frame, receiveCounted().binaryData())
+                assertContentEquals(byteArrayOf(2, 2), receiveCounted().binaryData())
+                assertEquals("", receiveCounted().textData())
+                send(finished(seq = 1, finalAudioMillis = 100))
+            },
+        ) { baseUrl ->
+            val session = session(baseUrl, {}, {}, pingIntervalMillis = 2_000)
+            try {
+                withTimeout(10_000) {
+                    session.start()
+                    repeat(20) { session.appendAudio(frame) }
+                    resent.await()
+                    session.appendAudio(frame)
+                    session.appendAudio(byteArrayOf(2, 2))
+                    session.finishInput()
+                }
+            } finally {
+                session.close()
+            }
+        }
+    }
+
+    @Test
+    fun `a WebSocket that opens after handshake timeout is still aborted`() = runBlocking {
+        val server = ServerSocket(0)
+        val lateSocketClosed = async(Dispatchers.IO) {
+            server.use {
+                val socket = it.accept()
+                socket.use {
+                    val headers = readHttpHeaders(socket.getInputStream())
+                    val key = headers.lineSequence()
+                        .first { line -> line.startsWith("Sec-WebSocket-Key:", ignoreCase = true) }
+                        .substringAfter(':').trim()
+                    delay(300)
+                    val accept = Base64.getEncoder().encodeToString(
+                        MessageDigest.getInstance("SHA-1")
+                            .digest((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").toByteArray()),
+                    )
+                    try {
+                        socket.getOutputStream().write(
+                            ("HTTP/1.1 101 Switching Protocols\r\n" +
+                                "Upgrade: websocket\r\n" +
+                                "Connection: Upgrade\r\n" +
+                                "Sec-WebSocket-Accept: $accept\r\n\r\n").toByteArray(),
+                        )
+                        socket.getOutputStream().flush()
+                        socket.soTimeout = 1_000
+                        try {
+                            socket.getInputStream().read() == -1
+                        } catch (_: SocketException) {
+                            true
+                        } catch (_: SocketTimeoutException) {
+                            false
+                        }
+                    } catch (_: SocketException) {
+                        true
+                    }
+                }
+            }
+        }
+        val baseUrl = "http://127.0.0.1:${server.localPort}/transcribe-websocket"
+        val session = session(baseUrl, {}, {}, connectTimeoutMillis = 100)
+        try {
+            assertFailsWith<LiveTranscriptionException> { session.start() }
+        } finally {
+            session.close()
+        }
+        assertTrue(withTimeout(2_000) { lateSocketClosed.await() })
     }
 
     @Test
@@ -268,6 +419,7 @@ class SonioxRealtimeReconnectSocketTest {
         onFailure: (Exception) -> Unit,
         pingIntervalMillis: Long = 500,
         reconnectReplyTimeoutMillis: Long = 1_000,
+        connectTimeoutMillis: Long = 1_000,
     ) = SonioxRealtimeSttSession(
         configuration = SonioxRealtimeSttConfiguration(
             baseUrl = baseUrl,
@@ -282,7 +434,7 @@ class SonioxRealtimeReconnectSocketTest {
         onResponse = onResponse,
         onFailure = onFailure,
         timing = SonioxRealtimeTiming(
-            connectTimeoutMillis = 1_000,
+            connectTimeoutMillis = connectTimeoutMillis,
             sendTimeoutMillis = 1_000,
             initialReconnectTimeoutMillis = 1_000,
             reconnectReplyTimeoutMillis = reconnectReplyTimeoutMillis,
@@ -358,6 +510,19 @@ class SonioxRealtimeReconnectSocketTest {
     private fun Frame.textJson(): JsonObject = Json.parseToJsonElement(textData()).jsonObject
 
     private fun Frame.binaryData(): ByteArray = assertIs<Frame.Binary>(this).readBytes()
+
+    private fun readHttpHeaders(input: java.io.InputStream): String {
+        val bytes = ArrayList<Byte>()
+        while (bytes.size < 16_384) {
+            val next = input.read()
+            check(next >= 0) { "WebSocket handshake ended before its headers" }
+            bytes += next.toByte()
+            if (bytes.size >= 4 && bytes.takeLast(4) == listOf(13, 10, 13, 10).map(Int::toByte)) {
+                return bytes.toByteArray().decodeToString()
+            }
+        }
+        error("WebSocket handshake headers exceed the test limit")
+    }
 
     private fun reconnectOffer(token: String, url: String): String =
         """{"type":"reconnect","reconnect_token":"$token","reconnect_url":"$url"}"""

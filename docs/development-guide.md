@@ -467,7 +467,8 @@ The provider keeps the API key on the Server and enables Soniox stream reconnect
 Application-level pings detect a silently lost connection and acknowledge the numbered
 audio journal. A replacement WebSocket presents the provider's reconnect token and last
 received response sequence, suppresses replayed responses by `seq`, and resends only
-messages after Soniox's `last_request`. Incoming PCM remains in a duration-bounded
+messages after Soniox's `last_request`. The handoff remains closed to new writes until an
+immediate checkpoint pong confirms every resend. Incoming PCM remains in a duration-bounded
 20-second journal during the handoff; exhausting that bound fails the stage explicitly
 instead of silently losing audio. Stop is a numbered empty text frame and remains
 reconnectable until Soniox returns `finished`.
