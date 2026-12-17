@@ -120,6 +120,108 @@ class SonioxRealtimeReconnectSocketTest {
     }
 
     @Test
+    fun `accepted responses are delivered before a later provider failure`() = runBlocking {
+        val firstCallbackEntered = CompletableDeferred<Unit>()
+        val releaseFirstCallback = CountDownLatch(1)
+        val failureDelivered = CompletableDeferred<Unit>()
+        val deliveryOrder = CopyOnWriteArrayList<String>()
+        withSocketServer(
+            initial = { reconnectUrl ->
+                receiveCounted()
+                send(reconnectOffer("failure-order-token", reconnectUrl))
+                receiveCounted()
+                repeat(SONIOX_MAX_PENDING_RESPONSES) { index ->
+                    val sequence = index + 1L
+                    send(transcript(
+                        seq = sequence,
+                        text = " $sequence",
+                        startMillis = index * 100L,
+                        endMillis = (index + 1L) * 100L,
+                    ))
+                }
+                send("""{"error_code":503,"error_type":"service_unavailable","error_message":"synthetic failure"}""")
+                for (frame in incoming) { /* Wait for terminal client cleanup. */ }
+            },
+            reconnect = {},
+            awaitReconnectHandler = false,
+        ) { baseUrl ->
+            val session = session(
+                baseUrl = baseUrl,
+                onResponse = { response ->
+                    if (response.tokens.isNotEmpty()) {
+                        if (response.seq == 1L) {
+                            firstCallbackEntered.complete(Unit)
+                            check(releaseFirstCallback.await(2, TimeUnit.SECONDS)) { "First callback was not released" }
+                        }
+                        deliveryOrder += "response-${response.seq}"
+                    }
+                },
+                onFailure = {
+                    deliveryOrder += "failure"
+                    failureDelivered.complete(Unit)
+                },
+            )
+            try {
+                withTimeout(10_000) {
+                    session.start()
+                    session.appendAudio(byteArrayOf(1, 2))
+                    firstCallbackEntered.await()
+                    delay(100)
+                    releaseFirstCallback.countDown()
+                    failureDelivered.await()
+                }
+            } finally {
+                releaseFirstCallback.countDown()
+                session.close()
+            }
+            assertEquals(
+                (1L..SONIOX_MAX_PENDING_RESPONSES.toLong()).map { "response-$it" } + "failure",
+                deliveryOrder,
+            )
+        }
+    }
+
+    @Test
+    fun `failure callback may close the session without joining its own delivery job`() = runBlocking {
+        val sendFailure = CompletableDeferred<Unit>()
+        val callbackCompleted = CompletableDeferred<Unit>()
+        withSocketServer(
+            initial = { reconnectUrl ->
+                receiveCounted()
+                send(reconnectOffer("closing-failure-token", reconnectUrl))
+                receiveCounted()
+                sendFailure.await()
+                send("""{"error_code":503,"error_type":"service_unavailable","error_message":"synthetic failure"}""")
+                for (frame in incoming) { /* Wait for callback-owned close. */ }
+            },
+            reconnect = {},
+            awaitReconnectHandler = false,
+        ) { baseUrl ->
+            lateinit var session: SonioxRealtimeSttSession
+            session = session(
+                baseUrl = baseUrl,
+                onResponse = {},
+                onFailure = {
+                    runBlocking { session.close() }
+                    callbackCompleted.complete(Unit)
+                },
+            )
+            try {
+                withTimeout(5_000) {
+                    session.start()
+                    session.appendAudio(byteArrayOf(1, 2))
+                    val finishing = async { runCatching { session.finishInput() }.exceptionOrNull() }
+                    sendFailure.complete(Unit)
+                    callbackCompleted.await()
+                    assertIs<LiveTranscriptionException>(finishing.await())
+                }
+            } finally {
+                session.close()
+            }
+        }
+    }
+
+    @Test
     fun `reconnect checkpoint releases a full resend journal before accepting new audio`() = runBlocking {
         val resent = CompletableDeferred<Unit>()
         val frame = ByteArray(SONIOX_MAX_AUDIO_FRAME_BYTES) { 1 }

@@ -54,6 +54,7 @@ internal data class SonioxRealtimeTiming(
 }
 
 private const val SONIOX_MAX_SILENT_RECONNECTS = 5
+internal const val SONIOX_MAX_PENDING_RESPONSES = 128
 
 internal class SonioxRealtimeSttSession(
     private val configuration: SonioxRealtimeSttConfiguration,
@@ -72,8 +73,10 @@ internal class SonioxRealtimeSttSession(
     private val finished = CompletableDeferred<Unit>()
     private val reconnectNegotiated = CompletableDeferred<Unit>()
     private val failure = AtomicReference<Exception?>(null)
+    private val failureDelivered = CompletableDeferred<Unit>()
+    private val failurePublished = AtomicBoolean(false)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val responseChannel = Channel<SonioxRealtimeResponse>(128)
+    private val deliveryChannel = Channel<Delivery>(SONIOX_MAX_PENDING_RESPONSES + 1)
     private val reconnectState = SonioxReconnectState(configuration.idleTimeoutMillis * 1_000_000L)
     private val pingIntervalMillis = timing.pingIntervalMillis
         ?: minOf(configuration.idleTimeoutMillis / 4L, 2_000L)
@@ -88,6 +91,7 @@ internal class SonioxRealtimeSttSession(
     private var inboundGeneration = 0L
     private var currentAttemptGeneration: Long? = null
     private var reconnecting = false
+    private var queuedResponseCount = 0
     private var finalAudioMillis = 0L
     private var totalAudioMillis = 0L
 
@@ -120,7 +124,7 @@ internal class SonioxRealtimeSttSession(
         try {
             sendText(connection, configuration.startRequest())
             withTimeout(timing.initialReconnectTimeoutMillis) { reconnectNegotiated.await() }
-            failure.get()?.let { throw it }
+            throwDeliveredFailureIfAny()
             startPingLoop()
         } catch (error: TimeoutCancellationException) {
             val actual = failure.get() ?: LiveTranscriptionException(
@@ -129,6 +133,7 @@ internal class SonioxRealtimeSttSession(
                 cause = error,
             )
             fail(actual)
+            throwDeliveredFailureIfAny()
             throw actual
         } catch (error: CancellationException) {
             connection.abort()
@@ -136,12 +141,13 @@ internal class SonioxRealtimeSttSession(
         } catch (error: Exception) {
             val actual = failure.get() ?: connectionFailure("Soniox realtime startup failed", error)
             fail(actual)
+            throwDeliveredFailureIfAny()
             throw actual
         }
     }
 
     suspend fun appendAudio(audio: ByteArray) = writeMutex.withLock {
-        failure.get()?.let { throw it }
+        throwDeliveredFailureIfAny()
         check(!closed.get()) { "Soniox realtime session is closed" }
         check(!finishingInput.get()) { "Soniox realtime input is already finishing" }
         require(audio.isNotEmpty() && audio.size <= SONIOX_MAX_AUDIO_FRAME_BYTES && audio.size % 2 == 0) {
@@ -149,12 +155,12 @@ internal class SonioxRealtimeSttSession(
         }
         val message = record(SonioxOutboundMessage.Audio(audio.copyOf()))
         sendRecordedIfConnected(message)
-        failure.get()?.let { throw it }
+        throwDeliveredFailureIfAny()
         Unit
     }
 
     suspend fun finishInput() {
-        failure.get()?.let { throw it }
+        throwDeliveredFailureIfAny()
         check(!closed.get()) { "Soniox realtime session is closed" }
         check(finishingInput.compareAndSet(false, true)) { "Soniox realtime input is already finishing" }
         writeMutex.withLock {
@@ -170,25 +176,32 @@ internal class SonioxRealtimeSttSession(
                 cause = error,
             )
             fail(timeout)
+            throwDeliveredFailureIfAny()
             throw timeout
         }
-        failure.get()?.let { throw it }
+        throwDeliveredFailureIfAny()
     }
 
     suspend fun close(): Unit = withContext(NonCancellable) {
         if (!closed.compareAndSet(false, true)) return@withContext
         val cancellation = CancellationException("Soniox realtime session was closed")
-        reconnectNegotiated.cancel(cancellation)
-        finished.cancel(cancellation)
-        responseChannel.close(cancellation)
+        val orderedFailurePending = failure.get() != null
+        if (!orderedFailurePending) {
+            reconnectNegotiated.cancel(cancellation)
+            finished.cancel(cancellation)
+            failureDelivered.cancel(cancellation)
+            deliveryChannel.close(cancellation)
+        }
         val checkpoint = synchronized(stateLock) {
             reconnectCheckpoint.also { reconnectCheckpoint = null }
         }
         checkpoint?.completion?.cancel(cancellation)
         pingJob?.cancelAndJoin()
         reconnectJob?.cancelAndJoin()
-        responseDeliveryJob?.cancelAndJoin()
-        scope.cancel()
+        if (!orderedFailurePending) {
+            responseDeliveryJob?.cancel()
+            scope.cancel()
+        }
         val connections = synchronized(stateLock) {
             listOfNotNull(connectingConnection, activeConnection, attemptConnection)
                 .distinctBy(ConnectionState::generation).also {
@@ -217,10 +230,17 @@ internal class SonioxRealtimeSttSession(
         }
     }
 
-    private fun record(payload: SonioxOutboundMessage): SonioxNumberedMessage = try {
+    private suspend fun record(payload: SonioxOutboundMessage): SonioxNumberedMessage = try {
         synchronized(stateLock) { reconnectState.record(payload) }
     } catch (error: Exception) {
         fail(error)
+        throwDeliveredFailureIfAny()
+        throw error
+    }
+
+    private suspend fun throwDeliveredFailureIfAny() {
+        val error = failure.get() ?: return
+        failureDelivered.await()
         throw error
     }
 
@@ -238,19 +258,36 @@ internal class SonioxRealtimeSttSession(
     }
 
     private fun startResponseDelivery() {
-        check(responseDeliveryJob == null) { "Soniox response delivery already started" }
-        responseDeliveryJob = scope.launch {
+        val job = scope.launch(start = CoroutineStart.LAZY) {
             try {
-                for (response in responseChannel) {
-                    onResponse(response)
-                    if (response.finished) finished.complete(Unit)
+                for (delivery in deliveryChannel) {
+                    when (delivery) {
+                        is Delivery.Response -> try {
+                            onResponse(delivery.response)
+                            if (delivery.response.finished) finished.complete(Unit)
+                        } finally {
+                            synchronized(stateLock) {
+                                queuedResponseCount -= 1
+                                check(queuedResponseCount >= 0) { "Soniox response buffer accounting became negative" }
+                            }
+                        }
+                        is Delivery.Failure -> {
+                            publishFailure(delivery.error)
+                            return@launch
+                        }
+                    }
                 }
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
-                fail(error)
+                publishFailure(error)
             }
         }
+        synchronized(stateLock) {
+            check(responseDeliveryJob == null) { "Soniox response delivery already started" }
+            responseDeliveryJob = job
+        }
+        job.start()
     }
 
     private fun startPingLoop() {
@@ -658,23 +695,54 @@ internal class SonioxRealtimeSttSession(
             finalAudioMillis = response.finalAudioMillis
             totalAudioMillis = response.totalAudioMillis
             if (response.finished) terminalResponseReceived.set(true)
-            if (!responseChannel.trySend(response).isSuccess) {
+            if (queuedResponseCount >= SONIOX_MAX_PENDING_RESPONSES) {
                 throw LiveTranscriptionException("Soniox realtime response buffer overflow", retryable = true)
             }
+            if (!deliveryChannel.trySend(Delivery.Response(response)).isSuccess) {
+                throw LiveTranscriptionException("Soniox realtime response delivery is closed", retryable = true)
+            }
+            queuedResponseCount += 1
         }
     }
 
     private fun fail(error: Exception) {
         if (closed.get() || !failure.compareAndSet(null, error)) return
+        pingJob?.cancel()
+        reconnectJob?.cancel()
+        val state = synchronized(stateLock) {
+            val connections = listOfNotNull(connectingConnection, activeConnection, attemptConnection)
+                .distinctBy(ConnectionState::generation)
+            val checkpoint = reconnectCheckpoint
+            connectingConnection = null
+            activeConnection = null
+            attemptConnection = null
+            reconnectCheckpoint = null
+            inboundGeneration = 0
+            currentAttemptGeneration = null
+            val deliveryStarted = responseDeliveryJob != null
+            if (deliveryStarted) {
+                check(deliveryChannel.trySend(Delivery.Failure(error)).isSuccess) {
+                    "Soniox reserved failure delivery slot is unavailable"
+                }
+            }
+            Triple(connections, checkpoint, deliveryStarted)
+        }
+        state.second?.completion?.completeExceptionally(error)
+        state.first.forEach(ConnectionState::abort)
+        if (!state.third) publishFailure(error)
+    }
+
+    private fun publishFailure(error: Exception) {
+        if (!failurePublished.compareAndSet(false, true)) return
+        failure.set(error)
         try {
             onFailure(error)
         } finally {
             reconnectNegotiated.completeExceptionally(error)
             finished.completeExceptionally(error)
-            responseChannel.close(error)
+            deliveryChannel.close(error)
             pingJob?.cancel()
             reconnectJob?.cancel()
-            responseDeliveryJob?.cancel()
             val state = synchronized(stateLock) {
                 val connections = listOfNotNull(connectingConnection, activeConnection, attemptConnection)
                     .distinctBy(ConnectionState::generation)
@@ -689,6 +757,8 @@ internal class SonioxRealtimeSttSession(
             }
             state.second?.completion?.completeExceptionally(error)
             state.first.forEach(ConnectionState::abort)
+            failureDelivered.complete(Unit)
+            scope.cancel()
         }
     }
 
@@ -771,6 +841,11 @@ internal class SonioxRealtimeSttSession(
             }
             return null
         }
+    }
+
+    private sealed interface Delivery {
+        data class Response(val response: SonioxRealtimeResponse) : Delivery
+        data class Failure(val error: Exception) : Delivery
     }
 
     private data class ReconnectCheckpoint(
