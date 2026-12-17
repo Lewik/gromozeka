@@ -125,7 +125,14 @@ class PostgresConversationHistoryRepository(
         dataSource.connection.use { connection ->
             connection.prepareStatement("""
                 SELECT tm.position, m.created_at
-                FROM thread_messages tm JOIN messages m ON m.id = tm.message_id
+                FROM thread_messages tm
+                -- LIMIT keeps this lookup lateral so PostgreSQL walks the thread index first.
+                CROSS JOIN LATERAL (
+                    SELECT candidate.created_at, candidate.role, candidate.message_json
+                    FROM messages candidate
+                    WHERE candidate.id = tm.message_id
+                    LIMIT 1
+                ) m
                 WHERE tm.thread_id = ? AND m.role = 'USER'
                     AND m.message_json::jsonb -> 'author' ->> 'type' = 'user'
                     AND m.message_json::jsonb -> 'author' ->> 'userId' = ?
