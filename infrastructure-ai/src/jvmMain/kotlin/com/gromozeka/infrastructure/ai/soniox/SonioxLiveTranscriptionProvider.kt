@@ -26,6 +26,8 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import org.springframework.stereotype.Component
 
+internal const val SONIOX_LIVE_ENDPOINT_DETECTION = true
+
 @Component
 class SonioxLiveTranscriptionProvider(
     private val settingsProvider: SettingsProvider,
@@ -66,7 +68,7 @@ class SonioxLiveTranscriptionProvider(
             languages = languages.map(::normalizeSonioxLanguageCode).distinct(),
             enableLanguageIdentification = true,
             enableSpeakerDiarization = true,
-            enableEndpointDetection = false,
+            enableEndpointDetection = SONIOX_LIVE_ENDPOINT_DETECTION,
             nativeTranslationLanguage = nativeTranslationLanguage?.let(::normalizeSonioxLanguageCode),
             httpSettings = connection.httpSettings,
         )

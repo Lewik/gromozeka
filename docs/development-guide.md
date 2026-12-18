@@ -454,13 +454,15 @@ the default is `https://stt-rt.soniox.com/transcribe-websocket`, and regional pr
 can use the corresponding EU, Japan, or India endpoint.
 
 The client sends the existing PCM16BE/16 kHz mono stream directly to Soniox. The
-session enables language identification and speaker diarization with the configured
-language hints. Endpoint detection and manual finalization remain disabled: Soniox
-may revise provisional tokens itself, while finalized tokens are immutable. The UI
-shows provisional text immediately and attaches Soniox's session-stable anonymous
-speaker label to finalized source blocks. Speaker changes close translation source
-blocks so text from different people is not merged into one translatable passage.
-Sentence punctuation closes a final segment; an eight-second safety threshold waits
+session enables language identification, speaker diarization, and Soniox semantic
+endpoint detection with the provider's default latency and sensitivity settings.
+Manual finalization remains disabled: Soniox may revise provisional tokens itself,
+while finalized tokens are immutable. A final `<end>` token closes the current source
+block without entering visible text or stopping the microphone/WebSocket. The UI shows
+provisional text immediately and attaches Soniox's session-stable anonymous speaker
+label to finalized source blocks. Speaker changes close translation source blocks so
+text from different people is not merged into one translatable passage. Sentence
+punctuation still closes a final segment, and an eight-second safety threshold waits
 for the next word boundary and therefore never splits a Soniox subword token.
 
 The provider keeps the API key on the Server and enables Soniox stream reconnect.
@@ -500,7 +502,11 @@ exercise native one-way translation and optionally provide comma-separated
 `GROMOZEKA_SONIOX_LIVE_EXPECTED_TRANSLATION`. The test streams in real time and
 verifies provisional text, ordered immutable originals and translations, timestamps,
 languages, speaker labels, and admission cleanup. It does not record a hardware
-microphone.
+microphone. Set `GROMOZEKA_SONIOX_ENDPOINT_SMOKE=true` with the same audio and expected
+terms to run a second opt-in A/B: the test streams identical audio plus three seconds of
+silence with endpoint detection off and on, then verifies that only the enabled stream
+returns `<end>` before the explicit finish signal and that both transcripts retain the
+expected text.
 
 The separate `stt-async-v6` model configuration can be assigned to `SPEECH_TO_TEXT`
 for bounded push-to-talk transcription. The adapter uploads the complete captured WAV,
