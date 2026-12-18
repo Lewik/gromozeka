@@ -43,7 +43,7 @@ class SonioxLiveTranscriptionProviderTest {
     }
 
     @Test
-    fun `configuration sends raw pcm language hints and diarization without endpointing`() {
+    fun `Live configuration sends raw pcm language hints diarization and endpointing`() {
         val configuration = SonioxRealtimeSttConfiguration(
             baseUrl = "https://stt-rt.eu.soniox.com",
             apiKey = "synthetic",
@@ -51,7 +51,7 @@ class SonioxLiveTranscriptionProviderTest {
             languages = listOf("he", "en", "ru"),
             enableLanguageIdentification = true,
             enableSpeakerDiarization = true,
-            enableEndpointDetection = false,
+            enableEndpointDetection = SONIOX_LIVE_ENDPOINT_DETECTION,
             nativeTranslationLanguage = "ru",
         )
 
@@ -61,7 +61,7 @@ class SonioxLiveTranscriptionProviderTest {
         assertEquals("pcm_s16be", request.getValue("audio_format").jsonPrimitive.content)
         assertEquals("true", request.getValue("enable_language_identification").jsonPrimitive.content)
         assertEquals("true", request.getValue("enable_speaker_diarization").jsonPrimitive.content)
-        assertEquals("false", request.getValue("enable_endpoint_detection").jsonPrimitive.content)
+        assertEquals("true", request.getValue("enable_endpoint_detection").jsonPrimitive.content)
         assertEquals("true", request.getValue("enable_reconnect").jsonPrimitive.content)
         val translation = request.getValue("translation").jsonObject
         assertEquals("one_way", translation.getValue("type").jsonPrimitive.content)
@@ -233,6 +233,48 @@ class SonioxLiveTranscriptionProviderTest {
             finished.filterIsInstance<LiveTranscriptionEvent.Transcript>().filter { it.isFinal }.map { it.text },
         )
         assertEquals("soniox-1", finished.filterIsInstance<LiveTranscriptionEvent.Translation>().single().itemId)
+    }
+
+    @Test
+    fun `endpoint tokens close unpunctuated utterances without entering visible text`() {
+        val assembler = SonioxTranscriptAssembler()
+
+        val events = assembler.accept(listOf(
+            token("First thought", true, 0, 500, "1"),
+            token("<end>", true, 500, 500, "1"),
+            token("Second thought", true, 600, 1_100, "1"),
+            token("<end>", true, 1_100, 1_100, "1"),
+        ))
+
+        val commits = events.filterIsInstance<LiveTranscriptionEvent.Committed>()
+        val finals = events.filterIsInstance<LiveTranscriptionEvent.Transcript>().filter { it.isFinal }
+        assertEquals(listOf("First thought", "Second thought"), finals.map { it.text })
+        assertEquals(listOf("soniox-0", "soniox-1"), commits.map { it.itemId })
+        assertEquals(listOf(null, "soniox-0"), commits.map { it.previousItemId })
+        assertTrue(events.none { it is LiveTranscriptionEvent.Transcript && "<end>" in it.text })
+        assertTrue(assembler.finish().isEmpty())
+    }
+
+    @Test
+    fun `native translation endpoint closes the same diarized source item`() {
+        val assembler = SonioxTranscriptAssembler(nativeTranslationLanguage = "ru")
+        val source = assembler.accept(listOf(
+            token("Hello", true, 0, 400, "2", language = "en", translationStatus = "original"),
+            token("<end>", true, 400, 400, "2", language = "en", translationStatus = "original"),
+        ))
+        val translated = assembler.accept(listOf(
+            token("Привет", true, speaker = "2", language = "ru", sourceLanguage = "en",
+                translationStatus = "translation"),
+            token("<end>", true, speaker = "2", language = "ru", sourceLanguage = "en",
+                translationStatus = "translation"),
+        ))
+
+        assertEquals("Hello", source.filterIsInstance<LiveTranscriptionEvent.Transcript>().single { it.isFinal }.text)
+        val final = translated.filterIsInstance<LiveTranscriptionEvent.Translation>().single { it.isFinal }
+        assertEquals("soniox-0", final.itemId)
+        assertEquals("Привет", final.text)
+        assertEquals("2", final.speakerId)
+        assertTrue(assembler.finish().isEmpty())
     }
 
     @Test
