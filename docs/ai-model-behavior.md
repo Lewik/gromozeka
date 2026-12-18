@@ -3,7 +3,7 @@
 `AiModelSpec.behavior` contains request rules for one exact model route. Copy it
 with the spec when registering a gateway model, then adjust it to that route's
 actual capabilities. Set the spec provider to the connection kind's provider
-(`CUSTOM` for OpenAI-compatible Chat Completions). The connection still selects Chat Completions, Responses,
+(`CUSTOM` for generic OpenAI-compatible Chat Completions, `ZAI` for the dedicated Z.AI route). The connection still selects Chat Completions, Responses,
 or Anthropic Messages. Neither model names nor suffixes select these rules.
 The model spec editor and existing catalog CRUD expose the same typed settings.
 

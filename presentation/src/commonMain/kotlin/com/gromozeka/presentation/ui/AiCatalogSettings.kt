@@ -1780,6 +1780,15 @@ private fun createConnection(
             executionTarget = executionTarget,
             httpSettings = httpSettings,
         )
+        AiConnection.Kind.ZAI_API -> AiConnection.ZaiApi(
+            id = connectionId,
+            displayName = displayName,
+            enabled = enabled,
+            baseUrl = baseUrl.trim().ifBlank { AiConnection.ZaiApi.DEFAULT_BASE_URL },
+            apiKey = secret,
+            executionTarget = executionTarget,
+            httpSettings = httpSettings,
+        )
         AiConnection.Kind.SONIOX_API -> AiConnection.SonioxApi(
             id = connectionId,
             displayName = displayName,
@@ -2124,8 +2133,13 @@ private fun ModelConfigurationDialog(
                     } else {
                         null
                     }
-                    require(!tpmDraft.enabled || selectedConnection?.kind in setOf(AiConnection.Kind.OPENAI_API,
-                        AiConnection.Kind.OPENAI_COMPATIBLE, AiConnection.Kind.ANTHROPIC_API, AiConnection.Kind.OPENAI_SUBSCRIPTION)) {
+                    require(!tpmDraft.enabled || selectedConnection?.kind in setOf(
+                        AiConnection.Kind.OPENAI_API,
+                        AiConnection.Kind.OPENAI_COMPATIBLE,
+                        AiConnection.Kind.ZAI_API,
+                        AiConnection.Kind.ANTHROPIC_API,
+                        AiConnection.Kind.OPENAI_SUBSCRIPTION,
+                    )) {
                         translation.text("ai.tpm.http_only")
                     }
                     AiModelConfiguration(
@@ -2526,6 +2540,7 @@ private fun AiConnection.openAiWebSearchBadge(translation: Translation): List<St
 private val configurableHttpConnectionKinds = setOf(
     AiConnection.Kind.OPENAI_API,
     AiConnection.Kind.OPENAI_COMPATIBLE,
+    AiConnection.Kind.ZAI_API,
     AiConnection.Kind.SONIOX_API,
     AiConnection.Kind.ANTHROPIC_API,
 )
@@ -2544,6 +2559,7 @@ private fun parseAiExtraHeaders(value: String, translation: Translation): Map<St
 private val httpConnectionKinds = setOf(
     AiConnection.Kind.OPENAI_API,
     AiConnection.Kind.OPENAI_COMPATIBLE,
+    AiConnection.Kind.ZAI_API,
     AiConnection.Kind.SONIOX_API,
     AiConnection.Kind.ANTHROPIC_API,
     AiConnection.Kind.ANTHROPIC_BEDROCK,
@@ -2554,6 +2570,7 @@ private val httpConnectionKinds = setOf(
 private val apiKeyConnectionKinds = setOf(
     AiConnection.Kind.OPENAI_API,
     AiConnection.Kind.OPENAI_COMPATIBLE,
+    AiConnection.Kind.ZAI_API,
     AiConnection.Kind.SONIOX_API,
     AiConnection.Kind.ANTHROPIC_API,
     AiConnection.Kind.GEMINI_API,

@@ -53,6 +53,8 @@ class PostgresAiHttpSettingsTest {
                         apiKey = SecretRef.EnvironmentVariable("WORKER_TOKEN"), httpSettings = settings, executionTarget = target),
                     AiConnection.AnthropicApi(AiConnection.Id("messages"), "C Messages", baseUrl = "https://gateway.example/api/llm",
                         apiKey = SecretRef.File("/worker/token"), httpSettings = settings, executionTarget = target),
+                    AiConnection.ZaiApi(AiConnection.Id("zai"), "D Z.AI", baseUrl = "https://api.z.ai/api/paas/v4/",
+                        apiKey = SecretRef.EnvironmentVariable("ZAI_API_KEY"), httpSettings = settings, executionTarget = target),
                 )
                 val specs = connections.map { connection -> AiModelSpec("account/${connection.id.value}", connection.kind.provider,
                     AiModelCapability.entries.toSet(), AiModelSpec.Limits(AiModelSpec.Limits.TextGeneration(32_000),

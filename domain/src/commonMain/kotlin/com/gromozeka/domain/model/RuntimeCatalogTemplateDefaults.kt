@@ -68,6 +68,12 @@ object RuntimeCatalogTemplateDefaults {
             enabled = false,
             apiKey = SecretRef.EnvironmentVariable("OPENAI_API_KEY"),
         ),
+        AiConnection.ZaiApi(
+            id = AiConnection.Id("zai-api"),
+            displayName = "Z.AI API",
+            enabled = false,
+            apiKey = SecretRef.EnvironmentVariable("ZAI_API_KEY"),
+        ),
         AiConnection.SonioxApi(
             id = AiConnection.Id("soniox-api"),
             displayName = "Soniox API",
@@ -160,6 +166,16 @@ object RuntimeCatalogTemplateDefaults {
             connectionId = AiConnection.Id("openai-api"),
             providerModelId = "gpt-4o-mini",
             displayName = "GPT-4o mini API",
+        ),
+        AiModelConfiguration(
+            id = AiModelConfiguration.Id("zai-api-glm-5.4"),
+            connectionId = AiConnection.Id("zai-api"),
+            providerModelId = "glm-5.4",
+            displayName = "GLM-5.4 API",
+            assistantResponseFormat = AiModelConfiguration.AssistantResponseFormat.XML_INLINE,
+            defaultParameters = AiModelConfiguration.DefaultParameters(
+                reasoning = AiReasoningConfig(mode = AiReasoningMode.ADAPTIVE, effort = AiReasoningEffort.MAX),
+            ),
         ),
         AiModelConfiguration(
             id = AiModelConfiguration.Id("openai-api-text-embedding-3-large"),

@@ -21,6 +21,7 @@ internal fun AiProvider.aiLabel(translation: Translation): String =
             AiProvider.OLLAMA -> "ai.provider.ollama"
             AiProvider.OPENAI -> "ai.provider.openai"
             AiProvider.SONIOX -> "ai.provider.soniox"
+            AiProvider.ZAI -> "ai.provider.zai"
         }
     )
 
@@ -38,6 +39,7 @@ internal fun AiConnection.Kind.aiLabel(translation: Translation): String =
             AiConnection.Kind.OPENAI_SIWC -> "ai.connection.kind.openai_siwc"
             AiConnection.Kind.OPENAI_SUBSCRIPTION -> "ai.connection.kind.openai_subscription"
             AiConnection.Kind.SONIOX_API -> "ai.connection.kind.soniox_api"
+            AiConnection.Kind.ZAI_API -> "ai.connection.kind.zai_api"
         }
     )
 

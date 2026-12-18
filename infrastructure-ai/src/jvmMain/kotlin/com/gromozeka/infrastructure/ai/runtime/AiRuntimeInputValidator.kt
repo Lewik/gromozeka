@@ -21,7 +21,8 @@ internal object AiRuntimeInputValidator {
             -> validateOpenAi(mediaInputs)
             AiConnection.Kind.OPENAI_SIWC -> validateOpenAiSiwc(mediaInputs)
             AiConnection.Kind.GITHUB_COPILOT -> validateGitHubCopilot(mediaInputs)
-            AiConnection.Kind.OPENAI_COMPATIBLE -> validateOpenAiCompatible(mediaInputs)
+            AiConnection.Kind.OPENAI_COMPATIBLE,
+            AiConnection.Kind.ZAI_API -> validateOpenAiCompatible(mediaInputs)
             AiConnection.Kind.ANTHROPIC_API,
             AiConnection.Kind.CLAUDE_CODE -> validateAnthropic(mediaInputs, MAX_ANTHROPIC_IMAGE_BASE64_BYTES, true)
             AiConnection.Kind.ANTHROPIC_BEDROCK ->

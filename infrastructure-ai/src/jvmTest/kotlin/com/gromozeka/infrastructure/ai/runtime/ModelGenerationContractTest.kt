@@ -153,6 +153,63 @@ class ModelGenerationContractTest {
     }
 
     @Test
+    fun `ZAI chat dialect uses documented token reasoning and tool contracts`() {
+        val policy = ModelGenerationPolicy(
+            behavior = AiModelBehavior(
+                chatCompletionsTokenLimit = AiModelBehavior.ChatCompletionsTokenLimit.MAX_TOKENS,
+                supportsForcedToolChoice = false,
+            ),
+            reasoningCapabilities = AiReasoningCapabilities(
+                modes = setOf(AiReasoningMode.ADAPTIVE),
+                efforts = setOf(AiReasoningEffort.LOW, AiReasoningEffort.HIGH, AiReasoningEffort.MAX),
+            ),
+        )
+        val mapper = OpenAiSdkMessageMapper(AiConnection.Kind.ZAI_API, "zai", "glm-5.4", policy)
+        val automatic = request(AiReasoningConfig(AiReasoningMode.ADAPTIVE, AiReasoningEffort.MAX)).copy(
+            tools = listOf(tool),
+        )
+        val automaticBody = chatBody(mapper, automatic, "glm-5.4")
+        assertEquals(JsonPrimitive(4096), automaticBody["max_tokens"])
+        assertEquals(JsonPrimitive("max"), automaticBody["reasoning_effort"])
+        assertTrue("tools" in automaticBody)
+        assertFalse("tool_choice" in automaticBody)
+        assertFalse("max_completion_tokens" in automaticBody)
+
+        val disabledTools = automatic.copy(
+            options = automatic.options.copy(toolChoice = AiToolChoice.None),
+        )
+        val disabledBody = chatBody(mapper, disabledTools, "glm-5.4")
+        assertFalse("tools" in disabledBody)
+        assertFalse("tool_choice" in disabledBody)
+
+        assertFailsWith<IllegalArgumentException> {
+            mapper.toCreateParams(
+                "glm-5.4",
+                automatic.copy(options = automatic.options.copy(toolChoice = AiToolChoice.RequiredAny)),
+            )
+        }
+        assertFailsWith<IllegalArgumentException> {
+            mapper.toCreateParams(
+                "glm-5.4",
+                automatic.copy(
+                    options = automatic.options.copy(
+                        responseFormat = AiResponseFormat.JsonSchema(
+                            name = "answer",
+                            schema = buildJsonObject { put("type", "object") },
+                        )
+                    )
+                ),
+            )
+        }
+        assertFailsWith<IllegalArgumentException> {
+            mapper.toCreateParams("glm-5.4", automatic.copy(tools = List(129) { tool }))
+        }
+        assertFailsWith<IllegalArgumentException> {
+            mapper.toCreateParams("glm-5.4", automatic.copy(tools = listOf(tool("invalid.tool"))))
+        }
+    }
+
+    @Test
     fun `routing supplies the complete spec and model defaults to the backend`() = runBlocking {
         val connection = AiConnection.OpenAiCompatible(AiConnection.Id("connection"), "Synthetic", baseUrl = "http://localhost/unused")
         val configuration = AiModelConfiguration(AiModelConfiguration.Id("config"), connection.id, MODEL, "Synthetic",
@@ -204,8 +261,13 @@ class ModelGenerationContractTest {
         AiConnection.Kind.OPENAI_COMPATIBLE, "connection", MODEL, policy)
     private fun anthropic(policy: ModelGenerationPolicy = ModelGenerationPolicy()) = AnthropicSdkMessageMapper(
         AiConnection.Kind.ANTHROPIC_API, generation = policy)
-    private fun chatBody(mapper: OpenAiSdkMessageMapper, request: AiRuntimeRequest) =
-        Json.parseToJsonElement(com.openai.core.jsonMapper().writeValueAsString(mapper.toCreateParams(MODEL, request)._body())).jsonObject
+    private fun chatBody(
+        mapper: OpenAiSdkMessageMapper,
+        request: AiRuntimeRequest,
+        model: String = MODEL,
+    ) = Json.parseToJsonElement(
+        com.openai.core.jsonMapper().writeValueAsString(mapper.toCreateParams(model, request)._body())
+    ).jsonObject
     private fun responsesBody(request: AiRuntimeRequest, policy: ModelGenerationPolicy = ModelGenerationPolicy()) =
         Json.parseToJsonElement(com.openai.core.jsonMapper().writeValueAsString(
             OpenAiResponsesMessageMapper("connection", "config", MODEL, policy).toCreateParams(MODEL, false, request)._body())).jsonObject
@@ -219,10 +281,11 @@ class ModelGenerationContractTest {
             createdAt = Instant.fromEpochMilliseconds(0))),
         options = AiRuntimeOptions(maxOutputTokens = 4096, reasoning = reasoning),
     )
-    private val tool = object : AiToolCallback {
-        override val definition = AiToolDefinition("lookup", "Synthetic", """{"type":"object","properties":{}}""")
+    private fun tool(name: String) = object : AiToolCallback {
+        override val definition = AiToolDefinition(name, "Synthetic", """{"type":"object","properties":{}}""")
         override val metadata = ServerToolMetadata
         override fun call(toolInput: String, context: ToolExecutionContext?): String = error("Must not execute")
     }
+    private val tool = tool("lookup")
     private companion object { const val MODEL = "gateway-account/prefixed-model" }
 }

@@ -1189,6 +1189,15 @@
     "description": "An endpoint using an OpenAI-compatible protocol; compatibility does not make its provider OpenAI. Display label for a connection integration kind, distinct from model choice and target machine. Preserve product names and API/CLI acronyms; keep the serialized enum identifier unchanged.",
     "args": []
   },
+  "ai.connection.kind.zai_api": {
+    "source": [
+      "domain/src/commonMain/kotlin/com/gromozeka/domain/model/ai/AiConnection.kt",
+      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/AiCatalogSettings.kt",
+      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/AiTranslationLabels.kt"
+    ],
+    "description": "Z.AI Standard API access through its OpenAI-compatible Chat Completions endpoint. Preserve Z.AI and API as product/acronym names.",
+    "args": []
+  },
   "ai.connection.kind.openai_subscription": {
     "source": [
       "domain/src/commonMain/kotlin/com/gromozeka/domain/model/ai/AiConnection.kt:64",
@@ -15766,6 +15775,15 @@
       "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/AiTranslationLabels.kt"
     ],
     "description": "Provider-family display label. Soniox is a proper product/organization name and should remain unchanged.",
+    "args": []
+  },
+  "ai.provider.zai": {
+    "source": [
+      "domain/src/commonMain/kotlin/com/gromozeka/domain/model/AIProvider.kt",
+      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/AiTranslationLabels.kt",
+      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/session/RuntimeDisplayLabels.kt"
+    ],
+    "description": "Provider-family display label. Z.AI is a proper product name and should remain unchanged.",
     "args": []
   },
   "ai.connection.kind.soniox_api": {

@@ -1,9 +1,13 @@
 package com.gromozeka.application.service
 
 import com.gromozeka.domain.model.AiProvider
+import com.gromozeka.domain.model.SecretRef
+import com.gromozeka.domain.model.ai.AiConnection
+import com.gromozeka.domain.model.ai.AiModelBehavior
 import com.gromozeka.domain.model.ai.AiModelCapability
 import com.gromozeka.domain.model.ai.AiModelConfiguration
 import com.gromozeka.domain.model.ai.AiModelSpec
+import com.gromozeka.domain.model.ai.AiReasoningConfig
 import com.gromozeka.domain.model.ai.AiReasoningDisplay
 import com.gromozeka.domain.model.ai.AiReasoningEffort
 import com.gromozeka.domain.model.ai.AiReasoningMode
@@ -114,6 +118,29 @@ class RuntimeCatalogTemplateApplicationServiceTest {
             AiRuntimeAssignment.Purpose.LIVE_TRANSLATION.requiredCapabilities)
         assertEquals(null, AiRuntimeAssignment.Purpose.LIVE_TRANSLATION.fallbackPurpose)
         assertEquals(false, AiRuntimeAssignment.Purpose.LIVE_TRANSLATION.requiresExplicitAssignment)
+    }
+
+    @Test
+    fun exposesDedicatedZaiGlm54WithoutUnsupportedStructuredOutput() {
+        val catalog = RuntimeCatalogTemplateApplicationService().getTemplates().aiCatalog
+        val connection = catalog.connections.single { it.kind == AiConnection.Kind.ZAI_API } as AiConnection.ZaiApi
+        assertEquals(false, connection.enabled)
+        assertEquals(AiConnection.ZaiApi.DEFAULT_BASE_URL, connection.baseUrl)
+        assertEquals(SecretRef.EnvironmentVariable("ZAI_API_KEY"), connection.apiKey)
+
+        val spec = catalog.modelSpecs.single { it.provider == AiProvider.ZAI && it.id == "glm-5.4" }
+        assertEquals(setOf(AiModelCapability.TEXT_GENERATION, AiModelCapability.TOOL_CALLING), spec.capabilities)
+        assertEquals(1_000_000, spec.contextWindowTokens)
+        assertEquals(131_072, spec.maxOutputTokens)
+        assertEquals(setOf(AiReasoningMode.ADAPTIVE), spec.reasoning?.modes)
+        assertEquals(setOf(AiReasoningEffort.LOW, AiReasoningEffort.HIGH, AiReasoningEffort.MAX), spec.reasoning?.efforts)
+        assertEquals(AiModelBehavior.ChatCompletionsTokenLimit.MAX_TOKENS, spec.behavior.chatCompletionsTokenLimit)
+        assertEquals(false, spec.behavior.supportsForcedToolChoice)
+
+        val configuration = catalog.modelConfigurations.single { it.id == AiModelConfiguration.Id("zai-api-glm-5.4") }
+        assertEquals(connection.id, configuration.connectionId)
+        assertEquals(AiModelConfiguration.AssistantResponseFormat.XML_INLINE, configuration.assistantResponseFormat)
+        assertEquals(AiReasoningConfig(AiReasoningMode.ADAPTIVE, AiReasoningEffort.MAX), configuration.defaultParameters.reasoning)
     }
 
     @Test

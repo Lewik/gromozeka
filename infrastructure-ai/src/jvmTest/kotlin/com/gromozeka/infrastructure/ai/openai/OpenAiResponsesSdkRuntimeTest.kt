@@ -214,6 +214,41 @@ class OpenAiResponsesSdkRuntimeTest {
         assertTrue(payload.contains("reasoning_content"))
         assertTrue(payload.contains("attached-to-call"))
     }
+
+    @Test
+    fun `ZAI reasoning and finish reasons map without losing replay state`() {
+        val zai = OpenAiSdkMessageMapper(AiConnection.Kind.ZAI_API, "zai", "glm-5.4")
+        val sent = com.openai.models.chat.completions.ChatCompletionCreateParams.builder()
+            .model("glm-5.4")
+            .addUserMessage("test")
+            .build()
+        for ((finishReason, expected) in listOf(
+            "stop" to AiStepOutcome.COMPLETE,
+            "sensitive" to AiStepOutcome.REFUSED,
+            "model_context_window_exceeded" to AiStepOutcome.INCOMPLETE,
+            "network_error" to AiStepOutcome.FAILED,
+        )) {
+            val native = com.openai.core.jsonMapper().readValue("""{
+                "id":"completion-$finishReason","model":"glm-5.4","choices":[{"index":0,
+                "finish_reason":"$finishReason","message":{"role":"assistant",
+                "reasoning_content":"Preserved reasoning.","content":"Answer"}}]
+            }""", com.openai.models.chat.completions.ChatCompletion::class.java)
+            val response = zai.toRuntimeResponse(
+                native,
+                AiModelConfiguration.AssistantResponseFormat.TEXT,
+                sent,
+            )
+            assertEquals(expected, response.outcome)
+            assertEquals(finishReason, response.finishReason)
+            val message = response.messages.single()
+            assertEquals(
+                "Preserved reasoning.",
+                message.content.filterIsInstance<Conversation.Message.ContentItem.Thinking>().single().thinking,
+            )
+            assertEquals(AiConnection.Kind.ZAI_API.name, message.metadata["provider"])
+        }
+    }
+
     private val mapper = OpenAiResponsesMessageMapper(
         connectionId = "openai-api",
         modelConfigurationId = "openai-api-gpt-5",

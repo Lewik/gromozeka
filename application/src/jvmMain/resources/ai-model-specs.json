@@ -1,5 +1,24 @@
 [
   {
+    "id": "glm-5.4",
+    "provider": "ZAI",
+    "capabilities": ["TEXT_GENERATION", "TOOL_CALLING"],
+    "limits": {
+      "textGeneration": {
+        "contextWindowTokens": 1000000,
+        "maxOutputTokens": 131072
+      }
+    },
+    "reasoning": {
+      "modes": ["ADAPTIVE"],
+      "efforts": ["LOW", "HIGH", "MAX"]
+    },
+    "behavior": {
+      "chatCompletionsTokenLimit": "MAX_TOKENS",
+      "supportsForcedToolChoice": false
+    }
+  },
+  {
     "id": "claude-opus-5-5",
     "provider": "ANTHROPIC",
     "capabilities": ["TEXT_GENERATION", "IMAGE_INPUT", "DOCUMENT_INPUT", "STRUCTURED_OUTPUT", "TOOL_CALLING"],
