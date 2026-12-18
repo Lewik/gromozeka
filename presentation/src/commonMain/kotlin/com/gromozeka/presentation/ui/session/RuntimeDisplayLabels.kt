@@ -84,6 +84,7 @@ internal fun AiProvider.runtimeDisplayName(translation: Translation): String = t
     AiProvider.SONIOX -> "ai.provider.soniox"
     AiProvider.OLLAMA -> "ai.provider.ollama"
     AiProvider.CUSTOM -> "ai.provider.custom"
+    AiProvider.ZAI -> "ai.provider.zai"
 })
 
 internal fun runtimeProviderLabel(provider: String, translation: Translation): String =

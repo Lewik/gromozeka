@@ -288,6 +288,7 @@
     "ai.connection.kind.ollama": "Ollama",
     "ai.connection.kind.openai_api": "OpenAI API",
     "ai.connection.kind.openai_compatible": "OpenAI 兼容",
+    "ai.connection.kind.zai_api": "Z.AI API",
     "ai.connection.kind.openai_siwc": "ChatGPT 订阅 (SIWC)",
     "ai.connection.kind.openai_subscription": "OpenAI 订阅",
     "ai.connection.models": {
@@ -2170,6 +2171,7 @@
     "interpreter.translationFailed": "翻译已暂停：{error}。原文已保留。",
     "interpreter.translationInputFailed": "翻译文本处理已停止：{error}。语音识别仍在继续。",
     "ai.provider.soniox": "Soniox",
+    "ai.provider.zai": "Z.AI",
     "ai.connection.kind.soniox_api": "Soniox API",
     "ai.capability.speaker_diarization": "说话人分离",
     "interpreter.speaker": "说话人 {speaker}"

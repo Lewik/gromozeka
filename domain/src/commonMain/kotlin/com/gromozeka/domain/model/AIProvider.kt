@@ -16,5 +16,6 @@ enum class AiProvider {
     GOOGLE,
     SONIOX,
     OLLAMA,
+    ZAI,
     CUSTOM,
 }

@@ -290,6 +290,7 @@
     "ai.connection.kind.ollama": "Ollama",
     "ai.connection.kind.openai_api": "OpenAI-API",
     "ai.connection.kind.openai_compatible": "OpenAI-kompatibel",
+    "ai.connection.kind.zai_api": "Z.AI API",
     "ai.connection.kind.openai_siwc": "ChatGPT-Abo (SIWC)",
     "ai.connection.kind.openai_subscription": "OpenAI-Abonnement",
     "ai.connection.models": {
@@ -2207,6 +2208,7 @@
     "interpreter.translationFailed": "Übersetzung pausiert: {error}. Das Original bleibt erhalten.",
     "interpreter.translationInputFailed": "Texteingabe für die Übersetzung gestoppt: {error}. Die Spracherkennung läuft weiter.",
     "ai.provider.soniox": "Soniox",
+    "ai.provider.zai": "Z.AI",
     "ai.connection.kind.soniox_api": "Soniox API",
     "ai.capability.speaker_diarization": "Sprecherdiarisierung",
     "interpreter.speaker": "Sprecher {speaker}"

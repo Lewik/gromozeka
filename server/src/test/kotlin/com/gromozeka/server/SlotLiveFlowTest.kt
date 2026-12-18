@@ -247,6 +247,7 @@ class SlotLiveFlowTest {
             is AiConnection.OpenAiSiwc -> it.copy(enabled = false)
             is AiConnection.OpenAiApi -> it.copy(enabled = false)
             is AiConnection.OpenAiCompatible -> it.copy(enabled = false)
+            is AiConnection.ZaiApi -> it.copy(enabled = false)
             is AiConnection.SonioxApi -> it.copy(enabled = false)
             is AiConnection.GitHubCopilot -> it.copy(enabled = false)
             is AiConnection.AnthropicApi -> it.copy(enabled = false)

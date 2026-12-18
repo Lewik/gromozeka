@@ -24,7 +24,7 @@ class SdkConnectionModelsExecutorTest {
     fun closeHttpClients() = httpClients.close()
 
     @Test
-    fun `three gateway connection kinds use exact models prefix and preserve metadata without any model spec`() = runBlocking {
+    fun `four gateway connection kinds use exact models prefix and preserve metadata without any model spec`() = runBlocking {
         for (kind in KINDS) for (suffix in listOf("", "/")) {
             SdkHttpTestServer(MODELS).use { server ->
                 val result = SdkConnectionModelsExecutor(Sources(), httpClients, admission = TestAiAdmission()).listModels(connection(kind, server.origin + "/api/llm" + suffix), deadline())
@@ -186,6 +186,7 @@ class SdkConnectionModelsExecutorTest {
         return when (kind) {
             AiConnection.Kind.OPENAI_API -> AiConnection.OpenAiApi(id, "Models", enabled = true, baseUrl = url, apiKey = SecretRef.Inline(TOKEN), httpSettings = settings())
             AiConnection.Kind.OPENAI_COMPATIBLE -> AiConnection.OpenAiCompatible(id, "Models", enabled = true, baseUrl = url, apiKey = SecretRef.Inline(TOKEN), httpSettings = settings())
+            AiConnection.Kind.ZAI_API -> AiConnection.ZaiApi(id, "Z.AI Models", enabled = true, baseUrl = url, apiKey = SecretRef.Inline(TOKEN), httpSettings = settings())
             AiConnection.Kind.ANTHROPIC_API -> AiConnection.AnthropicApi(id, "Models", enabled = true, baseUrl = url, apiKey = SecretRef.Inline(TOKEN), httpSettings = settings())
             else -> error("Unsupported fixture")
         }
@@ -204,6 +205,11 @@ class SdkConnectionModelsExecutorTest {
     private companion object {
         const val TOKEN = "synthetic-models-token"
         const val MODELS = """{"object":"list","data":[{"id":"account/exact-opaque-id","object":"model","created":123,"owned_by":"account","capabilities":["private-extra"],"limits":{"context":999}}]}"""
-        val KINDS = listOf(AiConnection.Kind.OPENAI_API, AiConnection.Kind.OPENAI_COMPATIBLE, AiConnection.Kind.ANTHROPIC_API)
+        val KINDS = listOf(
+            AiConnection.Kind.OPENAI_API,
+            AiConnection.Kind.OPENAI_COMPATIBLE,
+            AiConnection.Kind.ZAI_API,
+            AiConnection.Kind.ANTHROPIC_API,
+        )
     }
 }

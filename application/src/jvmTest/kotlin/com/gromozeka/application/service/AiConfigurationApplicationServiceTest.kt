@@ -92,6 +92,35 @@ class AiConfigurationApplicationServiceTest {
     }
 
     @Test
+    fun `ZAI connection preserves and redacts its configured API key`() = runBlocking {
+        val repository = TestAiCatalogRepository(seed.aiCatalog, revision = 7)
+        val service = service(repository)
+        service.initialize()
+        val original = assertIs<AiConnection.ZaiApi>(
+            service.snapshot.catalog.connections.single { it.id.value == "zai-api" }
+        )
+
+        val preserved = service.upsertConnection(
+            connection = original.copy(displayName = "Z.AI renamed", apiKey = null),
+            expectedRevision = 7,
+            preserveExistingSecret = true,
+        )
+        val stored = assertIs<AiConnection.ZaiApi>(preserved.catalog.connections.single { it.id == original.id })
+        assertEquals(original.apiKey, stored.apiKey)
+
+        val inline = SecretRef.Inline("synthetic-zai-secret")
+        val replaced = service.replaceCatalog(
+            catalog = preserved.catalog,
+            expectedRevision = preserved.revision,
+            secretMutations = listOf(
+                AiCatalogSecretMutation.Set(AiCatalogSecretSlot.ConnectionApiKey(original.id), inline)
+            ),
+        )
+        assertEquals(inline, (replaced.catalog.connections.single { it.id == original.id } as AiConnection.ZaiApi).apiKey)
+        assertNull((replaced.redactInlineSecrets().catalog.connections.single { it.id == original.id } as AiConnection.ZaiApi).apiKey)
+    }
+
+    @Test
     fun `invalid catalog mutation is rejected without partial persistence`() = runBlocking {
         val repository = TestAiCatalogRepository(seed.aiCatalog, revision = 11)
         val service = service(repository)

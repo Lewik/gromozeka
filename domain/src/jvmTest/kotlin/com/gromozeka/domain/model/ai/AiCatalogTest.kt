@@ -268,6 +268,43 @@ class AiCatalogTest {
     }
 
     @Test
+    fun acceptsZaiTpmPolicy() {
+        val catalog = testCatalog()
+        val group = AiTpmGroup(
+            id = AiTpmGroup.Id("zai-tpm"),
+            key = "zai/shared",
+            displayName = "Z.AI shared quota",
+            tokenLimit = 1_000_000,
+        )
+        val policy = AiTpmPolicy(
+            group = AiTpmGroupSelector.Fixed(group.id),
+            calculator = AiQuotaCalculator.BuiltIn(),
+            feedback = AiTpmFeedbackPolicy.Fields(
+                remaining = AiQuotaValueSource.Header("x-ratelimit-remaining-tokens"),
+            ),
+        )
+
+        val configured = catalog.copy(
+            connections = listOf(
+                AiConnection.ZaiApi(
+                    id = CONNECTION_ID,
+                    displayName = "Test Z.AI",
+                )
+            ),
+            modelSpecs = catalog.modelSpecs.map { it.copy(provider = AiProvider.ZAI) },
+            modelConfigurations = catalog.modelConfigurations.map { configuration ->
+                if (configuration.id == CHAT_CONFIGURATION_ID) configuration.copy(tpm = policy) else configuration
+            },
+            tpmGroups = listOf(group),
+        )
+
+        assertEquals(
+            policy,
+            configured.modelConfigurations.single { it.id == CHAT_CONFIGURATION_ID }.tpm,
+        )
+    }
+
+    @Test
     fun validatesTokenCounterReferencesWithoutFollowingTheirOwnCountingPolicy() {
         val catalog = testCatalog()
         val main = catalog.modelConfigurations.first { it.id == CHAT_CONFIGURATION_ID }

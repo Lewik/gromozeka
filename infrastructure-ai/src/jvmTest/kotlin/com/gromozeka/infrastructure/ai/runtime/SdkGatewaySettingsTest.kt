@@ -82,6 +82,14 @@ class SdkGatewaySettingsTest {
         val native = AiConnection.OpenAiApi(AiConnection.Id("native"), "Native")
         assertEquals("ambient-native-secret", factory.resolveApiKey(native))
         assertEquals<List<SecretRef?>>(listOf(SecretRef.EnvironmentVariable("OPENAI_API_KEY")), sources.reads)
+        sources.reads.clear()
+        val zai = AiConnection.ZaiApi(
+            AiConnection.Id("zai"),
+            "Z.AI",
+            apiKey = SecretRef.EnvironmentVariable("ZAI_API_KEY"),
+        )
+        assertEquals("ambient-native-secret", factory.resolveApiKey(zai))
+        assertEquals<List<SecretRef?>>(listOf(SecretRef.EnvironmentVariable("ZAI_API_KEY")), sources.reads)
     }
 
     @Test
@@ -235,7 +243,7 @@ class SdkGatewaySettingsTest {
             reads += secretRef
             return when (secretRef) {
                 is SecretRef.Inline -> secretRef.value
-                is SecretRef.EnvironmentVariable -> if (secretRef.name in setOf("OPENAI_API_KEY", "ANTHROPIC_API_KEY")) "ambient-native-secret" else null
+                is SecretRef.EnvironmentVariable -> if (secretRef.name in setOf("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "ZAI_API_KEY")) "ambient-native-secret" else null
                 is SecretRef.File -> Files.readString(Path.of(secretRef.path)).trim()
                 null -> null
             }

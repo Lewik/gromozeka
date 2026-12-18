@@ -85,6 +85,26 @@ class OpenAiThinkingReplayTest {
     }
 
     @Test
+    fun `ZAI reasoning content survives a persisted tool result round trip`() {
+        val zai = OpenAiSdkMessageMapper(AiConnection.Kind.ZAI_API, "zai-connection", "glm-5.4")
+        val native = com.openai.core.jsonMapper().readValue(
+            completion(message, "tool_calls"),
+            ChatCompletion::class.java,
+        )
+        val response = zai.toRuntimeResponse(
+            native,
+            AiModelConfiguration.AssistantResponseFormat.TEXT,
+            zai.toCreateParams("glm-5.4", request(listOf(user))),
+        )
+        val stored = store(response)
+        val replay = outgoingAssistant(zai, stored, targetModel = "glm-5.4")
+
+        assertEquals(message.getValue("reasoning_content"), replay.getValue("reasoning_content"))
+        assertEquals(message.getValue("tool_calls"), replay.getValue("tool_calls"))
+        assertFalse("debug_only" in replay)
+    }
+
+    @Test
     fun `opaque state is not replayed across connection model provider or branch boundaries`() {
         val stored = store(mapResponse())
         val originalMetadata = stored.providerMetadata

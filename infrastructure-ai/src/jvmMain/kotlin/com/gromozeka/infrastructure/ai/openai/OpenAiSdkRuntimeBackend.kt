@@ -84,7 +84,11 @@ internal class OpenAiSdkRuntimeBackend(
     private val responsesContinuations: OpenAiResponsesContinuations,
 ) : AiRuntimeBackend {
     override fun supports(connectionKind: AiConnection.Kind): Boolean =
-        connectionKind == AiConnection.Kind.OPENAI_API || connectionKind == AiConnection.Kind.OPENAI_COMPATIBLE
+        connectionKind in setOf(
+            AiConnection.Kind.OPENAI_API,
+            AiConnection.Kind.OPENAI_COMPATIBLE,
+            AiConnection.Kind.ZAI_API,
+        )
 
     override fun capabilities(
         connection: AiConnection,
@@ -102,7 +106,8 @@ internal class OpenAiSdkRuntimeBackend(
             modelName = runtime.modelConfiguration.providerModelId,
             imageInputTokenization = runtime.modelSpec.imageInputTokenization,
         )
-        AiConnection.Kind.OPENAI_COMPATIBLE -> messageMapper(runtime)
+        AiConnection.Kind.OPENAI_COMPATIBLE,
+        AiConnection.Kind.ZAI_API -> messageMapper(runtime)
         else -> super.tokenEstimator(runtime)
     }
 
@@ -149,7 +154,8 @@ internal class OpenAiSdkRuntimeBackend(
                 tokenEstimator = tokenEstimator,
             )
 
-            is AiConnection.OpenAiCompatible -> OpenAiSdkRuntime(
+            is AiConnection.OpenAiCompatible,
+            is AiConnection.ZaiApi -> OpenAiSdkRuntime(
                 connectionKind = connection.kind,
                 modelName = modelConfiguration.providerModelId,
                 executor = executor,
@@ -298,6 +304,16 @@ internal class OpenAiSdkMessageMapper(
             "tool_calls" -> AiStepOutcome.TOOL_CALLS
             "length" -> AiStepOutcome.INCOMPLETE
             "content_filter" -> AiStepOutcome.REFUSED
+            "model_context_window_exceeded" -> if (connectionKind == AiConnection.Kind.ZAI_API) {
+                AiStepOutcome.INCOMPLETE
+            } else {
+                AiStepOutcome.FAILED
+            }
+            "sensitive" -> if (connectionKind == AiConnection.Kind.ZAI_API) {
+                AiStepOutcome.REFUSED
+            } else {
+                AiStepOutcome.FAILED
+            }
             else -> AiStepOutcome.FAILED
         }
         val content = buildList {
@@ -668,7 +684,23 @@ internal class OpenAiSdkMessageMapper(
         tools: List<AiToolCallback>,
         toolChoice: AiToolChoice,
     ) {
+        if (connectionKind == AiConnection.Kind.ZAI_API) {
+            require(toolChoice == AiToolChoice.Auto || toolChoice == AiToolChoice.None) {
+                "Z.AI Chat Completions supports only automatic tool choice"
+            }
+        }
+
         if (tools.isNotEmpty() && toolChoice !is AiToolChoice.None) {
+            if (connectionKind == AiConnection.Kind.ZAI_API) {
+                require(tools.size <= ZAI_MAX_FUNCTION_TOOLS) {
+                    "Z.AI Chat Completions supports at most $ZAI_MAX_FUNCTION_TOOLS function tools"
+                }
+                tools.forEach { tool ->
+                    require(ZAI_FUNCTION_NAME.matches(tool.definition.name)) {
+                        "Z.AI function name must match ${ZAI_FUNCTION_NAME.pattern}: ${tool.definition.name}"
+                    }
+                }
+            }
             tools.sortedBy { it.definition.name }
                 .map(::toOpenAiTool)
                 .forEach(builder::addTool)
@@ -676,7 +708,9 @@ internal class OpenAiSdkMessageMapper(
 
         when (toolChoice) {
             AiToolChoice.Auto -> Unit
-            AiToolChoice.None -> builder.toolChoice(ChatCompletionToolChoiceOption.Auto.NONE)
+            AiToolChoice.None -> if (connectionKind != AiConnection.Kind.ZAI_API) {
+                builder.toolChoice(ChatCompletionToolChoiceOption.Auto.NONE)
+            }
             AiToolChoice.RequiredAny -> if (tools.isNotEmpty()) {
                 builder.toolChoice(ChatCompletionToolChoiceOption.Auto.REQUIRED)
             }
@@ -746,6 +780,9 @@ internal class OpenAiSdkMessageMapper(
         responseFormat: AiResponseFormat,
     ) {
         if (responseFormat !is AiResponseFormat.JsonSchema) return
+        require(connectionKind != AiConnection.Kind.ZAI_API) {
+            "Z.AI Chat Completions does not support OpenAI JSON Schema response format"
+        }
 
         val schema = ResponseFormatJsonSchema.JsonSchema.Schema.builder()
             .putAllAdditionalProperties(responseFormat.schema.toOpenAiProperties())
@@ -835,6 +872,8 @@ internal class OpenAiSdkMessageMapper(
         coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt()
 
     private companion object {
+        const val ZAI_MAX_FUNCTION_TOOLS = 128
+        val ZAI_FUNCTION_NAME = Regex("^[A-Za-z0-9_-]{1,64}$")
         val schemaSyntaxParser = JsonMapper.builder()
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)

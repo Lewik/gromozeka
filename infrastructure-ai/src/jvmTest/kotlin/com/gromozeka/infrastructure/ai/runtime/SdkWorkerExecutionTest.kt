@@ -9,6 +9,8 @@ import com.gromozeka.remote.protocol.*
 import com.gromozeka.worker.runtime.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlin.test.*
@@ -32,6 +34,28 @@ class SdkWorkerExecutionTest {
                 fixture.executor.accept(fixture.envelope())
                 assertEquals(response, fixture.responses.receive())
                 assertEquals(1, server.requests.size)
+            } finally { fixture.close() }
+        }
+    }
+
+    @Test
+    fun `ZAI Worker operation preserves its dedicated chat dialect through CBOR and HTTP`() = runBlocking<Unit> {
+        val reply = """{"id":"zai-worker","object":"chat.completion","created":1,"model":"glm-5.4","choices":[{"index":0,"message":{"role":"assistant","content":"OK"},"finish_reason":"stop"}]}"""
+        SdkHttpTestServer(reply).use { server ->
+            val fixture = Fixture(server.origin, zai = true)
+            try {
+                fixture.executor.initialize()
+                fixture.executor.accept(fixture.envelope())
+                val response = withTimeout(3000) { fixture.responses.receive() }
+                val result = AiRequestResponseGatewayCodec.decodeCallResponse(requireNotNull(response.payload))
+                assertEquals(AiStepOutcome.COMPLETE, result.outcome)
+                val sent = server.requests.single()
+                assertEquals("/chat/completions", sent.target)
+                val body = kotlinx.serialization.json.Json.parseToJsonElement(sent.body).jsonObject
+                assertEquals(JsonPrimitive("glm-5.4"), body["model"])
+                assertEquals(JsonPrimitive(128), body["max_tokens"])
+                assertFalse("max_completion_tokens" in body)
+                assertFalse("tool_choice" in body)
             } finally { fixture.close() }
         }
     }
@@ -135,17 +159,34 @@ class SdkWorkerExecutionTest {
         override suspend fun save(receipt: WorkerRequestReceipt) { receipts[receipt.id] = receipt }
         override suspend fun delete(id: String) { receipts.remove(id) }
     }
-    private class Fixture(url: String, logicalSeconds: Int = 5, modelListing: Boolean = false) {
+    private class Fixture(url: String, logicalSeconds: Int = 5, modelListing: Boolean = false, zai: Boolean = false) {
         val journal = Journal()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val responses = Channel<WorkerGatewayMessage.Response>(Channel.UNLIMITED)
-        private val connection = AiConnection.OpenAiCompatible(AiConnection.Id("worker-http"), "Worker HTTP", enabled = true,
-            baseUrl = url, apiKey = SecretRef.Inline("synthetic-worker-secret"), executionTarget = AiExecutionTarget.Worker("fixture-worker"),
-            httpSettings = AiHttpSettings(noProxy = listOf("*")))
+        private val connection: AiConnection = if (zai) {
+            AiConnection.ZaiApi(
+                AiConnection.Id("worker-zai"),
+                "Worker Z.AI",
+                enabled = true,
+                baseUrl = url,
+                apiKey = SecretRef.Inline("synthetic-worker-secret"),
+                executionTarget = AiExecutionTarget.Worker("fixture-worker"),
+                httpSettings = AiHttpSettings(noProxy = listOf("*")),
+            )
+        } else {
+            AiConnection.OpenAiCompatible(AiConnection.Id("worker-http"), "Worker HTTP", enabled = true,
+                baseUrl = url, apiKey = SecretRef.Inline("synthetic-worker-secret"), executionTarget = AiExecutionTarget.Worker("fixture-worker"),
+                httpSettings = AiHttpSettings(noProxy = listOf("*")))
+        }
+        private val modelId = if (zai) "glm-5.4" else "exact-model"
         private val runtime = ResolvedAiRuntime(connection,
-            AiModelConfiguration(AiModelConfiguration.Id("model"), connection.id, "exact-model", "Model"),
-            AiModelSpec("exact-model", connection.kind.provider, setOf(AiModelCapability.TEXT_GENERATION),
-                AiModelSpec.Limits(AiModelSpec.Limits.TextGeneration(32000, 8192))))
+            AiModelConfiguration(AiModelConfiguration.Id("model"), connection.id, modelId, "Model"),
+            AiModelSpec(modelId, connection.kind.provider, setOf(AiModelCapability.TEXT_GENERATION),
+                AiModelSpec.Limits(AiModelSpec.Limits.TextGeneration(1_000_000, 131_072)),
+                behavior = if (zai) AiModelBehavior(
+                    chatCompletionsTokenLimit = AiModelBehavior.ChatCompletionsTokenLimit.MAX_TOKENS,
+                    supportsForcedToolChoice = false,
+                ) else AiModelBehavior()))
         private val started = Clock.System.now()
         private val request = AiRuntimeRequest(listOf("Synthetic system"), listOf(Conversation.Message(
             Conversation.Message.Id("message"), Conversation.Id("conversation"), role = Conversation.Message.Role.USER,

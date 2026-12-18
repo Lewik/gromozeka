@@ -143,8 +143,7 @@ internal class AiTpmPolicyDraft(initial: AiTpmPolicy?) {
 internal fun AiTpmPolicyEditor(draft: AiTpmPolicyDraft, groups: List<AiTpmGroup>, connection: AiConnection?, contextWindowTokens: Int? = null) {
     val text = LocalTranslation.current
     val uri = LocalUriHandler.current
-    val supported = connection?.kind in setOf(AiConnection.Kind.OPENAI_API, AiConnection.Kind.OPENAI_COMPATIBLE,
-        AiConnection.Kind.ANTHROPIC_API, AiConnection.Kind.OPENAI_SUBSCRIPTION)
+    val supported = connection?.kind?.supportsTpmPolicy == true
     TpmToggle(draft.enabled, { draft.enabled = it }, "ai.tpm.enabled", enabled = supported || draft.enabled)
     if (!supported) Text(text.text("ai.tpm.http_only"), style = MaterialTheme.typography.bodySmall)
     if (!draft.enabled) return

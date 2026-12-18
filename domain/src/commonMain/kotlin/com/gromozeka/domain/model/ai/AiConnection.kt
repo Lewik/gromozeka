@@ -65,6 +65,7 @@ sealed interface AiConnection {
         OPENAI_SIWC(AiProvider.OPENAI),
         GITHUB_COPILOT(AiProvider.OPENAI),
         OPENAI_COMPATIBLE(AiProvider.CUSTOM),
+        ZAI_API(AiProvider.ZAI),
         SONIOX_API(AiProvider.SONIOX),
         ANTHROPIC_API(AiProvider.ANTHROPIC),
         ANTHROPIC_BEDROCK(AiProvider.ANTHROPIC),
@@ -194,6 +195,30 @@ sealed interface AiConnection {
             validateDisplayName(displayName)
             AiHttpSettings.validateBaseUrl(baseUrl)
             require(baseUrl.isNotBlank()) { "OpenAI-compatible base URL must not be blank" }
+        }
+    }
+
+    @Serializable
+    @SerialName("zai_api")
+    data class ZaiApi(
+        override val id: Id,
+        override val displayName: String,
+        override val enabled: Boolean = true,
+        override val baseUrl: String = DEFAULT_BASE_URL,
+        override val apiKey: SecretRef? = null,
+        override val executionTarget: AiExecutionTarget = AiExecutionTarget.Server,
+        override val httpSettings: AiHttpSettings = AiHttpSettings(),
+    ) : AiConnection, ConfigurableHttpAiConnection {
+        override val kind = Kind.ZAI_API
+
+        init {
+            validateDisplayName(displayName)
+            AiHttpSettings.validateBaseUrl(baseUrl)
+            require(baseUrl.isNotBlank()) { "Z.AI API base URL must not be blank" }
+        }
+
+        companion object {
+            const val DEFAULT_BASE_URL = "https://api.z.ai/api/paas/v4/"
         }
     }
 

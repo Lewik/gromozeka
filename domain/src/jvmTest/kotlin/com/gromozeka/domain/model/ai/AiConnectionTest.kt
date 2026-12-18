@@ -78,6 +78,23 @@ class AiConnectionTest {
     }
 
     @Test
+    fun zaiConnectionHasDedicatedProviderAndRoundTrips() {
+        val connection: AiConnection = AiConnection.ZaiApi(
+            id = AiConnection.Id("zai-api"),
+            displayName = "Z.AI API",
+            apiKey = com.gromozeka.domain.model.SecretRef.EnvironmentVariable("ZAI_API_KEY"),
+            executionTarget = AiExecutionTarget.Worker("worker-1"),
+        )
+
+        assertEquals(AiProvider.ZAI, connection.kind.provider)
+        assertEquals(AiConnection.Kind.ZAI_API, connection.kind)
+        assertEquals(
+            connection,
+            Json.decodeFromString<AiConnection>(Json.encodeToString(connection)),
+        )
+    }
+
+    @Test
     fun claudeCodeConnectionRequiresExecutablePath() {
         assertFailsWith<IllegalArgumentException> {
             AiConnection.ClaudeCode(

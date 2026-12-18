@@ -14,8 +14,8 @@ import kotlin.test.assertEquals
 
 class WorkerGatewayProtocolTest {
     @Test
-    fun `Worker Gateway protocol advances for image dimensions and mandatory invocation after speech target`() {
-        assertEquals(42, WORKER_GATEWAY_PROTOCOL_VERSION)
+    fun `Worker Gateway protocol advances for ZAI connection serialization`() {
+        assertEquals(43, WORKER_GATEWAY_PROTOCOL_VERSION)
     }
 
     @Test
@@ -41,7 +41,14 @@ class WorkerGatewayProtocolTest {
             webSearchEnabled = false,
             executionTarget = AiExecutionTarget.Server,
         )
-        val catalog = AiCatalog(listOf(connection, siwc), listOf(spec), listOf(model),
+        val zai = AiConnection.ZaiApi(
+            id = AiConnection.Id("zai"),
+            displayName = "Z.AI",
+            enabled = true,
+            apiKey = com.gromozeka.domain.model.SecretRef.EnvironmentVariable("ZAI_API_KEY"),
+            executionTarget = AiExecutionTarget.Worker("exact-worker"),
+        )
+        val catalog = AiCatalog(listOf(connection, siwc, zai), listOf(spec), listOf(model),
             AiRuntimeAssignment.Purpose.entries.filter { it.requiresExplicitAssignment }.map {
                 AiRuntimeAssignment(it, AiRuntimeSelection(model.id))
             }, AgentDefinition.Id("synthetic-agent"))

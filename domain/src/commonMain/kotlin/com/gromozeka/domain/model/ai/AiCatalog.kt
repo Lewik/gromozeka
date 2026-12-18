@@ -22,8 +22,7 @@ data class AiCatalog(
         }
         modelConfigurations.forEach { configuration -> configuration.tpm?.let { policy ->
             val connection = requireNotNull(connections.find { it.id == configuration.connectionId })
-            require(connection.kind in setOf(AiConnection.Kind.OPENAI_API, AiConnection.Kind.OPENAI_COMPATIBLE,
-                AiConnection.Kind.ANTHROPIC_API, AiConnection.Kind.OPENAI_SUBSCRIPTION)) { "TPM requires a supported JSON HTTP adapter" }
+            require(connection.kind.supportsTpmPolicy) { "TPM requires a supported JSON HTTP adapter" }
             val ids = listOfNotNull((policy.group as? AiTpmGroupSelector.Fixed)?.groupId, policy.fallbackGroupId)
             require(ids.all { id -> tpmGroups.any { it.id == id } }) { "TPM policy references an unavailable group" }
         } }
