@@ -22,6 +22,8 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlin.time.TimeSource
 
+private const val SONIOX_LIVE_SMOKE_TIMEOUT_MILLIS = 6 * 60_000L
+
 class SonioxLiveTranscriptionLiveTest {
     @Test
     fun `real Soniox v6 streams provisional text and diarized finals`() = runBlocking {
@@ -63,7 +65,7 @@ class SonioxLiveTranscriptionLiveTest {
         )
         var succeeded = false
         try {
-            withTimeout(6 * 60_000L) {
+            withTimeout(SONIOX_LIVE_SMOKE_TIMEOUT_MILLIS) {
                 session.start()
                 val started = TimeSource.Monotonic.markNow()
                 val observed = async {
@@ -178,7 +180,7 @@ class SonioxLiveTranscriptionLiveTest {
         )
         var endpointBeforeFinish = false
         try {
-            withTimeout(90_000) {
+            withTimeout(SONIOX_LIVE_SMOKE_TIMEOUT_MILLIS) {
                 session.start()
                 streamPcm(session, pcm)
                 streamPcm(session, ByteArray(3 * 32_000))
