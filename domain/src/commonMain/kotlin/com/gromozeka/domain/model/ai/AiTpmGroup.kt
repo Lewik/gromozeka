@@ -121,6 +121,22 @@ sealed interface AiTpmFeedbackPolicy {
     @Serializable enum class RetryFormat { SECONDS, MILLISECONDS, HTTP_DATE, RETRY_AFTER }
 }
 
+val AiConnection.Kind.supportsTpmPolicy: Boolean
+    get() = when (this) {
+        AiConnection.Kind.OPENAI_API,
+        AiConnection.Kind.OPENAI_SUBSCRIPTION,
+        AiConnection.Kind.OPENAI_COMPATIBLE,
+        AiConnection.Kind.ZAI_API,
+        AiConnection.Kind.ANTHROPIC_API -> true
+        AiConnection.Kind.OPENAI_SIWC,
+        AiConnection.Kind.GITHUB_COPILOT,
+        AiConnection.Kind.SONIOX_API,
+        AiConnection.Kind.ANTHROPIC_BEDROCK,
+        AiConnection.Kind.CLAUDE_CODE,
+        AiConnection.Kind.GEMINI_API,
+        AiConnection.Kind.OLLAMA -> false
+    }
+
 @Serializable
 data class AiTpmPolicy(
     val group: AiTpmGroupSelector,

@@ -67,6 +67,7 @@ import com.gromozeka.domain.model.ai.AiExecutionTarget
 import com.gromozeka.domain.model.ai.AiModelCapability
 import com.gromozeka.domain.model.ai.AiModelConfiguration
 import com.gromozeka.domain.model.ai.hasContextCountApi
+import com.gromozeka.domain.model.ai.supportsTpmPolicy
 import com.gromozeka.domain.model.ai.AiModelSpec
 import com.gromozeka.domain.model.ai.AiModelBehavior
 import com.gromozeka.domain.model.ai.AiReasoningCapabilities
@@ -2133,13 +2134,7 @@ private fun ModelConfigurationDialog(
                     } else {
                         null
                     }
-                    require(!tpmDraft.enabled || selectedConnection?.kind in setOf(
-                        AiConnection.Kind.OPENAI_API,
-                        AiConnection.Kind.OPENAI_COMPATIBLE,
-                        AiConnection.Kind.ZAI_API,
-                        AiConnection.Kind.ANTHROPIC_API,
-                        AiConnection.Kind.OPENAI_SUBSCRIPTION,
-                    )) {
+                    require(!tpmDraft.enabled || selectedConnection?.kind?.supportsTpmPolicy == true) {
                         translation.text("ai.tpm.http_only")
                     }
                     AiModelConfiguration(
