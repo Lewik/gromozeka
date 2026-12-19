@@ -86,8 +86,10 @@ class OpenAiLiveTranscriptionProvider(
         runtime: ResolvedAiRuntime,
         languages: List<String>,
         nativeTranslationLanguage: String?,
+        sonioxEndpointDetectionEnabled: Boolean,
     ): LiveTranscriptionSession {
         require(nativeTranslationLanguage == null) { "OpenAI Live does not provide native translation" }
+        require(!sonioxEndpointDetectionEnabled) { "OpenAI Live does not support Soniox endpoint detection" }
         require(runtime.connection.kind == AiConnection.Kind.OPENAI_API) { "Live transcription requires an OpenAI API connection" }
         val model = runtime.modelConfiguration.providerModelId
         require(model in NATIVE_REALTIME_MODELS) { "Unsupported OpenAI Live transcription model: $model" }

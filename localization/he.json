@@ -2231,6 +2231,8 @@
     "ai.runtime.purpose.live_translation.label": "תרגום חי",
     "ai.runtime.purpose.live_translation.description": "מודל טקסט של OpenAI לתרגום בהקשר בלשונית Live.",
     "interpreter.nativeTranslation": "תרגום חי של Soniox",
+    "interpreter.sonioxEndpointDetection": "נקודות סיום סמנטיות",
+    "interpreter.sonioxEndpointDetectionHint": "גבולות דיבור טבעיים יותר; עשוי להפחית את דיוק זיהוי הדוברים.",
     "interpreter.translationModel": "מודל תרגום",
     "interpreter.noTranslationModel": "יש להגדיר מודל טקסט פעיל של OpenAI עם פלט מובנה וביצוע בשרת.",
     "interpreter.translationLanguages": "שפות תרגום",

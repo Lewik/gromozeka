@@ -23,6 +23,7 @@ interface LiveTranscriptionBackend {
         runtime: ResolvedAiRuntime,
         languages: List<String>,
         nativeTranslationLanguage: String?,
+        sonioxEndpointDetectionEnabled: Boolean,
     ): LiveTranscriptionSession
 }
 
@@ -45,9 +46,16 @@ class RoutingLiveTranscriptionProvider(
         selection: AiRuntimeSelection,
         languages: List<String>,
         nativeTranslationLanguage: String?,
+        sonioxEndpointDetectionEnabled: Boolean,
     ): LiveTranscriptionSession {
         val route = resolveRoute(selection)
-        return route.backend.open(userStableId, route.runtime, languages, nativeTranslationLanguage)
+        return route.backend.open(
+            userStableId,
+            route.runtime,
+            languages,
+            nativeTranslationLanguage,
+            sonioxEndpointDetectionEnabled,
+        )
     }
 
     private fun resolveRoute(selection: AiRuntimeSelection): Route {

@@ -15685,6 +15685,20 @@
     "description": "Separate Live tab: Soniox native speech translation target and column.",
     "args": []
   },
+  "interpreter.sonioxEndpointDetection": {
+    "source": [
+      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/LiveInterpreterScreen.kt"
+    ],
+    "description": "Separate Live tab: optional Soniox semantic endpoint detection. Keep the label concise.",
+    "args": []
+  },
+  "interpreter.sonioxEndpointDetectionHint": {
+    "source": [
+      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/LiveInterpreterScreen.kt"
+    ],
+    "description": "Explain the Soniox tradeoff: more natural utterance boundaries can reduce realtime speaker-label accuracy.",
+    "args": []
+  },
   "interpreter.translationLanguages": {
     "source": [
       "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/LiveInterpreterScreen.kt"

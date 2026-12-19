@@ -212,11 +212,15 @@ class LiveInterpreterSessionOwnershipTest {
     fun `PCM is forwarded once and provider text remains original`() = runBlocking {
         val owner = owner("user-1", "connection-1")
         val events = Channel<ServerPayload>(Channel.UNLIMITED)
-        service.start(owner, user(owner.userId.value), request("live-1").copy(languages = emptyList())) { events.send(it) }
+        service.start(owner, user(owner.userId.value), request("live-1").copy(
+            languages = emptyList(),
+            sonioxEndpointDetectionEnabled = true,
+        )) { events.send(it) }
         val upstream = withTimeout(3_000) { provider.opened.receive() }
         events.next<LiveInterpreterStatusEvent>()
         assertEquals(emptyList(), provider.lastLanguages)
         assertEquals(selection, provider.lastSelection)
+        assertTrue(provider.lastSonioxEndpointDetectionEnabled)
         val bytes = ByteArray(3_200) { (it % 127).toByte() }
         assertTrue(service.append(owner, user(owner.userId.value), audio("live-1", bytes)))
         assertContentEquals(bytes, withTimeout(3_000) { upstream.audio.receive() })
@@ -488,6 +492,7 @@ class LiveInterpreterSessionOwnershipTest {
         var staticAvailabilityFailure: SpeechAvailabilityFailure? = null
         var lastLanguages: List<String>? = null
         var lastSelection: AiRuntimeSelection? = null
+        var lastSonioxEndpointDetectionEnabled = false
         var turnDetection = LiveTranscriptionTurnDetection.CLIENT
 
         override fun availabilityFailure(selection: AiRuntimeSelection): SpeechAvailabilityFailure? =
@@ -498,9 +503,11 @@ class LiveInterpreterSessionOwnershipTest {
             selection: AiRuntimeSelection,
             languages: List<String>,
             nativeTranslationLanguage: String?,
+            sonioxEndpointDetectionEnabled: Boolean,
         ): LiveTranscriptionSession {
             lastLanguages = languages
             lastSelection = selection
+            lastSonioxEndpointDetectionEnabled = sonioxEndpointDetectionEnabled
             return FakeSession(turnDetection).also { opened.send(it) }
         }
     }

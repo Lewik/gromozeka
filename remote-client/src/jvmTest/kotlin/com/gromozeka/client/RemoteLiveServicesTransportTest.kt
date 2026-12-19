@@ -101,6 +101,7 @@ class RemoteLiveServicesTransportTest {
                 val request = incoming.receive().envelope()
                 val start = request.payload as StartLiveInterpreterRequest
                 assertEquals("ru", start.nativeTranslationLanguage)
+                assertTrue(start.sonioxEndpointDetectionEnabled)
                 sendPayload("early-status", LiveInterpreterStatusEvent(start.sessionId, "interpreter.status.listening"))
                 sendPayload(request.id, LiveInterpreterStartedResponse(start.sessionId))
                 val cancel = incoming.receive().envelope().payload as CancelLiveInterpreterCommand
@@ -119,7 +120,10 @@ class RemoteLiveServicesTransportTest {
         try {
             withTimeout(10_000) {
                 val session = RemoteRealtimeTranscriptionService(client).start(
-                    listOf("he", "en", "ru"), selection, nativeTranslationLanguage = "ru",
+                    listOf("he", "en", "ru"),
+                    selection,
+                    nativeTranslationLanguage = "ru",
+                    sonioxEndpointDetectionEnabled = true,
                 )
                 val status = session.events.first() as LiveInterpreterStatusEvent
                 assertEquals("interpreter.status.listening", status.messageKey)

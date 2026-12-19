@@ -2157,6 +2157,8 @@
     "ai.runtime.purpose.live_translation.label": "实时翻译",
     "ai.runtime.purpose.live_translation.description": "用于 Live 标签页上下文翻译的 OpenAI 文本模型。",
     "interpreter.nativeTranslation": "Soniox 实时翻译",
+    "interpreter.sonioxEndpointDetection": "语义端点",
+    "interpreter.sonioxEndpointDetectionHint": "话语边界更自然，但可能降低说话人标签的准确性。",
     "interpreter.translationModel": "翻译模型",
     "interpreter.noTranslationModel": "请配置并启用支持结构化输出和服务器执行的 OpenAI 文本模型。",
     "interpreter.translationLanguages": "翻译语言",

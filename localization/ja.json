@@ -2157,6 +2157,8 @@
     "ai.runtime.purpose.live_translation.label": "ライブ翻訳",
     "ai.runtime.purpose.live_translation.description": "Liveタブで文脈を考慮して翻訳するOpenAIテキストモデル。",
     "interpreter.nativeTranslation": "Soniox ライブ翻訳",
+    "interpreter.sonioxEndpointDetection": "セマンティック終端",
+    "interpreter.sonioxEndpointDetectionHint": "発話の区切りがより自然になりますが、話者ラベルの精度が下がる場合があります。",
     "interpreter.translationModel": "翻訳モデル",
     "interpreter.noTranslationModel": "構造化出力とサーバー実行に対応するOpenAIテキストモデルを設定して有効にしてください。",
     "interpreter.translationLanguages": "翻訳先の言語",

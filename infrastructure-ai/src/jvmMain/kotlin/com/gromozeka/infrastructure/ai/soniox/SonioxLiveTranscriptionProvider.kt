@@ -26,8 +26,6 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import org.springframework.stereotype.Component
 
-internal const val SONIOX_LIVE_ENDPOINT_DETECTION = true
-
 @Component
 class SonioxLiveTranscriptionProvider(
     private val settingsProvider: SettingsProvider,
@@ -52,6 +50,7 @@ class SonioxLiveTranscriptionProvider(
         runtime: ResolvedAiRuntime,
         languages: List<String>,
         nativeTranslationLanguage: String?,
+        sonioxEndpointDetectionEnabled: Boolean,
     ): LiveTranscriptionSession {
         val connection = runtime.connection as? AiConnection.SonioxApi
             ?: error("Soniox Live requires a Soniox API connection")
@@ -68,7 +67,7 @@ class SonioxLiveTranscriptionProvider(
             languages = languages.map(::normalizeSonioxLanguageCode).distinct(),
             enableLanguageIdentification = true,
             enableSpeakerDiarization = true,
-            enableEndpointDetection = SONIOX_LIVE_ENDPOINT_DETECTION,
+            enableEndpointDetection = sonioxEndpointDetectionEnabled,
             nativeTranslationLanguage = nativeTranslationLanguage?.let(::normalizeSonioxLanguageCode),
             httpSettings = connection.httpSettings,
         )

@@ -2,6 +2,7 @@ package com.gromozeka.infrastructure.ai
 
 import com.gromozeka.domain.model.AiProvider
 import com.gromozeka.domain.model.SpeechAvailabilityFailure
+import com.gromozeka.domain.model.ai.AiAdmissionOutcome
 import com.gromozeka.domain.model.ai.AiCatalogSnapshot
 import com.gromozeka.domain.model.ai.AiConnection
 import com.gromozeka.domain.model.ai.AiExecutionTarget
@@ -10,12 +11,17 @@ import com.gromozeka.domain.model.ai.AiModelConfiguration
 import com.gromozeka.domain.model.ai.AiModelSpec
 import com.gromozeka.domain.model.ai.AiRuntimeSelection
 import com.gromozeka.domain.service.AiConfigurationProvider
+import com.gromozeka.domain.service.LiveTranscriptionEvent
 import com.gromozeka.domain.service.LiveTranscriptionSession
+import com.gromozeka.domain.service.LiveTranscriptionTurnDetection
 import com.gromozeka.domain.service.ResolvedAiRuntime
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class LiveTranscriptionRoutingTest {
     private val selection = AiRuntimeSelection(AiModelConfiguration.Id("live-configuration"))
@@ -51,6 +57,20 @@ class LiveTranscriptionRoutingTest {
 
         assertNull(provider(runtime(), backend).availabilityFailure(selection))
         assertEquals(1, backend.availabilityChecks)
+    }
+
+    @Test
+    fun `open forwards Soniox endpoint detection to the selected backend`() = runTest {
+        val backend = RecordingBackend()
+
+        provider(runtime(), backend).open(
+            userStableId = "user-1",
+            selection = selection,
+            languages = listOf("he", "en", "ru"),
+            sonioxEndpointDetectionEnabled = true,
+        )
+
+        assertTrue(backend.lastSonioxEndpointDetectionEnabled)
     }
 
     private fun provider(runtime: ResolvedAiRuntime, backend: RecordingBackend): RoutingLiveTranscriptionProvider {
@@ -97,6 +117,7 @@ class LiveTranscriptionRoutingTest {
         private val failure: SpeechAvailabilityFailure? = null,
     ) : LiveTranscriptionBackend {
         var availabilityChecks = 0
+        var lastSonioxEndpointDetectionEnabled = false
 
         override fun supports(runtime: ResolvedAiRuntime): Boolean = true
 
@@ -110,6 +131,17 @@ class LiveTranscriptionRoutingTest {
             runtime: ResolvedAiRuntime,
             languages: List<String>,
             nativeTranslationLanguage: String?,
-        ): LiveTranscriptionSession = error("Not used")
+            sonioxEndpointDetectionEnabled: Boolean,
+        ): LiveTranscriptionSession {
+            lastSonioxEndpointDetectionEnabled = sonioxEndpointDetectionEnabled
+            return object : LiveTranscriptionSession {
+                override val events = emptyFlow<LiveTranscriptionEvent>()
+                override val turnDetection = LiveTranscriptionTurnDetection.PROVIDER
+                override suspend fun appendAudio(pcm: ByteArray) = Unit
+                override suspend fun commit() = Unit
+                override suspend fun finishInput() = Unit
+                override suspend fun close(outcome: AiAdmissionOutcome) = Unit
+            }
+        }
     }
 }

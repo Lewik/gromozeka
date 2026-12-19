@@ -23,6 +23,7 @@ interface RealtimeTranscriptionClient {
         languages: List<String>,
         selection: AiRuntimeSelection? = null,
         nativeTranslationLanguage: String? = null,
+        sonioxEndpointDetectionEnabled: Boolean = false,
         resultMode: RealtimeTranscriptionResultMode = RealtimeTranscriptionResultMode.SEGMENTS,
         sessionId: String = uuid7(),
     ): RealtimeTranscriptionRemoteSession
@@ -49,6 +50,7 @@ class RemoteRealtimeTranscriptionService internal constructor(
         languages: List<String>,
         selection: AiRuntimeSelection?,
         nativeTranslationLanguage: String?,
+        sonioxEndpointDetectionEnabled: Boolean,
         resultMode: RealtimeTranscriptionResultMode,
         sessionId: String,
     ): RealtimeTranscriptionRemoteSession {
@@ -58,6 +60,7 @@ class RemoteRealtimeTranscriptionService internal constructor(
                 languages = languages,
                 transcriptionRuntimeSelection = selection,
                 nativeTranslationLanguage = nativeTranslationLanguage,
+                sonioxEndpointDetectionEnabled = sonioxEndpointDetectionEnabled,
                 resultMode = resultMode,
             ))
         } catch (error: RemoteConnectionLostException) {

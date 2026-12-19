@@ -822,6 +822,7 @@ data class StartLiveInterpreterRequest(
     val languages: List<String> = listOf("he", "en", "ru"),
     val transcriptionRuntimeSelection: AiRuntimeSelection? = null,
     val nativeTranslationLanguage: String? = null,
+    val sonioxEndpointDetectionEnabled: Boolean = false,
     val resultMode: RealtimeTranscriptionResultMode = RealtimeTranscriptionResultMode.SEGMENTS,
 ) : ClientRequest {
     init {

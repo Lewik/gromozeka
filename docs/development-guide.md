@@ -454,10 +454,13 @@ the default is `https://stt-rt.soniox.com/transcribe-websocket`, and regional pr
 can use the corresponding EU, Japan, or India endpoint.
 
 The client sends the existing PCM16BE/16 kHz mono stream directly to Soniox. The
-session enables language identification, speaker diarization, and Soniox semantic
-endpoint detection with the provider's default latency and sensitivity settings.
-Manual finalization remains disabled: Soniox may revise provisional tokens itself,
-while finalized tokens are immutable. A final `<end>` token closes the current source
+session enables language identification and speaker diarization. **Semantic endpoints**
+are an optional Soniox-only Live setting and are off by default because Soniox documents
+reduced realtime diarization accuracy when endpoint detection is enabled. The choice is
+fixed for an active or resumable Live session. When enabled, the provider's default
+endpoint latency and sensitivity settings are used. Manual
+finalization remains disabled: Soniox may revise provisional tokens itself, while
+finalized tokens are immutable. A final `<end>` token closes the current source
 block without entering visible text or stopping the microphone/WebSocket. The UI shows
 provisional text immediately and attaches Soniox's session-stable anonymous speaker
 label to finalized source blocks. Speaker changes close translation source blocks so
@@ -497,7 +500,9 @@ continue through the independent contextual text-translation pipeline.
 `GROMOZEKA_SONIOX_LIVE_AUDIO` to a one-second to five-minute recording. Optional
 variables are `GROMOZEKA_SONIOX_LIVE_HINTS`,
 `GROMOZEKA_SONIOX_LIVE_MIN_SPEAKERS`, and comma-separated
-`GROMOZEKA_SONIOX_LIVE_EXPECTED`. Set `GROMOZEKA_SONIOX_LIVE_TRANSLATE_TO` to
+`GROMOZEKA_SONIOX_LIVE_EXPECTED`. Set `GROMOZEKA_SONIOX_LIVE_ENDPOINT_DETECTION=true`
+to run the main smoke with semantic endpoints; it defaults to false like the UI.
+Set `GROMOZEKA_SONIOX_LIVE_TRANSLATE_TO` to
 exercise native one-way translation and optionally provide comma-separated
 `GROMOZEKA_SONIOX_LIVE_EXPECTED_TRANSLATION`. The test streams in real time and
 verifies provisional text, ordered immutable originals and translations, timestamps,

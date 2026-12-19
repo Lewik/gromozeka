@@ -2231,6 +2231,8 @@
     "ai.runtime.purpose.live_translation.label": "Tradução ao vivo",
     "ai.runtime.purpose.live_translation.description": "Modelo de texto OpenAI para tradução contextual na aba Live.",
     "interpreter.nativeTranslation": "Tradução ao vivo do Soniox",
+    "interpreter.sonioxEndpointDetection": "Endpoints semânticos",
+    "interpreter.sonioxEndpointDetectionHint": "Limites de fala mais naturais; podem reduzir a precisão da identificação de locutores.",
     "interpreter.translationModel": "Modelo de tradução",
     "interpreter.noTranslationModel": "Configure um modelo de texto OpenAI ativo com saída estruturada e execução no servidor.",
     "interpreter.translationLanguages": "Idiomas de tradução",

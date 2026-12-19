@@ -86,15 +86,20 @@ fun LiveInterpreterScreen(
     val selectedModel = models.firstOrNull { it.id == preferredId }
     val selectedTextModel = textModels.firstOrNull { it.id == preferredTextId }
     val selectedRuntime = selectedModel?.let { catalog?.resolveRuntimeIfAvailable(AiRuntimeSelection(it.id)) }
-    val nativeTranslationSupported = selectedRuntime?.connection?.kind == AiConnection.Kind.SONIOX_API
+    val sonioxSelected = selectedRuntime?.connection?.kind == AiConnection.Kind.SONIOX_API
     val resuming = state.phase == LiveInterpreterPhase.PAUSED
     val nativeTranslationSelection = if (state.phase.isActive || resuming) {
         state.activeNativeTranslationLanguage
     } else {
         state.nativeTranslationLanguage
     }
+    val sonioxEndpointDetectionSelection = if (state.phase.isActive || resuming) {
+        state.activeSonioxEndpointDetectionEnabled
+    } else {
+        state.sonioxEndpointDetectionEnabled
+    }
     val nativeColumnLanguage = state.activeNativeTranslationLanguage
-        ?: state.nativeTranslationLanguage.takeIf { nativeTranslationSupported }
+        ?: state.nativeTranslationLanguage.takeIf { sonioxSelected }
     val textLanguages = textState.languages.filterNot { it == nativeColumnLanguage }
     val languageHintsValid = remember(state.languageHintsText) {
         try { parseLiveLanguageHints(state.languageHintsText); true } catch (_: IllegalArgumentException) { false }
@@ -128,7 +133,11 @@ fun LiveInterpreterScreen(
                         }
                     }
                     Button(onClick = { selectedModel?.let {
-                        controller.start(AiRuntimeSelection(it.id), nativeTranslationSelection.takeIf { nativeTranslationSupported })
+                        controller.start(
+                            selection = AiRuntimeSelection(it.id),
+                            nativeTranslationLanguage = nativeTranslationSelection.takeIf { sonioxSelected },
+                            sonioxEndpointDetectionEnabled = sonioxSelected && sonioxEndpointDetectionSelection,
+                        )
                     } },
                         enabled = selectedModel != null && languageHintsValid && controller.unavailableReason == null) {
                         Text(translation.text(if (state.phase == LiveInterpreterPhase.PAUSED) "interpreter.resume" else "interpreter.start"))
@@ -148,13 +157,30 @@ fun LiveInterpreterScreen(
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             LiveModelMenu(translation.text("interpreter.model"), models, selectedModel,
                 !state.phase.isActive && state.phase != LiveInterpreterPhase.PAUSED, controller::selectModel)
-            if (nativeTranslationSupported) {
+            if (sonioxSelected) {
                 LiveNativeTranslationMenu(nativeTranslationSelection, names,
                     !state.phase.isActive && state.phase != LiveInterpreterPhase.PAUSED,
                     controller::setNativeTranslationLanguage)
             }
+            if (sonioxSelected) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(
+                        checked = sonioxEndpointDetectionSelection,
+                        onCheckedChange = controller::setSonioxEndpointDetectionEnabled,
+                        enabled = !state.phase.isActive && state.phase != LiveInterpreterPhase.PAUSED,
+                    )
+                    Text(translation.text("interpreter.sonioxEndpointDetection"))
+                }
+            }
             LiveModelMenu(translation.text("interpreter.translationModel"), textModels, selectedTextModel, true, controller.translations::selectModel)
             LiveLanguageMenu(textState.languages, names, controller.translations::toggleLanguage, controller.translations::addLanguage)
+        }
+        if (sonioxSelected && sonioxEndpointDetectionSelection) {
+            Text(
+                translation.text("interpreter.sonioxEndpointDetectionHint"),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
         if (models.isEmpty()) Text(translation.text("interpreter.noModel"), color = MaterialTheme.colorScheme.error)
         if (textModels.isEmpty() && textLanguages.isNotEmpty()) {

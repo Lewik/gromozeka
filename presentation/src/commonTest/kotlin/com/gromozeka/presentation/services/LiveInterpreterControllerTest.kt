@@ -292,6 +292,26 @@ class LiveInterpreterControllerTest {
     }
 
     @Test
+    fun `Soniox endpoint detection defaults off and is immutable while running`() = runTest {
+        val client = FakeClient()
+        val controller = LiveInterpreterController(client, client, FakeMicrophone(), backgroundScope)
+        assertFalse(controller.state.value.sonioxEndpointDetectionEnabled)
+
+        controller.setSonioxEndpointDetectionEnabled(true)
+        controller.start(selection, sonioxEndpointDetectionEnabled = true)
+        runCurrent()
+
+        assertEquals(listOf(true), client.sonioxEndpointDetectionValues)
+        assertTrue(controller.state.value.activeSonioxEndpointDetectionEnabled)
+        assertFailsWith<IllegalStateException> { controller.setSonioxEndpointDetectionEnabled(false) }
+
+        controller.stop()
+        runCurrent()
+        controller.setSonioxEndpointDetectionEnabled(false)
+        assertFalse(controller.state.value.sonioxEndpointDetectionEnabled)
+    }
+
+    @Test
     fun `native Soniox translation is displayed and suppresses duplicate text translation`() = runTest {
         val client = FakeClient()
         val controller = LiveInterpreterController(
@@ -378,17 +398,20 @@ class LiveInterpreterControllerTest {
         val sessions = mutableListOf<FakeRemote>()
         val languages = mutableListOf<List<String>>()
         val nativeTranslationLanguages = mutableListOf<String?>()
+        val sonioxEndpointDetectionValues = mutableListOf<Boolean>()
 
         override suspend fun start(
             languages: List<String>,
             selection: AiRuntimeSelection?,
             nativeTranslationLanguage: String?,
+            sonioxEndpointDetectionEnabled: Boolean,
             resultMode: RealtimeTranscriptionResultMode,
             sessionId: String,
         ): RealtimeTranscriptionRemoteSession {
             starts += 1
             this.languages += languages.toList()
             nativeTranslationLanguages += nativeTranslationLanguage
+            sonioxEndpointDetectionValues += sonioxEndpointDetectionEnabled
             startFailure?.let { throw it }
             return FakeRemote(sessionId).also { sessions += it }
         }

@@ -2157,6 +2157,8 @@
     "ai.runtime.purpose.live_translation.label": "실시간 번역",
     "ai.runtime.purpose.live_translation.description": "Live 탭에서 문맥에 맞게 번역하는 OpenAI 텍스트 모델입니다.",
     "interpreter.nativeTranslation": "Soniox 실시간 번역",
+    "interpreter.sonioxEndpointDetection": "의미 기반 종점",
+    "interpreter.sonioxEndpointDetectionHint": "발화 경계가 더 자연스러워지지만 화자 라벨 정확도가 낮아질 수 있습니다.",
     "interpreter.translationModel": "번역 모델",
     "interpreter.noTranslationModel": "구조화된 출력과 서버 실행을 지원하는 OpenAI 텍스트 모델을 설정하고 활성화하세요.",
     "interpreter.translationLanguages": "번역 언어",

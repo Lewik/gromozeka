@@ -7,11 +7,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.assertIsEnabled
-import androidx.compose.ui.test.assertIsNotEnabled
-import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.runComposeUiTest
+import androidx.compose.ui.test.*
 import androidx.compose.ui.unit.dp
 import com.gromozeka.client.LiveTranslationClient
 import com.gromozeka.client.RealtimeTranscriptionClient
@@ -71,6 +67,7 @@ class LiveTranslationScreenTest {
                 MaterialTheme { Box(Modifier.size(1_200.dp, 800.dp)) { LiveInterpreterScreen(controller, configuration) } }
             }
         }
+        onNodeWithText("Semantic endpoints").assertDoesNotExist()
         runOnIdle { controller.start(AiRuntimeSelection(AiModelConfiguration.Id("ui-model"))) }
         waitUntil(timeoutMillis = 5_000) { controller.state.value.phase == LiveInterpreterPhase.LISTENING }
         val original = "Original paragraph. Another sentence in the same block."
@@ -167,10 +164,11 @@ class LiveTranslationScreenTest {
     @Test
     fun `Soniox Live 2 is selectable`() = runComposeUiTest {
         val configuration = configuration(soniox = true)
+        val client = FakeClient()
         lateinit var controller: LiveInterpreterController
         setContent {
             val scope = rememberCoroutineScope()
-            controller = remember { LiveInterpreterController(FakeClient(), FakeClient(), FakeMicrophone(), scope) }
+            controller = remember { LiveInterpreterController(client, client, FakeMicrophone(), scope) }
             DisposableEffect(controller) { onDispose { controller.cancel() } }
             TranslationProvider(Translation(BundledTranslations.english)) {
                 MaterialTheme { Box(Modifier.size(1_200.dp, 800.dp)) { LiveInterpreterScreen(controller, configuration) } }
@@ -178,7 +176,15 @@ class LiveTranslationScreenTest {
         }
 
         onNodeWithText("Transcription model: Soniox model").assertIsEnabled()
-        onNodeWithText("Start").assertIsEnabled()
+        onNodeWithText("Semantic endpoints").assertExists()
+        runOnIdle { controller.setSonioxEndpointDetectionEnabled(true) }
+        onNodeWithText("More natural utterance boundaries", substring = true).assertExists()
+        onNodeWithText("Start").assertIsEnabled().performClick()
+        waitUntil(timeoutMillis = 5_000) {
+            controller.state.value.phase == LiveInterpreterPhase.LISTENING &&
+                client.sonioxEndpointDetectionValues == listOf(true)
+        }
+        onNodeWithText("Stop").performClick()
     }
 
     @Test
@@ -277,16 +283,19 @@ class LiveTranslationScreenTest {
             private set
         val requests = mutableListOf<TranslateLiveTextRequest>()
         val nativeTranslationLanguages = mutableListOf<String?>()
+        val sonioxEndpointDetectionValues = mutableListOf<Boolean>()
         var stops = 0
         var closes = 0
         override suspend fun start(
             languages: List<String>,
             selection: AiRuntimeSelection?,
             nativeTranslationLanguage: String?,
+            sonioxEndpointDetectionEnabled: Boolean,
             resultMode: RealtimeTranscriptionResultMode,
             sessionId: String,
         ): RealtimeTranscriptionRemoteSession {
             nativeTranslationLanguages += nativeTranslationLanguage
+            sonioxEndpointDetectionValues += sonioxEndpointDetectionEnabled
             val sessionOutput = Channel<ServerPayload>(Channel.UNLIMITED)
             output = sessionOutput
             sessionOutput.trySend(LiveInterpreterStatusEvent("ui-session", "interpreter.status.listening"))

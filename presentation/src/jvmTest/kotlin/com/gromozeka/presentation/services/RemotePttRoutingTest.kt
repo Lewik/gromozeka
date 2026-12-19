@@ -878,6 +878,7 @@ class RemotePttRoutingTest {
             languages: List<String>,
             selection: AiRuntimeSelection?,
             nativeTranslationLanguage: String?,
+            sonioxEndpointDetectionEnabled: Boolean,
             resultMode: RealtimeTranscriptionResultMode,
             sessionId: String,
         ): RealtimeTranscriptionRemoteSession = PendingRealtimeSession(sessionId).also { remote ->

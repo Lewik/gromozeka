@@ -2342,6 +2342,8 @@
     "ai.runtime.purpose.live_translation.label": "الترجمة المباشرة",
     "ai.runtime.purpose.live_translation.description": "نموذج نصي من OpenAI للترجمة السياقية في علامة التبويب Live.",
     "interpreter.nativeTranslation": "ترجمة Soniox المباشرة",
+    "interpreter.sonioxEndpointDetection": "نهايات دلالية",
+    "interpreter.sonioxEndpointDetectionHint": "حدود أكثر طبيعية للمقاطع، لكنها قد تقلل دقة تحديد المتحدث.",
     "interpreter.translationModel": "نموذج الترجمة",
     "interpreter.noTranslationModel": "قم بإعداد نموذج نصي مفعّل من OpenAI يدعم الإخراج المنظم والتنفيذ على الخادم.",
     "interpreter.translationLanguages": "لغات الترجمة",

@@ -2157,6 +2157,8 @@
     "ai.runtime.purpose.live_translation.label": "Terjemahan langsung",
     "ai.runtime.purpose.live_translation.description": "Model teks OpenAI untuk terjemahan kontekstual di tab Live.",
     "interpreter.nativeTranslation": "Terjemahan langsung Soniox",
+    "interpreter.sonioxEndpointDetection": "Endpoint semantik",
+    "interpreter.sonioxEndpointDetectionHint": "Batas ujaran yang lebih alami; dapat mengurangi akurasi label pembicara.",
     "interpreter.translationModel": "Model terjemahan",
     "interpreter.noTranslationModel": "Konfigurasikan model teks OpenAI aktif dengan keluaran terstruktur dan eksekusi di server.",
     "interpreter.translationLanguages": "Bahasa terjemahan",

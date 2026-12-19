@@ -251,7 +251,11 @@ class LiveInterpreterApplicationService(
                 val selection = request.transcriptionRuntimeSelection
                     ?: aiConfigurationProvider.runtimeSelectionFor(AiRuntimeAssignment.Purpose.REALTIME_TRANSCRIPTION)
                 val connection = transcriptionProvider.open(
-                    owner.userId.value, selection, request.languages, request.nativeTranslationLanguage,
+                    owner.userId.value,
+                    selection,
+                    request.languages,
+                    request.nativeTranslationLanguage,
+                    request.sonioxEndpointDetectionEnabled,
                 )
                 upstream = connection
                 listening.set(true)

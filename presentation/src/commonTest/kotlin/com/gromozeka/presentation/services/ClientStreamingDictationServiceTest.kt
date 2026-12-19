@@ -64,6 +64,7 @@ class ClientStreamingDictationServiceTest {
         assertEquals(listOf("ru"), client.languages)
         assertEquals("dictation-1", client.requestedSessionId)
         assertEquals(RealtimeTranscriptionResultMode.COMPLETE_TRANSCRIPT, client.resultMode)
+        assertFalse(client.sonioxEndpointDetectionEnabled)
         assertEquals("Hello world.", session.stopAndTranscribe().await())
         assertTrue(microphone.session.stopped)
         assertTrue(remote.stopped)
@@ -308,6 +309,7 @@ class ClientStreamingDictationServiceTest {
         var languages: List<String> = emptyList()
         var requestedSessionId: String? = null
         var resultMode: RealtimeTranscriptionResultMode? = null
+        var sonioxEndpointDetectionEnabled = true
         var startGate = CompletableDeferred(Unit)
         var starts = 0
 
@@ -317,6 +319,7 @@ class ClientStreamingDictationServiceTest {
             languages: List<String>,
             selection: AiRuntimeSelection?,
             nativeTranslationLanguage: String?,
+            sonioxEndpointDetectionEnabled: Boolean,
             resultMode: RealtimeTranscriptionResultMode,
             sessionId: String,
         ): RealtimeTranscriptionRemoteSession {
@@ -324,6 +327,7 @@ class ClientStreamingDictationServiceTest {
             startGate.await()
             this.languages = languages
             requestedSessionId = sessionId
+            this.sonioxEndpointDetectionEnabled = sonioxEndpointDetectionEnabled
             this.resultMode = resultMode
             return FakeRemote(sessionId).also {
                 remote = it

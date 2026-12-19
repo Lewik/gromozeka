@@ -51,7 +51,7 @@ class SonioxLiveTranscriptionProviderTest {
             languages = listOf("he", "en", "ru"),
             enableLanguageIdentification = true,
             enableSpeakerDiarization = true,
-            enableEndpointDetection = SONIOX_LIVE_ENDPOINT_DETECTION,
+            enableEndpointDetection = true,
             nativeTranslationLanguage = "ru",
         )
 

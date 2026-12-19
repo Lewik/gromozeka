@@ -13,6 +13,7 @@ interface LiveTranscriptionProvider {
         selection: AiRuntimeSelection,
         languages: List<String>,
         nativeTranslationLanguage: String? = null,
+        sonioxEndpointDetectionEnabled: Boolean = false,
     ): LiveTranscriptionSession
 }
 

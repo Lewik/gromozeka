@@ -102,7 +102,9 @@ data class LiveInterpreterState(
     val selectedModelId: AiModelConfiguration.Id? = null,
     val nativeTranslationLanguage: String? = null,
     val nativeTranslationLanguageExplicit: Boolean = false,
+    val sonioxEndpointDetectionEnabled: Boolean = false,
     val activeNativeTranslationLanguage: String? = null,
+    val activeSonioxEndpointDetectionEnabled: Boolean = false,
     val nativeTranslations: Map<String, LiveNativeTranslation> = emptyMap(),
     val entries: List<LiveTranscriptEntry> = emptyList(),
     val translationSessionId: String? = null,
@@ -152,6 +154,15 @@ class LiveInterpreterController(
         ) }
     }
 
+    fun setSonioxEndpointDetectionEnabled(enabled: Boolean) {
+        mutableState.update { current ->
+            check(!current.phase.isActive && current.phase != LiveInterpreterPhase.PAUSED) {
+                "Cannot change Soniox endpoint detection for an active or resumable Live session"
+            }
+            current.copy(sonioxEndpointDetectionEnabled = enabled)
+        }
+    }
+
     fun useInterfaceNativeTranslationLanguage(language: String) {
         val normalized = sonioxLanguageCodeOrNull(language)
         mutableState.update { current ->
@@ -160,7 +171,11 @@ class LiveInterpreterController(
         }
     }
 
-    fun start(selection: AiRuntimeSelection, nativeTranslationLanguage: String? = null) {
+    fun start(
+        selection: AiRuntimeSelection,
+        nativeTranslationLanguage: String? = null,
+        sonioxEndpointDetectionEnabled: Boolean = false,
+    ) {
         check(!state.value.phase.isActive && task?.isActive != true) { "Live capture is already active" }
         val languages = parseLiveLanguageHints(state.value.languageHintsText)
         val nativeLanguage = nativeTranslationLanguage?.let(::normalizeSonioxLanguageCode)
@@ -172,6 +187,9 @@ class LiveInterpreterController(
             check(state.value.activeNativeTranslationLanguage == nativeLanguage) {
                 "Cannot change Soniox translation while resuming a Live session"
             }
+            check(state.value.activeSonioxEndpointDetectionEnabled == sonioxEndpointDetectionEnabled) {
+                "Cannot change Soniox endpoint detection while resuming a Live session"
+            }
         } else {
             translations.reset()
         }
@@ -181,6 +199,7 @@ class LiveInterpreterController(
             phase = LiveInterpreterPhase.STARTING,
             selectedModelId = selection.modelConfigurationId,
             activeNativeTranslationLanguage = nativeLanguage,
+            activeSonioxEndpointDetectionEnabled = sonioxEndpointDetectionEnabled,
             nativeTranslations = if (preserveHistory) it.nativeTranslations else emptyMap(),
             entries = if (preserveHistory) it.entries else emptyList(),
             translationSessionId = translations.state.value.sessionId,
@@ -193,7 +212,9 @@ class LiveInterpreterController(
                     epoch += 1
                     try {
                         unavailableReason?.let { throw LocalizedTextException(it) }
-                        runPipeline(selection, languages, nativeLanguage, epoch) { attempts = 0 }
+                        runPipeline(selection, languages, nativeLanguage, sonioxEndpointDetectionEnabled, epoch) {
+                            attempts = 0
+                        }
                         return@launch
                     } catch (error: Exception) {
                         if (error is CancellationException && !currentCoroutineContext().isActive) throw error
@@ -252,6 +273,7 @@ class LiveInterpreterController(
         selection: AiRuntimeSelection,
         languages: List<String>,
         nativeTranslationLanguage: String?,
+        sonioxEndpointDetectionEnabled: Boolean,
         epoch: Int,
         onFinalTranscript: () -> Unit,
     ) {
@@ -262,7 +284,12 @@ class LiveInterpreterController(
             coroutineScope {
                 translations.beginEpoch(epoch)
                 val connected = withTimeout(25_000) {
-                    transcriptionClient.start(languages, selection, nativeTranslationLanguage)
+                    transcriptionClient.start(
+                        languages = languages,
+                        selection = selection,
+                        nativeTranslationLanguage = nativeTranslationLanguage,
+                        sonioxEndpointDetectionEnabled = sonioxEndpointDetectionEnabled,
+                    )
                 }
                 remote = connected
                 val ready = CompletableDeferred<Unit>()

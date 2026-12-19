@@ -2268,6 +2268,8 @@
     "ai.runtime.purpose.live_translation.label": "Перевод Live",
     "ai.runtime.purpose.live_translation.description": "Текстовая модель OpenAI для контекстного перевода во вкладке Live.",
     "interpreter.nativeTranslation": "Живой перевод Soniox",
+    "interpreter.sonioxEndpointDetection": "Семантические границы",
+    "interpreter.sonioxEndpointDetectionHint": "Более естественные границы реплик; могут снизить точность определения говорящих.",
     "interpreter.translationModel": "Модель перевода",
     "interpreter.noTranslationModel": "Настройте и включите текстовую модель OpenAI со структурированным выводом и выполнением на Server.",
     "interpreter.translationLanguages": "Языки перевода",

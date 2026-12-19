@@ -2194,6 +2194,8 @@
     "ai.runtime.purpose.live_translation.label": "Live-Übersetzung",
     "ai.runtime.purpose.live_translation.description": "OpenAI-Textmodell für kontextbezogene Übersetzungen im Live-Tab.",
     "interpreter.nativeTranslation": "Soniox-Live-Übersetzung",
+    "interpreter.sonioxEndpointDetection": "Semantische Endpunkte",
+    "interpreter.sonioxEndpointDetectionHint": "Natürlichere Äußerungsgrenzen; kann die Genauigkeit der Sprecherzuordnung verringern.",
     "interpreter.translationModel": "Übersetzungsmodell",
     "interpreter.noTranslationModel": "Ein aktiviertes OpenAI-Textmodell mit strukturierter Ausgabe und Server-Ausführung konfigurieren.",
     "interpreter.translationLanguages": "Zielsprachen",

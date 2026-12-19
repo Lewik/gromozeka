@@ -41,6 +41,8 @@ class SonioxLiveTranscriptionLiveTest {
         val expected = System.getenv("GROMOZEKA_SONIOX_LIVE_EXPECTED")
             ?.split(',')?.map(String::trim)?.filter(String::isNotEmpty).orEmpty()
         val translationLanguage = System.getenv("GROMOZEKA_SONIOX_LIVE_TRANSLATE_TO")?.trim()?.ifEmpty { null }
+        val endpointDetectionEnabled = System.getenv("GROMOZEKA_SONIOX_LIVE_ENDPOINT_DETECTION")
+            ?.toBooleanStrictOrNull() ?: false
         val expectedTranslation = System.getenv("GROMOZEKA_SONIOX_LIVE_EXPECTED_TRANSLATION")
             ?.split(',')?.map(String::trim)?.filter(String::isNotEmpty).orEmpty()
         val admission = TestAiAdmission()
@@ -58,7 +60,7 @@ class SonioxLiveTranscriptionLiveTest {
                 languages = languages,
                 enableLanguageIdentification = true,
                 enableSpeakerDiarization = true,
-                enableEndpointDetection = SONIOX_LIVE_ENDPOINT_DETECTION,
+                enableEndpointDetection = endpointDetectionEnabled,
                 nativeTranslationLanguage = translationLanguage,
             ),
             admission.openSession(model, "REALTIME_TRANSCRIPTION_SMOKE"),
@@ -113,7 +115,7 @@ class SonioxLiveTranscriptionLiveTest {
                     val missingTranslation = expectedTranslation.filter { it.lowercase() !in translatedText }
                     assertTrue(missingTranslation.isEmpty(), "Soniox translation missing=$missingTranslation text=$translatedText")
                 }
-                println("SONIOX_PROTOCOL_OK audio_seconds=${pcm.size / 32_000.0} speakers=$speakers finals=${finals.size} partials=${transcripts.count { !it.isFinal }} translation=$translationLanguage")
+                println("SONIOX_PROTOCOL_OK audio_seconds=${pcm.size / 32_000.0} speakers=$speakers finals=${finals.size} partials=${transcripts.count { !it.isFinal }} endpoint_detection=$endpointDetectionEnabled translation=$translationLanguage")
                 succeeded = true
             }
         } finally {
