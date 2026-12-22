@@ -15,6 +15,7 @@ import com.gromozeka.remote.protocol.ThreadVoiceSessionEvent
 import com.gromozeka.remote.protocol.ThreadVoiceSessionStateEvent
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.Flow
@@ -152,6 +153,37 @@ class ThreadVoiceControllerTest {
     }
 
     @Test
+    fun `blocked active cancel is bounded and still finishes locally`() = runTest {
+        val actions = mutableListOf<String>()
+        val client = FakeClient(actions).apply { blockSessionCancel = true }
+        val controller = ThreadVoiceController(client, FakeAudioStreamer(actions), this)
+        controller.start(
+            ThreadVoiceTarget(CONVERSATION_ID, THREAD_ID, AGENT_ID, "Planning", "Luna"),
+            listOf("en"),
+        )
+        client.session.eventsChannel.send(ThreadVoiceSessionStateEvent(client.session.initialState.copy(
+            status = ThreadVoiceSession.Status.ACTIVE,
+            revision = 1,
+        )))
+        runCurrent()
+
+        val cancelJob = backgroundScope.launch { controller.cancel() }
+        client.session.cancelEntered.await()
+        assertTrue("capture.cancel" in actions)
+        assertTrue(!cancelJob.isCompleted)
+
+        advanceTimeBy(4_999)
+        runCurrent()
+        assertTrue(!cancelJob.isCompleted)
+        advanceTimeBy(1)
+        runCurrent()
+
+        assertTrue(cancelJob.isCompleted)
+        assertEquals(ThreadVoicePhase.CANCELED, controller.state.value.phase)
+        assertTrue("remote.close" in actions)
+    }
+
+    @Test
     fun `connection close without terminal state fails visibly`() = runTest {
         val client = FakeClient(mutableListOf())
         val controller = ThreadVoiceController(client, FakeAudioStreamer(mutableListOf()), this)
@@ -169,6 +201,7 @@ class ThreadVoiceControllerTest {
         private val startRelease = CompletableDeferred<Unit>()
         val startEntered = CompletableDeferred<Unit>()
         var blockStart = false
+        var blockSessionCancel = false
         var unavailableReason: SpeechAvailabilityFailure? = null
         var availabilityError: Throwable? = null
         val session: FakeSession get() = requireNotNull(startedSession)
@@ -180,7 +213,7 @@ class ThreadVoiceControllerTest {
             assertEquals(CONVERSATION_ID, request.conversationId)
             startEntered.complete(Unit)
             if (blockStart) startRelease.await()
-            return FakeSession(actions, session(request.sessionId)).also { startedSession = it }
+            return FakeSession(actions, session(request.sessionId), blockSessionCancel).also { startedSession = it }
         }
         override suspend fun cancel(sessionId: ThreadVoiceSession.Id) {
             actions += "client.cancel-start"
@@ -193,8 +226,10 @@ class ThreadVoiceControllerTest {
     private class FakeSession(
         private val actions: MutableList<String>,
         override val initialState: ThreadVoiceSession,
+        private val blockCancel: Boolean,
     ) : ThreadVoiceClientSession {
         val eventsChannel = Channel<ThreadVoiceSessionEvent>(Channel.UNLIMITED)
+        val cancelEntered = CompletableDeferred<Unit>()
         override val events: Flow<ThreadVoiceSessionEvent> = eventsChannel.receiveAsFlow()
         val sent = mutableListOf<PcmAudioChunk>()
 
@@ -207,8 +242,16 @@ class ThreadVoiceControllerTest {
             )))
             eventsChannel.close()
         }
-        override suspend fun cancel() { actions += "remote.cancel"; eventsChannel.close() }
-        override suspend fun close() { actions += "remote.close" }
+        override suspend fun cancel() {
+            actions += "remote.cancel"
+            cancelEntered.complete(Unit)
+            if (blockCancel) awaitCancellation()
+            eventsChannel.close()
+        }
+        override suspend fun close() {
+            actions += "remote.close"
+            eventsChannel.close()
+        }
     }
 
     private class FakeAudioStreamer(private val actions: MutableList<String>) : ClientPcmAudioStreamer {

@@ -24,7 +24,6 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -300,8 +299,14 @@ class ThreadVoiceController(
 
     private suspend fun cancel(handle: Active) = withContext(NonCancellable) {
         releaseCapture(handle, stop = false)
-        runCatching { handle.remote.cancel() }
-        val terminal = withTimeoutOrNull(CANCEL_TIMEOUT_MILLIS) { handle.terminal.await() }
+        val terminal = try {
+            withTimeout(CANCEL_TIMEOUT_MILLIS) {
+                handle.remote.cancel()
+                handle.terminal.await()
+            }
+        } catch (_: Exception) {
+            null
+        }
         if (terminal == null) finish(handle, mutableState.value.session?.copy(
             status = ThreadVoiceSession.Status.CANCELED,
             updatedAt = kotlin.time.Clock.System.now(),
@@ -378,7 +383,7 @@ class ThreadVoiceController(
         if (!owned) return
         withContext(NonCancellable) {
             releaseCapture(handle, stop = false)
-            runCatching { handle.remote.cancel() }
+            runCatching { withTimeout(CANCEL_TIMEOUT_MILLIS) { handle.remote.cancel() } }
             runCatching { handle.remote.close() }
             handle.failureJob?.cancel()
             handle.terminal.complete(failed)

@@ -219,6 +219,91 @@ class RemoteRealtimeServicesTransportTest {
     }
 
     @Test
+    fun `blocked thread voice cancel invalidates the owning socket without retrying the send`() = testApplication {
+        val disconnected = CompletableDeferred<Unit>()
+        val sessionId = ThreadVoiceSession.Id("thread-voice-blocked-cancel")
+        val conversationId = Conversation.Id("conversation-1")
+        val threadId = Conversation.Thread.Id("thread-1")
+        val agentId = AgentDefinition.Id("agent-1")
+        val at = Instant.parse("2026-12-20T17:00:00Z")
+        val preparing = ThreadVoiceSession(
+            id = sessionId,
+            conversationId = conversationId,
+            threadId = threadId,
+            agentDefinitionId = agentId,
+            ownerUserId = User.Id("user-1"),
+            status = ThreadVoiceSession.Status.PREPARING,
+            revision = 0,
+            createdAt = at,
+            updatedAt = at,
+        )
+        application {
+            install(WebSockets)
+            routing { webSocket("/ws") {
+                incoming.receive()
+                val request = incoming.receive().envelope()
+                request.payload as StartThreadVoiceSessionRequest
+                sendPayload(request.id, ThreadVoiceSessionStartedResponse(preparing))
+                sendPayload("active", ThreadVoiceSessionStateEvent(preparing.copy(
+                    status = ThreadVoiceSession.Status.ACTIVE,
+                    revision = 1,
+                )))
+                try {
+                    for (frame in incoming) {
+                        error("Blocked Thread Voice cancel must not reach the Server fixture: ${frame.envelope().payload}")
+                    }
+                } finally {
+                    disconnected.complete(Unit)
+                }
+            } }
+        }
+        val owner = SupervisorJob()
+        val cancelAttempts = AtomicInteger()
+        val cancelBlocked = CompletableDeferred<Unit>()
+        val client = GromozekaWsClient(
+            url = "ws://localhost/ws",
+            httpClient = createClient { install(ClientWebSockets) },
+            scope = CoroutineScope(owner + Dispatchers.Unconfined),
+            clientInstanceId = ClientInstanceId("thread-voice-blocked-cancel"),
+            clientPlatform = RemoteClientPlatform.DESKTOP,
+            sendWebSocketFrame = { connection, frame ->
+                if (frame.envelope().payload is CancelThreadVoiceSessionCommand) {
+                    cancelAttempts.incrementAndGet()
+                    cancelBlocked.complete(Unit)
+                    awaitCancellation()
+                }
+                connection.outgoing.send(frame)
+            },
+        )
+        try {
+            withTimeout(10_000) {
+                val session = RemoteThreadVoiceService(client).start(
+                    StartThreadVoiceSessionRequest(sessionId, conversationId, threadId, agentId),
+                )
+                assertEquals(
+                    ThreadVoiceSession.Status.ACTIVE,
+                    (session.events.first() as ThreadVoiceSessionStateEvent).session.status,
+                )
+
+                assertFailsWith<TimeoutCancellationException> {
+                    withTimeout(500) { session.cancel() }
+                }
+
+                cancelBlocked.await()
+                disconnected.await()
+                assertEquals(1, cancelAttempts.get())
+                assertEquals(RemoteConnectionState.Status.OFFLINE, client.connectionState.value.status)
+                assertFailsWith<RemoteConnectionLostException> { session.events.first() }
+                session.close()
+                assertEquals(1, cancelAttempts.get())
+            }
+        } finally {
+            client.close()
+            owner.cancelAndJoin()
+        }
+    }
+
+    @Test
     fun `an old thread voice session never sends audio stop or cancel to a reconnected socket`() = testApplication {
         val disconnect = CompletableDeferred<Unit>()
         val connections = AtomicInteger()
