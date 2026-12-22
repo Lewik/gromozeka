@@ -45,7 +45,7 @@ data class ThreadVoiceControllerState(
     val target: ThreadVoiceTarget? = null,
     val session: ThreadVoiceSession? = null,
     val audioInputs: List<AudioInput> = emptyList(),
-    val unavailableReason: LocalizedText? = null,
+    val unavailableReason: LocalizedText? = localizedText("voice.checkingAvailability"),
     val error: LocalizedText? = null,
     val finalizedSegments: Int = 0,
 ) {
@@ -56,19 +56,44 @@ class ThreadVoiceController(
     private val client: ThreadVoiceClient,
     private val audioStreamer: ClientPcmAudioStreamer,
     private val scope: CoroutineScope,
+    availabilityRefreshMillis: Long = FeatureAvailabilityMonitor.DEFAULT_REFRESH_INTERVAL_MILLIS,
     private val isTtsPlaying: () -> Boolean = { false },
 ) {
     private val lifecycle = Mutex()
     private val mutableState = MutableStateFlow(ThreadVoiceControllerState())
+    private val availability = FeatureAvailabilityMonitor(
+        initialValue = emptyList<AudioInput>(),
+        initialUnavailableReason = localizedText("voice.checkingAvailability"),
+        refreshIntervalMillis = availabilityRefreshMillis,
+        failureText = { error -> localizedText("voice.availabilityFailed", "error" to error.localizedText()) },
+    ) { previousInputs ->
+        val localReason = audioStreamer.unavailableReason
+        if (localReason != null) {
+            FeatureAvailability(previousInputs, localReason)
+        } else {
+            FeatureAvailability(
+                value = audioStreamer.availableAudioInputs(),
+                unavailableReason = client.availability().unavailableReason?.localizedText(),
+            )
+        }
+    }
     val state: StateFlow<ThreadVoiceControllerState> = mutableState.asStateFlow()
     private var active: Active? = null
 
-    suspend fun refreshAvailability() {
-        val inputs = runCatching { audioStreamer.availableAudioInputs() }.getOrDefault(emptyList())
-        val remoteReason = runCatching { client.availability().unavailableReason }.getOrNull()
+    private suspend fun refreshAvailability(): FeatureAvailability<List<AudioInput>> =
+        availability.refreshNow().also(::applyAvailability)
+
+    suspend fun observeAvailability() {
+        availability.observe(
+            shouldRefresh = { !mutableState.value.isActive },
+            onUpdated = ::applyAvailability,
+        )
+    }
+
+    private fun applyAvailability(observed: FeatureAvailability<List<AudioInput>>) {
         mutableState.value = mutableState.value.copy(
-            audioInputs = inputs,
-            unavailableReason = audioStreamer.unavailableReason ?: remoteReason?.localizedText(),
+            audioInputs = observed.value,
+            unavailableReason = observed.unavailableReason,
         )
     }
 
@@ -83,7 +108,7 @@ class ThreadVoiceController(
         )
         var remote: ThreadVoiceClientSession? = null
         try {
-            mutableState.value.unavailableReason?.let { throw LocalizedTextException(it) }
+            refreshAvailability().unavailableReason?.let { throw LocalizedTextException(it) }
             check(audioStreamer.requestMicrophonePermission()) { "Microphone permission was denied" }
             val started = client.start(
                 StartThreadVoiceSessionRequest(

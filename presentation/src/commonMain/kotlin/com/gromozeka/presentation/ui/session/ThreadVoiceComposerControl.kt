@@ -1,12 +1,14 @@
 package com.gromozeka.presentation.ui.session
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -17,6 +19,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.gromozeka.domain.model.AudioInput
 import com.gromozeka.domain.model.Conversation
@@ -41,7 +44,7 @@ internal fun ThreadVoiceComposerControl(
     var agentMenu by remember { mutableStateOf(false) }
     var inputMenu by remember { mutableStateOf(false) }
     LaunchedEffect(candidates) {
-        if (candidates.none { it.agentDefinitionId == selectedAgentId }) {
+        if (candidates.none { it.connected && it.agentDefinitionId == selectedAgentId }) {
             selectedAgentId = candidates.preferredVoiceAgent()?.agentDefinitionId
         }
     }
@@ -71,50 +74,65 @@ internal fun ThreadVoiceComposerControl(
     }
     if (conversation == null) return
 
-    FlowRow(
+    Column(
         Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Row {
-            OutlinedButton(onClick = { agentMenu = true }, enabled = candidates.isNotEmpty()) {
-                Text(selectedAgent?.name ?: translation.text("threadVoice.selectAgent"))
-            }
-            DropdownMenu(expanded = agentMenu, onDismissRequest = { agentMenu = false }) {
-                candidates.filter { it.connected }.forEach { candidate ->
-                    DropdownMenuItem(
-                        text = { Text(candidate.name) },
-                        onClick = { selectedAgentId = candidate.agentDefinitionId; agentMenu = false },
-                    )
+        FlowRow(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row {
+                OutlinedButton(onClick = { agentMenu = true }, enabled = candidates.any { it.connected }) {
+                    Text(selectedAgent?.name ?: translation.text("threadVoice.selectAgent"))
+                }
+                DropdownMenu(expanded = agentMenu, onDismissRequest = { agentMenu = false }) {
+                    candidates.filter { it.connected }.forEach { candidate ->
+                        DropdownMenuItem(
+                            text = { Text(candidate.name) },
+                            onClick = { selectedAgentId = candidate.agentDefinitionId; agentMenu = false },
+                        )
+                    }
                 }
             }
-        }
-        Row {
-            OutlinedButton(onClick = { inputMenu = true }, enabled = state.audioInputs.isNotEmpty()) {
-                Text(selectedInput.displayName, maxLines = 1)
-            }
-            DropdownMenu(expanded = inputMenu, onDismissRequest = { inputMenu = false }) {
-                state.audioInputs.ifEmpty { listOf(AudioInput.SystemDefault) }.forEach { input ->
-                    DropdownMenuItem(
-                        text = { Text(input.displayName) },
-                        onClick = { onSelectAudioInput(input.id); inputMenu = false },
-                    )
+            Row {
+                OutlinedButton(onClick = { inputMenu = true }, enabled = state.audioInputs.isNotEmpty()) {
+                    Text(selectedInput.displayName, maxLines = 1)
+                }
+                DropdownMenu(expanded = inputMenu, onDismissRequest = { inputMenu = false }) {
+                    state.audioInputs.ifEmpty { listOf(AudioInput.SystemDefault) }.forEach { input ->
+                        DropdownMenuItem(
+                            text = { Text(input.displayName) },
+                            onClick = { onSelectAudioInput(input.id); inputMenu = false },
+                        )
+                    }
                 }
             }
+            OutlinedButton(
+                modifier = Modifier.testTag("thread-voice-start"),
+                enabled = selectedAgent?.connected == true && state.unavailableReason == null,
+                onClick = {
+                    val agent = selectedAgent ?: return@OutlinedButton
+                    onStart(ThreadVoiceTarget(
+                        conversationId = conversation.id,
+                        threadId = conversation.currentThread,
+                        agentDefinitionId = agent.agentDefinitionId,
+                        conversationTitle = conversationTitle,
+                        agentName = agent.name,
+                    ))
+                },
+            ) { Text(translation.text("threadVoice.start")) }
         }
-        OutlinedButton(
-            enabled = selectedAgent != null && state.unavailableReason == null,
-            onClick = {
-                val agent = selectedAgent ?: return@OutlinedButton
-                onStart(ThreadVoiceTarget(
-                    conversationId = conversation.id,
-                    threadId = conversation.currentThread,
-                    agentDefinitionId = agent.agentDefinitionId,
-                    conversationTitle = conversationTitle,
-                    agentName = agent.name,
-                ))
-            },
-        ) { Text(translation.text("threadVoice.start")) }
+        val diagnostic = state.error ?: state.unavailableReason
+        if (diagnostic != null) {
+            Text(
+                text = diagnostic.resolve(translation),
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp).testTag("thread-voice-diagnostic"),
+                color = if (state.error != null) MaterialTheme.colorScheme.error
+                else MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
     }
 }
 

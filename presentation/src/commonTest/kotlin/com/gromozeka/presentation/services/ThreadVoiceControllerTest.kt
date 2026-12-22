@@ -6,6 +6,7 @@ import com.gromozeka.domain.model.AgentDefinition
 import com.gromozeka.domain.model.AudioInput
 import com.gromozeka.domain.model.Conversation
 import com.gromozeka.domain.model.PcmAudioChunk
+import com.gromozeka.domain.model.SpeechAvailabilityFailure
 import com.gromozeka.domain.model.ThreadVoiceSession
 import com.gromozeka.remote.protocol.StartThreadVoiceSessionRequest
 import com.gromozeka.remote.protocol.ThreadVoiceSegmentFinalizedEvent
@@ -15,13 +16,17 @@ import com.gromozeka.remote.protocol.ThreadVoiceSessionStateEvent
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Instant
 
@@ -79,6 +84,41 @@ class ThreadVoiceControllerTest {
     }
 
     @Test
+    fun `availability observation reports failures and recovers after configuration and connection changes`() = runTest {
+        val client = FakeClient(mutableListOf()).apply {
+            unavailableReason = SpeechAvailabilityFailure(
+                SpeechAvailabilityFailure.Code.SPEECH_TO_TEXT_DISABLED,
+                diagnostic = "Soniox is not configured",
+            )
+        }
+        val controller = ThreadVoiceController(
+            client,
+            FakeAudioStreamer(mutableListOf()),
+            backgroundScope,
+            availabilityRefreshMillis = 100,
+        )
+        backgroundScope.launch { controller.observeAvailability() }
+
+        runCurrent()
+        assertTrue(controller.state.value.unavailableReason != null)
+
+        client.unavailableReason = null
+        advanceTimeBy(100)
+        runCurrent()
+        assertNull(controller.state.value.unavailableReason)
+
+        client.availabilityError = IllegalStateException("offline")
+        advanceTimeBy(100)
+        runCurrent()
+        assertTrue(controller.state.value.unavailableReason != null)
+
+        client.availabilityError = null
+        advanceTimeBy(100)
+        runCurrent()
+        assertNull(controller.state.value.unavailableReason)
+    }
+
+    @Test
     fun `connection close without terminal state fails visibly`() = runTest {
         val client = FakeClient(mutableListOf())
         val controller = ThreadVoiceController(client, FakeAudioStreamer(mutableListOf()), this)
@@ -93,8 +133,13 @@ class ThreadVoiceControllerTest {
 
     private class FakeClient(private val actions: MutableList<String>) : ThreadVoiceClient {
         private var startedSession: FakeSession? = null
+        var unavailableReason: SpeechAvailabilityFailure? = null
+        var availabilityError: Throwable? = null
         val session: FakeSession get() = requireNotNull(startedSession)
-        override suspend fun availability() = ThreadVoiceSessionAvailabilityResponse(null)
+        override suspend fun availability(): ThreadVoiceSessionAvailabilityResponse {
+            availabilityError?.let { throw it }
+            return ThreadVoiceSessionAvailabilityResponse(unavailableReason)
+        }
         override suspend fun start(request: StartThreadVoiceSessionRequest): ThreadVoiceClientSession {
             assertEquals(CONVERSATION_ID, request.conversationId)
             return FakeSession(actions, session(request.sessionId)).also { startedSession = it }

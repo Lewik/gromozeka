@@ -158,7 +158,7 @@ fun GromozekaAppContent(
         MessageTranslationController(appComponents.textTranslationService, coroutineScope)
     }
     val messageTranslations by messageTranslationController.state.collectAsState()
-    LaunchedEffect(threadVoiceController) { threadVoiceController.refreshAvailability() }
+    LaunchedEffect(threadVoiceController) { threadVoiceController.observeAvailability() }
     androidx.compose.runtime.DisposableEffect(threadVoiceController) {
         onDispose { threadVoiceController.shutdown() }
     }
@@ -169,8 +169,9 @@ fun GromozekaAppContent(
                 action()
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
-            } catch (_: Exception) {
-                // ThreadVoiceController exposes the failure in its observable state.
+            } catch (error: Exception) {
+                // The controller exposes the user-facing failure; retain diagnostics for developers too.
+                log.warn(error) { "Thread Voice action failed: ${error.message}" }
             }
         }
     }
