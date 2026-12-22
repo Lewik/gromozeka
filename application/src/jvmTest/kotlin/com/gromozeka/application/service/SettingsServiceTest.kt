@@ -3,6 +3,7 @@ package com.gromozeka.application.service
 import com.gromozeka.domain.model.ai.AiConnection
 import com.gromozeka.domain.model.Settings
 import com.gromozeka.domain.model.UserProfile
+import com.gromozeka.domain.model.EnterKeyAction
 import com.gromozeka.domain.model.KeyboardShortcutSettings
 import com.gromozeka.domain.model.KeyboardShortcutAction
 import com.gromozeka.domain.model.KeyboardShortcutKey
@@ -58,6 +59,36 @@ class SettingsServiceTest {
     }
 
     @Test
+    fun migratesRemovedLiveVoiceShortcutBeforeDecodingSettings() {
+        val decoded = SettingsService().decodeSettings(
+            preThreadVoiceSettings(),
+            "/tmp/pre-thread-voice-settings.json",
+        )
+
+        assertEquals(
+            listOf(KeyboardShortcutAction.PUSH_TO_TALK, KeyboardShortcutAction.NEW_CONVERSATION),
+            decoded.userProfile.keyboardShortcuts.bindings.map { it.action },
+        )
+        assertEquals(EnterKeyAction.SEND_MESSAGE, decoded.userProfile.keyboardShortcuts.enterKeyAction)
+        assertEquals(
+            UserProfile.SpeechSettings.SpeechToText.Backend.LOCAL_WHISPER,
+            decoded.userProfile.speechSettings.speechToText.backend,
+        )
+    }
+
+    @Test
+    fun removedShortcutMigrationDoesNotHideOtherUnknownActions() {
+        val error = assertFailsWith<IllegalStateException> {
+            SettingsService().decodeSettings(
+                preThreadVoiceSettings().replace("TOGGLE_LIVE_VOICE", "FUTURE_SHORTCUT"),
+                "/tmp/future-shortcut-settings.json",
+            )
+        }
+
+        assertTrue(error.message.orEmpty().contains("/tmp/future-shortcut-settings.json"))
+    }
+
+    @Test
     fun parsesRuntimeEnabledAiConnectionIds() {
         assertEquals(
             linkedSetOf(
@@ -80,4 +111,8 @@ class SettingsServiceTest {
             SettingsService.parseRuntimeEnabledAiConnectionIds("openai-subscription,openai-subscription")
         }
     }
+
+    private fun preThreadVoiceSettings(): String = requireNotNull(
+        javaClass.classLoader.getResource("settings/pre-thread-voice-settings.json"),
+    ).readText()
 }
