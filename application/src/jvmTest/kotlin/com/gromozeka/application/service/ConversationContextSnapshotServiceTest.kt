@@ -42,6 +42,40 @@ class ConversationContextSnapshotServiceTest {
         Mockito.verifyNoInteractions(f.artifactRepository, f.contentStore)
     }
 
+    @Test fun `bounded snapshot ends at the requested canonical message`() = runBlocking<Unit> {
+        val f = Fixture()
+        f.historyMessages = listOf(f.user)
+
+        val snapshot = f.captureThrough(f.user.id)
+
+        assertEquals(listOf(f.user.id), snapshot.request.messages.map { it.id })
+        assertEquals(f.user.id, snapshot.lastIncludedMessageId)
+        assertEquals(f.user.id.value, snapshot.request.options.toolContext[TOOL_CONTEXT_TARGET_MESSAGE_ID])
+        assertEquals(f.agent.toolAccess, snapshot.request.options.toolAccess)
+        assertEquals(AiToolChoice.None, snapshot.request.options.toolChoice)
+    }
+
+    @Test fun `bounded snapshot projects history for the requested execution runtime`() = runBlocking<Unit> {
+        val f = Fixture()
+        f.historyMessages = listOf(f.user)
+
+        val snapshot = f.captureThrough(f.user.id, f.projectionRuntime)
+
+        assertEquals(
+            f.projectionRuntime.connection.id.value,
+            snapshot.request.options.toolContext["aiConnectionId"],
+        )
+        assertEquals(
+            f.projectionRuntime.modelConfiguration.id.value,
+            snapshot.request.options.toolContext["aiModelConfigurationId"],
+        )
+        Mockito.verify(f.history).getContextMessagesThrough(
+            f.target.threadId,
+            f.user.id,
+            AiConnection.Kind.OPENAI_API.nativeCompactionProvider(),
+        )
+    }
+
     @Test fun `sparse snapshot preserves the physical source message count`() = runBlocking<Unit> {
         val f = Fixture()
         f.historyMessages = listOf(f.user)
@@ -333,6 +367,23 @@ class ConversationContextSnapshotServiceTest {
         val contentStore = Mockito.mock(ArtifactContentStore::class.java)
         val pins = ReadOnlyTestPins()
         val baseCatalog = DistributedAiToolCatalogSnapshot(emptyList(), emptyMap(), emptyList(), "revision", "environment")
+        val projectionRuntime = ResolvedAiRuntime(
+            AiConnection.OpenAiApi(AiConnection.Id("translation-connection"), "Translation", enabled = true),
+            AiModelConfiguration(
+                AiModelConfiguration.Id("translation-model"),
+                AiConnection.Id("translation-connection"),
+                "translation-model",
+                "Translation model",
+            ),
+            AiModelSpec(
+                "translation-model",
+                AiConnection.Kind.OPENAI_API.provider,
+                setOf(AiModelCapability.TEXT_GENERATION, AiModelCapability.STRUCTURED_OUTPUT),
+                AiModelSpec.Limits(
+                    textGeneration = AiModelSpec.Limits.TextGeneration(100_000),
+                ),
+            ),
+        )
         var snapshotEnrichments = 0
         val enricher = object : ConversationRequestEnricher {
             override suspend fun enrich(conversationId: Conversation.Id, rootUserMessageId: Conversation.Message.Id,
@@ -378,9 +429,35 @@ class ConversationContextSnapshotServiceTest {
                 nativeProvider,
             )
         }
-        suspend fun capture() = ConversationContextSnapshotService(conversations, history, configuration, prompts, settings,
+        private fun service() = ConversationContextSnapshotService(conversations, history, configuration, prompts, settings,
             catalog, skills, capabilities, AiToolRuntimeCatalogService(), MessageTemporalContextService(), StickyMessageInstructionService(),
             ConversationArtifactApplicationService(artifactRepository, contentStore), ConversationPinnedPrompt(pins),
-            listOf(enricher)).capture(target, conversation, agent, actor)
+            listOf(enricher))
+
+        suspend fun capture() = service().capture(target, conversation, agent, actor)
+
+        suspend fun captureThrough(
+            messageId: Conversation.Message.Id,
+            runtime: ResolvedAiRuntime = configuration.resolveAiRuntime(agent.runtimeSelection),
+        ): ConversationContextSnapshot {
+            Mockito.`when`(history.getContextMessagesThrough(
+                target.threadId,
+                messageId,
+                runtime.connection.kind.nativeCompactionProvider(),
+            )).thenAnswer {
+                com.gromozeka.domain.repository.ThreadContextMessages(
+                    messages = historyMessages,
+                    sourceMessageCount = sourceMessageCount ?: historyMessages.size,
+                )
+            }
+            return service().captureThrough(
+                target,
+                conversation,
+                agent,
+                actor,
+                messageId,
+                runtime,
+            )
+        }
     }
 }

@@ -22,7 +22,12 @@ const val AI_CONTEXT_QUERY_PURPOSE = "AGENT_CONTEXT_QUERY"
 /** One tool-free call on explicit inputs, with no conversation inheritance or repair loop. */
 const val AI_ISOLATED_CALL_PURPOSE = "ISOLATED_AI_CALL"
 
-fun String?.isToolFreeIsolatedCall(): Boolean = this == AI_CONTEXT_QUERY_PURPOSE || this == AI_ISOLATED_CALL_PURPOSE
+/** One tool-free translation of a canonical conversation message without advancing provider session state. */
+const val AI_TEXT_TRANSLATION_PURPOSE = "TEXT_TRANSLATION"
+const val AI_TEXT_TRANSLATION_REQUEST_CONTEXT_KEY = "textTranslationRequestId"
+
+fun String?.isToolFreeIsolatedCall(): Boolean = this == AI_CONTEXT_QUERY_PURPOSE ||
+    this == AI_ISOLATED_CALL_PURPOSE || this == AI_TEXT_TRANSLATION_PURPOSE
 
 
 /**

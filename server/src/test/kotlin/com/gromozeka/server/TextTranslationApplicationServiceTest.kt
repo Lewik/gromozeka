@@ -1,32 +1,43 @@
 package com.gromozeka.server
 
+import com.gromozeka.application.service.ConversationContextSnapshot
+import com.gromozeka.application.service.ConversationContextSnapshotService
 import com.gromozeka.application.service.RuntimeCatalogTemplateApplicationService
+import com.gromozeka.domain.model.AgentContextRef
+import com.gromozeka.domain.model.AgentDefinition
 import com.gromozeka.domain.model.Conversation
+import com.gromozeka.domain.model.Project
+import com.gromozeka.domain.model.ProjectMembership
+import com.gromozeka.domain.model.ProjectPermission
 import com.gromozeka.domain.model.User
-import com.gromozeka.domain.model.WorkerPermission
+import com.gromozeka.domain.model.ai.AI_TEXT_TRANSLATION_PURPOSE
+import com.gromozeka.domain.model.ai.AI_TEXT_TRANSLATION_REQUEST_CONTEXT_KEY
 import com.gromozeka.domain.model.ai.AiAssistantMessage
 import com.gromozeka.domain.model.ai.AiCatalogSnapshot
+import com.gromozeka.domain.model.ai.AiConnection
 import com.gromozeka.domain.model.ai.AiExecutionTarget
 import com.gromozeka.domain.model.ai.AiModelConfiguration
-import com.gromozeka.domain.model.ai.AiResponseFormat
+import com.gromozeka.domain.service.AiRuntime
+import com.gromozeka.domain.model.ai.AiRuntimeAssignment
+import com.gromozeka.domain.model.ai.AiRuntimeOptions
 import com.gromozeka.domain.model.ai.AiRuntimeRequest
 import com.gromozeka.domain.model.ai.AiRuntimeResponse
 import com.gromozeka.domain.model.ai.AiRuntimeSelection
-import com.gromozeka.domain.model.ai.AiRuntimeAssignment
 import com.gromozeka.domain.model.ai.AiStepOutcome
 import com.gromozeka.domain.model.ai.AiToolChoice
-import com.gromozeka.domain.model.ai.AiConnection
+import com.gromozeka.domain.repository.ConversationRepository
+import com.gromozeka.domain.service.AgentDomainService
 import com.gromozeka.domain.service.AiConfigurationProvider
-import com.gromozeka.domain.service.AiRuntime
 import com.gromozeka.domain.service.AiRuntimeProvider
-import com.gromozeka.domain.service.ConversationRuntimeWorkerId
+import com.gromozeka.domain.service.ProjectAccessService
 import com.gromozeka.domain.service.ResolvedAiRuntime
-import com.gromozeka.domain.service.WorkerAccessDeniedException
 import com.gromozeka.domain.service.WorkerAccessService
-import com.gromozeka.domain.tool.TOOL_CONTEXT_USER_ID
+import com.gromozeka.domain.tool.AiToolCallback
+import com.gromozeka.domain.tool.AiToolDefinition
+import com.gromozeka.domain.tool.AiToolExecutionScope
+import com.gromozeka.domain.tool.AiToolMetadata
 import com.gromozeka.domain.tool.ToolAccessPolicy
-import com.gromozeka.remote.protocol.TranslationSourceBlock
-import com.gromozeka.remote.protocol.TranslateTextRequest
+import com.gromozeka.remote.protocol.TranslateConversationMessageRequest
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.runBlocking
@@ -34,229 +45,216 @@ import org.mockito.Mockito
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
-import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Instant
 
 class TextTranslationApplicationServiceTest {
     @Test
-    fun `translation binds user purpose model tools and stable output schema`() = runBlocking {
+    fun `translation reuses the normal agent snapshot and appends only a final command`() = runBlocking {
         val fixture = Fixture()
-        val result = fixture.service.translate(liveTranslationTestUser(), request())
-        assertEquals(7, result.revision)
-        assertEquals("ru", result.targetLanguage)
-        assertEquals("Перевод", result.blocks.single().text)
+
+        val response = fixture.service.translate(fixture.user, fixture.request)
+
+        assertEquals("Перевод", response.text)
+        assertEquals(fixture.target.id, response.messageId)
         val sent = fixture.runtime.requests.single()
-        assertEquals("live-test-user", sent.options.toolContext[TOOL_CONTEXT_USER_ID])
-        assertEquals("TEXT_TRANSLATION", sent.options.usagePurpose)
+        assertEquals(listOf("same-agent-system"), sent.systemPrompts)
+        assertEquals(listOf(fixture.history.id, fixture.target.id), sent.messages.dropLast(1).map { it.id })
+        assertTrue((sent.messages.last().content.single() as Conversation.Message.ContentItem.UserMessage)
+            .text.contains("Translate only the immediately preceding conversation message"))
+        assertEquals(listOf<AiToolCallback>(fixture.ordinaryTool), sent.tools)
+        assertEquals(fixture.snapshotRequest.options.responseFormat, sent.options.responseFormat)
+        assertEquals(fixture.snapshotRequest.options.assistantResponseFormat, sent.options.assistantResponseFormat)
         assertEquals(AiToolChoice.None, sent.options.toolChoice)
-        assertEquals(null, sent.options.reasoning, "Reasoning must come from the selected model, not a universal Live override")
         assertEquals(ToolAccessPolicy.AllowOnly(), sent.options.toolAccess)
-        assertTrue(sent.tools.isEmpty())
-        assertEquals("openai-api-gpt-5.4-mini", fixture.selections.single().modelConfigurationId.value)
-        assertTrue(sent.options.responseFormat is AiResponseFormat.JsonSchema)
-        assertEquals(64, (sent.options.toolContext.getValue("promptCacheKey") as String).length)
-    }
-
-    @Test
-    fun `longer history preserves the rendered source prefix and volatile metadata stays out of it`() = runBlocking {
-        val fixture = Fixture()
-        val history = TranslationSourceBlock("history", "Earlier original.", "Ранний перевод.")
-        val first = request().copy(context = listOf(history))
-        val second = first.copy(revision = 8, targetLanguage = "he", context = first.context +
-            TranslationSourceBlock("history-2", "Later original.", "Поздний перевод."))
-        fixture.service.translate(liveTranslationTestUser(), first)
-        fixture.service.translate(liveTranslationTestUser(), second)
-        val a = fixture.runtime.requests[0]
-        val b = fixture.runtime.requests[1]
-        assertEquals((a.options.responseFormat as AiResponseFormat.JsonSchema).schema,
-            (b.options.responseFormat as AiResponseFormat.JsonSchema).schema)
-        val prefix = fixture.service.prompt(first).substringBefore("\nEDITABLE SOURCE BLOCKS")
-        assertTrue(fixture.service.prompt(second).startsWith(prefix))
-        assertFalse(fixture.service.prompt(first).contains(first.sessionId))
-    }
-
-    @Test
-    fun `all current originals follow the drafts so later source evidence is available for earlier revisions`() {
-        val fixture = Fixture()
-        val input = request().copy(blocks = listOf(
-            TranslationSourceBlock("first", "An earlier source reference.", "Старый ошибочный черновик."),
-            TranslationSourceBlock("later", "Later source evidence resolves the reference."),
-        ))
-        val prompt = fixture.service.prompt(input)
-        assertTrue(prompt.indexOf("Старый ошибочный черновик.") < prompt.indexOf("An earlier source reference."))
-        assertTrue(prompt.indexOf("An earlier source reference.") < prompt.indexOf("Later source evidence resolves the reference."))
-    }
-
-    @Test
-    fun `continuous editable passage retains source order independently of output boundaries`() {
-        val fixture = Fixture()
-        val input = request().copy(blocks = listOf(
-            TranslationSourceBlock("first", "First line.\nSecond line."),
-            TranslationSourceBlock("later", "Later speech."),
-        ))
-        val prompt = fixture.service.prompt(input)
-        val passage = prompt.substringAfter("CURRENT ORIGINAL — CONTINUOUS PASSAGE\n")
-            .substringBefore("\nOUTPUT ALIGNMENT")
-        assertEquals("First line.\nSecond line.\nLater speech.",
-            kotlinx.serialization.json.Json.decodeFromString<String>(passage))
-        val alignment = prompt.substringAfter("OUTPUT ALIGNMENT — SAME ORIGINAL, NOT ADDITIONAL SPEECH\n")
-            .substringBefore("\nTARGET LANGUAGE")
-        val aligned = alignment.lineSequence().filter { it.isNotBlank() }
-            .map { kotlinx.serialization.json.Json.decodeFromString<TranslationSourceBlock>(it) }.toList()
-        assertEquals(input.blocks, aligned)
-    }
-
-    @Test
-    fun `cache identity is stable across revisions and isolated between users and target languages`() = runBlocking {
-        val fixture = Fixture()
-        val user = liveTranslationTestUser()
-        fixture.service.translate(user, request())
-        fixture.service.translate(user, request().copy(revision = 9))
-        fixture.service.translate(liveTranslationTestUser("other-user"), request())
-        fixture.service.translate(user, request().copy(targetLanguage = "he"))
-        val keys = fixture.runtime.requests.map { it.options.toolContext.getValue("promptCacheKey") }
-        assertEquals(keys[0], keys[1])
-        assertEquals(3, keys.toSet().size)
-    }
-
-    @Test
-    fun `source order is retained even when the model returns blocks out of order`() = runBlocking {
-        val fixture = Fixture()
-        fixture.runtime.output = """{"blocks":[{"id":"two","text":"Второй"},{"id":"work","text":"Первый"}]}"""
-        val result = fixture.service.translate(liveTranslationTestUser(), request().copy(blocks = request().blocks +
-            TranslationSourceBlock("two", "Second.")))
-        assertEquals(listOf("work", "two"), result.blocks.map { it.id })
-    }
-
-    @Test
-    fun `missing duplicate unknown blank or malformed model output is rejected without a repair loop`() = runBlocking {
-        for (output in listOf(
-            """{"blocks":[]}""",
-            """{"blocks":[{"id":"unknown","text":"Text"}]}""",
-            """{"blocks":[{"id":"work","text":"One"},{"id":"work","text":"Two"}]}""",
-            """{"blocks":[{"id":"work","text":""}]}""",
-            "not json",
-        )) {
-            val fixture = Fixture()
-            fixture.runtime.output = output
-            assertFailsWith<Exception> { fixture.service.translate(liveTranslationTestUser(), request()) }
-            assertEquals(1, fixture.runtime.requests.size)
+        assertEquals(AI_TEXT_TRANSLATION_PURPOSE, sent.options.usagePurpose)
+        assertTrue((sent.options.toolContext[AI_TEXT_TRANSLATION_REQUEST_CONTEXT_KEY] as String).isNotBlank())
+        if (fixture.translationRuntime.connection.kind != AiConnection.Kind.OPENAI_SUBSCRIPTION) {
+            assertNull(sent.options.toolContext["promptCacheKey"])
         }
+        assertEquals(fixture.translationSelection, fixture.selections.single())
     }
 
     @Test
-    fun `refusal and incomplete output never become successful translation`() = runBlocking {
-        for (outcome in listOf(AiStepOutcome.REFUSED, AiStepOutcome.INCOMPLETE, AiStepOutcome.FAILED)) {
-            val fixture = Fixture()
-            fixture.runtime.outcome = outcome
-            assertFailsWith<IllegalStateException> { fixture.service.translate(liveTranslationTestUser(), request()) }
-        }
-    }
-
-    @Test
-    fun `AI permission is checked before resolving a runtime`() = runBlocking {
+    fun `exact server context fingerprint caches results and changes with the agent snapshot`() = runBlocking {
         val fixture = Fixture()
-        assertFailsWith<IllegalStateException> {
-            fixture.service.translate(liveTranslationTestUser().copy(aiAllowed = false), request())
-        }
-        assertTrue(fixture.selections.isEmpty())
-        assertTrue(fixture.runtime.requests.isEmpty())
+        val first = fixture.service.translate(fixture.user, fixture.request)
+        val cached = fixture.service.translate(fixture.user, fixture.request)
+
+        assertEquals(first.text, cached.text)
+        assertNull(cached.usage)
+        assertEquals(1, fixture.runtime.requests.size)
+
+        fixture.snapshotRequest = fixture.snapshotRequest.copy(systemPrompts = listOf("changed-agent-system"))
+        val changed = fixture.service.translate(fixture.user, fixture.request)
+
+        assertEquals("Перевод", changed.text)
+        assertEquals(2, fixture.runtime.requests.size)
+
+        fixture.configuration.advanceRevision()
+        fixture.service.translate(fixture.user, fixture.request)
+        assertEquals(3, fixture.runtime.requests.size)
     }
 
     @Test
-    fun `Worker targeted translation requires user access before runtime preparation`() = runBlocking {
+    fun `subscription translation isolates transport while retaining the conversation prompt cache key`() = runBlocking {
+        val configuration = TextTranslationTestConfiguration().apply { targetSubscription() }
+        val fixture = Fixture(configuration)
+
+        fixture.service.translate(fixture.user, fixture.request)
+
+        val sent = fixture.runtime.requests.single()
+        assertEquals(fixture.conversation.id.value, sent.options.toolContext["promptCacheKey"])
+        assertTrue((sent.options.toolContext[AI_TEXT_TRANSLATION_REQUEST_CONTEXT_KEY] as String).isNotBlank())
+    }
+
+    @Test
+    fun `translation requires the current authorized conversation branch`() = runBlocking {
         val fixture = Fixture()
-        val user = liveTranslationTestUser()
-        val workerId = ConversationRuntimeWorkerId("translation-worker")
-        fixture.configuration.targetAnthropicAtWorker(workerId.value)
-        Mockito.`when`(fixture.workers.requirePermission(user, workerId, WorkerPermission.USE, null))
-            .thenThrow(WorkerAccessDeniedException())
 
-        assertFailsWith<WorkerAccessDeniedException> {
-            fixture.service.translate(user, request().copy(
-                runtimeSelection = AiRuntimeSelection(AiModelConfiguration.Id("anthropic-opus-5-5")),
-            ))
-        }
-        assertTrue(fixture.selections.isEmpty())
-        assertTrue(fixture.runtime.requests.isEmpty())
-    }
-
-    @Test
-    fun `any structured text runtime is accepted while speech only configurations fail before execution`() = runBlocking {
-        val anthropic = Fixture()
-        anthropic.service.translate(liveTranslationTestUser(), request().copy(
-            runtimeSelection = AiRuntimeSelection(AiModelConfiguration.Id("anthropic-opus-5-5"))))
-        assertEquals("anthropic-opus-5-5", anthropic.selections.single().modelConfigurationId.value)
-        assertEquals(1, anthropic.runtime.requests.size)
-
-        val speechOnly = Fixture()
         assertFailsWith<IllegalArgumentException> {
-            speechOnly.service.translate(liveTranslationTestUser(), request().copy(
-                runtimeSelection = AiRuntimeSelection(AiModelConfiguration.Id("openai-api-gpt-transcribe"))))
+            fixture.service.translate(fixture.user, fixture.request.copy(threadId = Conversation.Thread.Id("other")))
         }
-        assertTrue(speechOnly.runtime.requests.isEmpty())
-
-        val bedrock = Fixture()
         assertFailsWith<IllegalArgumentException> {
-            bedrock.service.translate(liveTranslationTestUser(), request().copy(
-                runtimeSelection = AiRuntimeSelection(AiModelConfiguration.Id("bedrock-sonnet-4"))))
+            fixture.service.translate(
+                fixture.user.copy(id = User.Id("outsider")),
+                fixture.request,
+            )
         }
-        assertTrue(bedrock.runtime.requests.isEmpty())
     }
 
-    @Test
-    fun `catalog changes during runtime preparation cannot reroute meeting text`() = runBlocking {
-        val fixture = Fixture()
-        fixture.beforeRuntime = { fixture.configuration.advanceRevision() }
-        assertFailsWith<IllegalStateException> { fixture.service.translate(liveTranslationTestUser(), request()) }
-        assertTrue(fixture.runtime.requests.isEmpty())
-    }
-
-    @Test
-    fun `unknown model output limits remain unspecified rather than inventing a provider limit`() = runBlocking {
-        val fixture = Fixture()
-        fixture.service.translate(liveTranslationTestUser(), request().copy(
-            runtimeSelection = AiRuntimeSelection(AiModelConfiguration.Id("openai-api-gpt-4o-mini"))))
-        assertEquals(null, fixture.runtime.requests.single().options.maxOutputTokens)
-    }
-
-    @Test
-    fun `missing Live assignment does not fall back to chat or subscription`() = runBlocking {
-        val fixture = Fixture()
-        fixture.configuration.removeAssignment()
-        assertFailsWith<IllegalStateException> { fixture.service.translate(liveTranslationTestUser(), request()) }
-        assertTrue(fixture.runtime.requests.isEmpty())
-    }
-
-    private fun request() = TranslateTextRequest("opaque-session-id", 7, "ru", emptyList(),
-        listOf(TranslationSourceBlock("work", "Translate these sentences together. They are one block.")))
-
-    private class Fixture {
-        val configuration = TextTranslationTestConfiguration()
+    private class Fixture(
+        val configuration: TextTranslationTestConfiguration = TextTranslationTestConfiguration(),
+    ) {
+        val now = Instant.fromEpochSeconds(0)
+        val user = textTranslationTestUser()
+        val projectId = Project.Id("project")
+        val agent = AgentDefinition(
+            id = AgentDefinition.Id("agent"),
+            name = "Agent",
+            prompts = emptyList(),
+            runtimeSelection = AiRuntimeSelection(AiModelConfiguration.Id("agent-model")),
+            type = AgentDefinition.Type.Global,
+            createdAt = now,
+            updatedAt = now,
+        )
+        val conversation = Conversation(
+            id = Conversation.Id("conversation"),
+            projectId = projectId,
+            participants = setOf(
+                Conversation.Participant.User(user.id),
+                Conversation.Participant.Agent(agent.id),
+            ),
+            currentThread = Conversation.Thread.Id("thread"),
+            createdAt = now,
+            updatedAt = now,
+        )
+        val history = message("history", "Earlier context.")
+        val target = message("target", "She approved it.")
+        val request = TranslateConversationMessageRequest(
+            conversationId = conversation.id,
+            threadId = conversation.currentThread,
+            messageId = target.id,
+            agentDefinitionId = agent.id,
+            targetLanguage = "ru",
+        )
+        val translationSelection = configuration.runtimeSelectionFor(AiRuntimeAssignment.Purpose.TEXT_TRANSLATION)
+        val translationRuntime = configuration.resolveAiRuntime(translationSelection)
         val runtime = FakeRuntime()
+        val ordinaryTool = object : AiToolCallback {
+            override val definition = AiToolDefinition(
+                "inspect_state",
+                "Inspect current state",
+                "{\"type\":\"object\"}",
+            )
+            override val metadata = AiToolMetadata(executionScope = AiToolExecutionScope.SERVER)
+            override fun call(toolInput: String, context: com.gromozeka.domain.tool.ToolExecutionContext?): String =
+                error("Translation must not call tools")
+        }
+        val conversations = Mockito.mock(ConversationRepository::class.java)
+        val projectAccess = Mockito.mock(ProjectAccessService::class.java)
+        val agents = Mockito.mock(AgentDomainService::class.java)
+        val snapshots = Mockito.mock(ConversationContextSnapshotService::class.java)
         val workers = Mockito.mock(WorkerAccessService::class.java)
         val selections = mutableListOf<AiRuntimeSelection>()
-        var beforeRuntime: (() -> Unit)? = null
-        val service = TextTranslationApplicationService(configuration, object : AiRuntimeProvider {
-            override fun getRuntime(selection: AiRuntimeSelection, workspaceRootPath: String?): AiRuntime {
-                assertEquals(null, workspaceRootPath)
-                selections += selection
-                beforeRuntime?.invoke()
-                return runtime
+        var snapshotRequest = AiRuntimeRequest(
+            systemPrompts = listOf("same-agent-system"),
+            messages = listOf(history, target),
+            tools = listOf(ordinaryTool),
+            options = AiRuntimeOptions(
+                toolChoice = AiToolChoice.None,
+                toolAccess = ToolAccessPolicy.AllowOnly(),
+            ),
+        )
+        val service: TextTranslationApplicationService
+
+        init {
+            runBlocking {
+                Mockito.`when`(conversations.findById(conversation.id)).thenReturn(conversation)
+                Mockito.`when`(projectAccess.requirePermission(user.id, projectId, ProjectPermission.READ)).thenReturn(
+                    ProjectMembership(projectId, user.id, ProjectMembership.Role.OWNER, now, user.id),
+                )
+                Mockito.`when`(agents.findById(agent.id)).thenReturn(agent)
+                Mockito.`when`(snapshots.captureThrough(
+                    AgentContextRef(conversation.id, conversation.currentThread, agent.id),
+                    conversation,
+                    agent,
+                    user.id,
+                    target.id,
+                    translationRuntime,
+                )).thenAnswer { snapshot() }
             }
-        }, workers)
+            service = TextTranslationApplicationService(
+                conversations,
+                projectAccess,
+                agents,
+                snapshots,
+                configuration,
+                object : AiRuntimeProvider {
+                    override fun getRuntime(selection: AiRuntimeSelection, workspaceRootPath: String?): AiRuntime {
+                        assertEquals(null, workspaceRootPath)
+                        selections += selection
+                        return runtime
+                    }
+                },
+                workers,
+            )
+        }
+
+        private fun snapshot() = ConversationContextSnapshot(
+            target = AgentContextRef(conversation.id, conversation.currentThread, agent.id),
+            runtimeSelection = agent.runtimeSelection,
+            resolvedRuntime = translationRuntime,
+            request = snapshotRequest,
+            lastIncludedMessageId = target.id,
+            capturedAt = now,
+            sourceMessageCount = 2,
+            omittedTrailingMessageCount = 0,
+        )
+
+        private fun message(id: String, text: String) = Conversation.Message(
+            id = Conversation.Message.Id(id),
+            conversationId = conversation.id,
+            role = Conversation.Message.Role.USER,
+            author = Conversation.Message.Author.User(user.id, user.displayName),
+            content = listOf(Conversation.Message.ContentItem.UserMessage(text)),
+            createdAt = now,
+        )
     }
 
     private class FakeRuntime : AiRuntime {
         val requests = mutableListOf<AiRuntimeRequest>()
-        var output = """{"blocks":[{"id":"work","text":"Перевод"}]}"""
-        var outcome = AiStepOutcome.COMPLETE
         override suspend fun call(request: AiRuntimeRequest): AiRuntimeResponse {
             requests += request
-            return AiRuntimeResponse(listOf(AiAssistantMessage(listOf(
-                Conversation.Message.ContentItem.AssistantMessage(Conversation.Message.StructuredText(output)),
-            ))), outcome = outcome)
+            return AiRuntimeResponse(
+                messages = listOf(AiAssistantMessage(listOf(
+                    Conversation.Message.ContentItem.AssistantMessage(
+                        Conversation.Message.StructuredText("Перевод"),
+                    ),
+                ))),
+                outcome = AiStepOutcome.COMPLETE,
+            )
         }
         override fun stream(request: AiRuntimeRequest) = flow { emit(call(request)) }
     }
@@ -271,8 +269,27 @@ internal class TextTranslationTestConfiguration : AiConfigurationProvider {
     override fun resolveAiRuntime(selection: AiRuntimeSelection): ResolvedAiRuntime =
         requireNotNull(snapshot.resolveRuntimeIfAvailable(selection)) { "Unavailable test runtime" }
     fun advanceRevision() { snapshotFlow.value = snapshot.copy(revision = snapshot.revision + 1) }
+    fun targetSubscription() {
+        val current = snapshot
+        val modelId = AiModelConfiguration.Id("openai-subscription-gpt-5.5")
+        snapshotFlow.value = current.copy(
+            revision = current.revision + 1,
+            runtimeEnabledConnectionIds = setOf(AiConnection.Id("openai-subscription")),
+            catalog = current.catalog.copy(
+                runtimeAssignments = current.catalog.runtimeAssignments.filterNot {
+                    it.purpose == AiRuntimeAssignment.Purpose.TEXT_TRANSLATION
+                } + AiRuntimeAssignment(
+                    AiRuntimeAssignment.Purpose.TEXT_TRANSLATION,
+                    AiRuntimeSelection(modelId),
+                ),
+            ),
+        )
+    }
     fun removeAssignment() { snapshotFlow.value = snapshot.copy(catalog = snapshot.catalog.copy(
-        runtimeAssignments = snapshot.catalog.runtimeAssignments.filterNot { it.purpose == AiRuntimeAssignment.Purpose.TEXT_TRANSLATION })) }
+        runtimeAssignments = snapshot.catalog.runtimeAssignments.filterNot {
+            it.purpose == AiRuntimeAssignment.Purpose.TEXT_TRANSLATION
+        },
+    )) }
     fun targetAnthropicAtWorker(workerId: String) {
         val current = snapshot
         snapshotFlow.value = current.copy(catalog = current.catalog.copy(
@@ -288,7 +305,10 @@ internal class TextTranslationTestConfiguration : AiConfigurationProvider {
     }
 }
 
-internal fun liveTranslationTestUser(id: String = "live-test-user") = User(
-    id = User.Id(id), displayName = "Text translation test", status = User.Status.ACTIVE,
-    createdAt = Instant.fromEpochSeconds(0), updatedAt = Instant.fromEpochSeconds(0),
+internal fun textTranslationTestUser(id: String = "translation-test-user") = User(
+    id = User.Id(id),
+    displayName = "Text translation test",
+    status = User.Status.ACTIVE,
+    createdAt = Instant.fromEpochSeconds(0),
+    updatedAt = Instant.fromEpochSeconds(0),
 )

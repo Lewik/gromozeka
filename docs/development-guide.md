@@ -459,32 +459,44 @@ work; Stop drains accepted audio and finalized segments before the terminal stat
 ### On-demand message translation
 
 `TEXT_TRANSLATION` is a separate optional runtime purpose requiring `TEXT_GENERATION`
-and `STRUCTURED_OUTPUT`. It has no chat fallback. The import template assigns
-`gpt-5.4-mini`; another eligible model can be selected explicitly without changing
-ordinary chat runtime selection.
+and `STRUCTURED_OUTPUT`, because it preserves the selected Agent's ordinary response contract.
+It has no chat fallback. The import template assigns `gpt-5.4-mini`; another eligible
+model can be selected explicitly without changing ordinary chat runtime selection.
 
 Translation is a per-user presentation setting. The target language defaults to the
 interface language and can be overridden globally or for one thread. Desktop can show
 the translation beside, below, instead of, or on hover over the original. Compact and
 mobile layouts always show it below the original. Canonical conversation messages stay
-unchanged: translations are requested lazily for visible messages and kept only in a
-bounded client cache keyed by message id, source hash, and target language.
+unchanged: translations are requested lazily for visible messages and are never appended
+to conversation history.
 
-Each request contains the current message plus bounded preceding original text and any
-cached preceding translations. The Server treats all source text as untrusted data,
-disables tools, requires structured output with exact block coverage, and rechecks the
-current AI catalog and Worker permission before dispatch. A changed source hash or
-target language produces a new cache key; stale concurrent responses cannot replace the
-newer request state.
+The client sends only the conversation, thread, target message, context agent, and target
+language. After rechecking current project, participant, branch, Agent, catalog, and Worker
+access, the Server captures the same normal Agent context through the target message. This
+preserves the ordinary system prompts, user profile, pins, skills, environment, authorship,
+roles, and message projection. The Server then appends one trusted user-role command asking
+the translation runtime to translate only the immediately preceding message. Tool calls are
+disabled; when supported by the translation runtime, the ordinary selected tool schemas are
+retained so the provider prefix remains as close as possible to a normal Agent request. The
+translation uses isolated provider session/continuation state and does not advance the
+ordinary chat runtime's continuation. For OpenAI Subscription the transport namespace is
+isolated while the ordinary conversation prompt-cache key is retained. When chat and
+translation use the same provider model, their request prefix can therefore reuse the same
+provider cache; a different eligible model still receives equivalent context.
 
-`TextTranslationOpenAiTest` exercises the real Server service and OpenAI SDK adapter with
-synthetic multilingual text. Enable it with
+The Server caches only exact completed requests by a fingerprint covering the complete
+projected context and runtime selection. The client keeps a separate bounded display cache
+keyed by message content, context revision, context agent, and target language. Loading or
+editing earlier history invalidates the display entry and causes the Server to rebuild the
+canonical context; stale concurrent responses cannot replace newer UI state.
+
+`TextTranslationOpenAiTest` exercises the real OpenAI SDK adapter with ordinary conversation
+messages followed by the same final translation command. Enable it with
 `GROMOZEKA_OPENAI_TEXT_TRANSLATION_SMOKE=true`; optional comparison inputs are
 `GROMOZEKA_OPENAI_TEXT_TRANSLATION_MODEL` and
-`GROMOZEKA_OPENAI_TEXT_TRANSLATION_REASONING`. The separately gated
-`GROMOZEKA_OPENAI_TEXT_TRANSLATION_LAYOUT_PROBE=true` diagnostic sends the same source
-as one passage. Run `:server:test --tests '*TextTranslationOpenAiTest'` with
-`--no-daemon --no-configuration-cache`. These probes are not human translation-quality
+`GROMOZEKA_OPENAI_TEXT_TRANSLATION_REASONING`. Run
+`:server:test --tests '*TextTranslationOpenAiTest'` with
+`--no-daemon --no-configuration-cache`. The probe is not human translation-quality
 certification.
 
 ## Personal Message Delivery

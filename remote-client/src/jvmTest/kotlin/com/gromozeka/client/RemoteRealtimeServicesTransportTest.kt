@@ -9,6 +9,8 @@ import com.gromozeka.domain.model.ai.AiModelConfiguration
 import com.gromozeka.domain.model.ai.AiRuntimeSelection
 import com.gromozeka.domain.service.RealtimeTranscriptionException
 import com.gromozeka.remote.protocol.CancelRealtimeTranscriptionCommand
+import com.gromozeka.remote.protocol.ConversationMessageTranslatedResponse
+import com.gromozeka.remote.protocol.TranslateConversationMessageRequest
 import com.gromozeka.remote.protocol.CancelThreadVoiceSessionCommand
 import com.gromozeka.remote.protocol.ClientInstanceId
 import com.gromozeka.remote.protocol.ClientPayload
@@ -32,10 +34,6 @@ import com.gromozeka.remote.protocol.ServerPayload
 import com.gromozeka.remote.protocol.StartRealtimeTranscriptionRequest
 import com.gromozeka.remote.protocol.StartThreadVoiceSessionRequest
 import com.gromozeka.remote.protocol.StopRealtimeTranscriptionCommand
-import com.gromozeka.remote.protocol.TranslateTextRequest
-import com.gromozeka.remote.protocol.TranslationSourceBlock
-import com.gromozeka.remote.protocol.TranslatedTextBlock
-import com.gromozeka.remote.protocol.TextTranslatedResponse
 import io.ktor.server.application.install
 import io.ktor.server.routing.routing
 import io.ktor.server.testing.testApplication
@@ -361,10 +359,19 @@ class RemoteRealtimeServicesTransportTest {
     }
 
     @Test
-    fun `text backfill uses an independent typed RPC without an active ASR session`() = testApplication {
-        val request = TranslateTextRequest("retained-text-meeting", 9, "he", emptyList(),
-            listOf(TranslationSourceBlock("one", "Retained original.", "Previous draft.")))
-        val expected = TextTranslatedResponse(9, "he", listOf(TranslatedTextBlock("one", "תרגום")))
+    fun `conversation translation uses an independent typed RPC without an active ASR session`() = testApplication {
+        val request = TranslateConversationMessageRequest(
+            Conversation.Id("conversation"),
+            Conversation.Thread.Id("thread"),
+            Conversation.Message.Id("message"),
+            AgentDefinition.Id("agent"),
+            "he",
+        )
+        val expected = ConversationMessageTranslatedResponse(
+            request.messageId,
+            "he",
+            "תרגום",
+        )
         application {
             install(WebSockets)
             routing { webSocket("/ws") {

@@ -1,27 +1,26 @@
 package com.gromozeka.server
 
 import com.gromozeka.application.service.ConversationPinApplicationService
+import com.gromozeka.domain.model.AgentDefinition
 import com.gromozeka.domain.model.AuthenticatedUser
 import com.gromozeka.domain.model.Conversation
 import com.gromozeka.domain.model.User
 import com.gromozeka.domain.model.UserSession
 import com.gromozeka.domain.service.AuthenticationService
 import com.gromozeka.remote.protocol.CancelRealtimeTranscriptionCommand
+import com.gromozeka.remote.protocol.ConversationMessageTranslatedResponse
+import com.gromozeka.remote.protocol.TranslateConversationMessageRequest
 import com.gromozeka.remote.protocol.ClientInstanceId
 import com.gromozeka.remote.protocol.ClientSessionId
 import com.gromozeka.remote.protocol.GromozekaClientEnvelope
 import com.gromozeka.remote.protocol.GromozekaServerEnvelope
 import com.gromozeka.remote.protocol.ListConversationPinsRequest
 import com.gromozeka.remote.protocol.RealtimeTranscriptionAudioChunkCommand
-import com.gromozeka.remote.protocol.TextTranslatedResponse
-import com.gromozeka.remote.protocol.TranslationSourceBlock
 import com.gromozeka.remote.protocol.RegisterClientSessionCommand
 import com.gromozeka.remote.protocol.RemoteClientPlatform
 import com.gromozeka.domain.model.PcmAudioChunk
 import com.gromozeka.remote.protocol.RemoteProtocolCodec
 import com.gromozeka.remote.protocol.StopRealtimeTranscriptionCommand
-import com.gromozeka.remote.protocol.TranslateTextRequest
-import com.gromozeka.remote.protocol.TranslatedTextBlock
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.intrinsics.COROUTINE_SUSPENDED
 import kotlin.coroutines.resume
@@ -169,23 +168,23 @@ class SpringWebSocketTransportTest {
         `when`(authentication.authenticate(authenticated.token)).thenReturn(principal)
         val registry = ClientPresentationRegistry()
         val translation = mock(TextTranslationApplicationService::class.java)
-        val translateRequest = TranslateTextRequest(
-            sessionId = "live-concurrency-translation",
-            revision = 1,
+        val translateRequest = TranslateConversationMessageRequest(
+            conversationId = Conversation.Id("conversation"),
+            threadId = Conversation.Thread.Id("thread"),
+            messageId = Conversation.Message.Id("message"),
+            agentDefinitionId = AgentDefinition.Id("agent"),
             targetLanguage = "ru",
-            context = emptyList(),
-            blocks = listOf(TranslationSourceBlock("one", "Original text.")),
         )
-        val expectedTranslation = TextTranslatedResponse(
-            revision = 1,
+        val expectedTranslation = ConversationMessageTranslatedResponse(
+            messageId = translateRequest.messageId,
             targetLanguage = "ru",
-            blocks = listOf(TranslatedTextBlock("one", "Перевод.")),
+            text = "Перевод.",
         )
         val translationStarted = CompletableDeferred<Unit>()
         val releaseTranslation = CompletableDeferred<Unit>()
         `when`(translation.translate(any() ?: user, any() ?: translateRequest)).thenAnswer { invocation ->
             @Suppress("UNCHECKED_CAST")
-            val continuation = invocation.rawArguments.last() as Continuation<TextTranslatedResponse>
+            val continuation = invocation.rawArguments.last() as Continuation<ConversationMessageTranslatedResponse>
             translationStarted.complete(Unit)
             releaseTranslation.invokeOnCompletion { error ->
                 if (error == null) continuation.resume(expectedTranslation)

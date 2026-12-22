@@ -38,6 +38,42 @@ class ConversationContextSnapshotService(
         conversation: Conversation,
         agent: AgentDefinition,
         actor: User.Id,
+    ): ConversationContextSnapshot = captureInternal(
+        target = target,
+        conversation = conversation,
+        agent = agent,
+        actor = actor,
+        throughMessageId = null,
+        projectionRuntime = null,
+        preserveSelectedTools = false,
+    )
+
+    /** Canonical Agent request prefix through one message, projected for another runtime; calls stay disabled. */
+    suspend fun captureThrough(
+        target: AgentContextRef,
+        conversation: Conversation,
+        agent: AgentDefinition,
+        actor: User.Id,
+        throughMessageId: Conversation.Message.Id,
+        projectionRuntime: ResolvedAiRuntime,
+    ): ConversationContextSnapshot = captureInternal(
+        target = target,
+        conversation = conversation,
+        agent = agent,
+        actor = actor,
+        throughMessageId = throughMessageId,
+        projectionRuntime = projectionRuntime,
+        preserveSelectedTools = true,
+    )
+
+    private suspend fun captureInternal(
+        target: AgentContextRef,
+        conversation: Conversation,
+        agent: AgentDefinition,
+        actor: User.Id,
+        throughMessageId: Conversation.Message.Id?,
+        projectionRuntime: ResolvedAiRuntime?,
+        preserveSelectedTools: Boolean,
     ): ConversationContextSnapshot {
         require(conversation.id == target.conversationId && conversation.currentThread == target.threadId) {
             "Snapshot target does not match the authorized conversation branch"
@@ -46,14 +82,17 @@ class ConversationContextSnapshotService(
         require(agent.type is AgentDefinition.Type.Global || agent.projectId == conversation.projectId)
         val capturedAt = Clock.System.now()
         val resolved = configuration.resolveAiRuntime(agent.runtimeSelection)
-        requireToolFreeContextQueryBackend(resolved.connection.kind)
+        val requestRuntime = projectionRuntime ?: resolved
+        val projectionKind = requestRuntime.connection.kind
+        requireToolFreeContextQueryBackend(projectionKind)
         val profile = settings.userProfile
-        val nativeProvider = resolved.connection.kind.nativeCompactionProvider()
+        val nativeProvider = projectionKind.nativeCompactionProvider()
         // A single ordered repository read pins the history prefix. Later appends/compacts are not admitted.
-        val selectedHistory = history.getContextMessagesByThread(
-            target.threadId,
-            nativeProvider,
-        )
+        val selectedHistory = if (throughMessageId == null) {
+            history.getContextMessagesByThread(target.threadId, nativeProvider)
+        } else {
+            history.getContextMessagesThrough(target.threadId, throughMessageId, nativeProvider)
+        }
         val original = selectedHistory.messages
         val project = conversations.getProject(conversation.id)
         val context = RuntimeEnvironmentContext.ProjectBound(
@@ -68,7 +107,7 @@ class ConversationContextSnapshotService(
             maxOutputTokens = agent.runtimeOverrides.maxOutputTokens,
             reasoning = agent.runtimeOverrides.reasoning,
             toolChoice = AiToolChoice.None,
-            toolAccess = ToolAccessPolicy.AllowOnly(),
+            toolAccess = if (preserveSelectedTools) agent.toolAccess else ToolAccessPolicy.AllowOnly(),
             responseFormat = AssistantResponseFormatContract.runtimeResponseFormat(format, inlineSuggestions),
             assistantResponseFormat = format,
             usagePurpose = AI_CONTEXT_QUERY_PURPOSE,
@@ -78,14 +117,14 @@ class ConversationContextSnapshotService(
                 TOOL_CONTEXT_PROJECT_ID to project.id.value,
                 TOOL_CONTEXT_AGENT_DEFINITION_ID to agent.id.value,
                 TOOL_CONTEXT_USER_ID to actor.value,
-                "aiProvider" to resolved.connection.kind.provider.name,
-                "aiConnectionId" to resolved.connection.id.value,
-                "aiModelConfigurationId" to resolved.modelConfiguration.id.value,
-                "modelName" to resolved.modelConfiguration.providerModelId,
+                "aiProvider" to requestRuntime.connection.kind.provider.name,
+                "aiConnectionId" to requestRuntime.connection.id.value,
+                "aiModelConfigurationId" to requestRuntime.modelConfiguration.id.value,
+                "modelName" to requestRuntime.modelConfiguration.providerModelId,
             ),
         )
         val projectionRequest = AiRuntimeRequest(emptyList(), original, options = options)
-        val projected = projectionRequest.projectedMessages(resolved.connection.kind)
+        val projected = projectionRequest.projectedMessages(projectionKind)
         val prefix = completeToolGroupPrefix(projected)
         // Empty projection is not proof of empty usable history: a checkpoint in the discarded
         // tail may already have hidden a complete canonical prefix. Fail closed in that case.
@@ -110,7 +149,7 @@ class ConversationContextSnapshotService(
             ),
             profile.messageInstructionGroups,
         )
-        val materializedPrefix = projectionRequest.copy(messages = runtimeMessages).projectedMessages(resolved.connection.kind)
+        val materializedPrefix = projectionRequest.copy(messages = runtimeMessages).projectedMessages(projectionKind)
         if (materializedPrefix.map { it.id } != prefix.map { it.id }) throw ContextSnapshotUnavailableException(
             "Incomplete history checkpoint prevents a stable projected context prefix")
         val baseCatalog = toolCatalog.readSnapshot(project, agent.toolAccess, conversation)
@@ -140,11 +179,22 @@ class ConversationContextSnapshotService(
             if (peerContext != null) add(peerContext.prompt(target.address, peerContext.context(target.address, actor)))
             selectedTools.unavailableToolsSystemPrompt()?.let(::add)
         }
-        val root = prefix.lastOrNull { it.role == Conversation.Message.Role.USER }?.id
+        if (throughMessageId != null && prefix.lastOrNull()?.id != throughMessageId) {
+            throw ContextSnapshotUnavailableException(
+                "Target message is not a complete projected context boundary",
+            )
+        }
+        val root = throughMessageId
+            ?: prefix.lastOrNull { it.role == Conversation.Message.Role.USER }?.id
             ?: Conversation.Message.Id("context-snapshot:${uuid7()}")
-        var request = AiRuntimeRequest(systemPrompts, materializedPrefix, options = options.copy(
-            toolContext = options.toolContext + (TOOL_CONTEXT_TARGET_MESSAGE_ID to root.value),
-        ))
+        var request = AiRuntimeRequest(
+            systemPrompts = systemPrompts,
+            messages = materializedPrefix,
+            tools = if (preserveSelectedTools) selectedTools.tools else emptyList(),
+            options = options.copy(
+                toolContext = options.toolContext + (TOOL_CONTEXT_TARGET_MESSAGE_ID to root.value),
+            ),
+        )
         val observationId = ConversationRuntimeTurnId("context-snapshot:${uuid7()}")
         for (enricher in enrichers) {
             request = enricher.enrichSnapshot(conversation.id, root, observationId, resolved.modelSpec, request)
@@ -154,9 +204,12 @@ class ConversationContextSnapshotService(
         catch (_: ConversationPinReadFailedException) {
             throw ContextSnapshotUnavailableException("Conversation pins are unavailable")
         }
-        resolved.modelSpec.requireSupportsInputs(request.messages)
-        check(request.tools.isEmpty() && request.options.toolChoice == AiToolChoice.None) {
-            "A snapshot enricher enabled tools"
+        requestRuntime.modelSpec.requireSupportsInputs(request.messages)
+        check(request.options.toolChoice == AiToolChoice.None) {
+            "A snapshot enricher enabled tool calls"
+        }
+        if (!preserveSelectedTools) check(request.tools.isEmpty()) {
+            "A tool-free snapshot enricher exposed tools"
         }
         check(configuration.resolveAiRuntime(agent.runtimeSelection) == resolved) {
             "Selected AI configuration changed during context snapshot assembly"

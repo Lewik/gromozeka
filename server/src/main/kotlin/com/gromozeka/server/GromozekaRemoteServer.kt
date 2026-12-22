@@ -336,7 +336,7 @@ class GromozekaRemoteServer(
             this is StartThreadVoiceSessionRequest ||
             this is StopSpeechCaptureRequest ||
             this is CancelSpeechCaptureRequest ||
-            this is TranslateTextRequest ||
+            this is TranslateConversationMessageRequest ||
             this is EditMessageRequest ||
             this is DeleteMessagesRequest ||
             this is CompactMessagesRequest
@@ -947,7 +947,7 @@ class GromozekaRemoteServer(
                     realtimeTranscriptionApplicationService.start(realtimeTranscriptionOwner, user, request) { payload ->
                         sender.send(uuid7(), payload, encoding)
                     }
-                is TranslateTextRequest -> textTranslationApplicationService.translate(user, request)
+                is TranslateConversationMessageRequest -> textTranslationApplicationService.translate(user, request)
             }
         } catch (error: CancellationException) {
             throw error

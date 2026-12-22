@@ -453,6 +453,7 @@ internal fun MessageItem(
     isCompactLayout: Boolean = false,
     translationSettings: com.gromozeka.domain.model.UserDeviceSettings.MessageTranslationSettings.Resolved? = null,
     translationState: MessageTranslationState? = null,
+    translationContextRevision: String? = null,
     onRequestTranslation: (Conversation.Message.Id, String) -> Unit = { _, _ -> },
     onResumeChatGptPlanUsage: (suspend () -> Unit)? = null,
     loadArtifactContent: suspend (com.gromozeka.domain.model.Artifact.Id) -> ByteArray,
@@ -461,7 +462,7 @@ internal fun MessageItem(
     val voiceDetails = message.threadVoiceDetailsOrNull()
     val translationSource = message.translatableText()
     val resolvedTranslation = translationSettings?.takeIf { it.enabled && translationSource.isNotBlank() }
-    LaunchedEffect(message.id, translationSource, resolvedTranslation?.targetLanguage) {
+    LaunchedEffect(message.id, translationSource, resolvedTranslation?.targetLanguage, translationContextRevision) {
         resolvedTranslation?.let { onRequestTranslation(message.id, it.targetLanguage) }
     }
     val effectiveTranslationState = translationState.takeIf { resolvedTranslation != null }
