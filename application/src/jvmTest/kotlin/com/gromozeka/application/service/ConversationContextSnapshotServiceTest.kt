@@ -55,6 +55,41 @@ class ConversationContextSnapshotServiceTest {
         assertEquals(AiToolChoice.None, snapshot.request.options.toolChoice)
     }
 
+    @Test fun `translation snapshot preserves visible assistant text without an unfinished tool call`() = runBlocking<Unit> {
+        val f = Fixture()
+        val target = f.incompleteCall.copy(
+            id = Conversation.Message.Id("mixed-target"),
+            content = listOf(
+                Conversation.Message.ContentItem.AssistantMessage(
+                    Conversation.Message.StructuredText(
+                        fullText = "Visible answer",
+                        ttsText = "Hidden TTS",
+                        suggestedReplies = listOf("Hidden suggestion"),
+                    ),
+                ),
+                toolCall("pending"),
+            ),
+            providerMetadata = buildJsonObject { put("responseId", "provider-response") },
+        )
+        f.historyMessages = listOf(f.user, target)
+
+        assertFailsWith<ContextSnapshotUnavailableException> {
+            f.captureThrough(target.id, f.projectionRuntime)
+        }
+        val snapshot = f.captureTranslationThrough(target.id, f.projectionRuntime)
+
+        assertEquals(listOf(f.user.id, target.id), snapshot.request.messages.map { it.id })
+        assertEquals(snapshot.request.messages, completeToolGroupPrefix(snapshot.request.messages))
+        val projectedTarget = snapshot.request.messages.last()
+        val text = assertIs<Conversation.Message.ContentItem.AssistantMessage>(projectedTarget.content.single())
+        assertEquals("Visible answer", text.structured.fullText)
+        assertNull(text.structured.ttsText)
+        assertTrue(text.structured.suggestedReplies.isEmpty())
+        assertTrue(projectedTarget.providerMetadata.isEmpty())
+        assertEquals(target.id, snapshot.lastIncludedMessageId)
+        assertEquals(0, snapshot.omittedTrailingMessageCount)
+    }
+
     @Test fun `bounded snapshot projects history for the requested execution runtime`() = runBlocking<Unit> {
         val f = Fixture()
         f.historyMessages = listOf(f.user)
@@ -439,6 +474,17 @@ class ConversationContextSnapshotServiceTest {
         suspend fun captureThrough(
             messageId: Conversation.Message.Id,
             runtime: ResolvedAiRuntime = configuration.resolveAiRuntime(agent.runtimeSelection),
+        ): ConversationContextSnapshot = captureThrough(messageId, runtime, translation = false)
+
+        suspend fun captureTranslationThrough(
+            messageId: Conversation.Message.Id,
+            runtime: ResolvedAiRuntime = configuration.resolveAiRuntime(agent.runtimeSelection),
+        ): ConversationContextSnapshot = captureThrough(messageId, runtime, translation = true)
+
+        private suspend fun captureThrough(
+            messageId: Conversation.Message.Id,
+            runtime: ResolvedAiRuntime,
+            translation: Boolean,
         ): ConversationContextSnapshot {
             Mockito.`when`(history.getContextMessagesThrough(
                 target.threadId,
@@ -450,14 +496,25 @@ class ConversationContextSnapshotServiceTest {
                     sourceMessageCount = sourceMessageCount ?: historyMessages.size,
                 )
             }
-            return service().captureThrough(
-                target,
-                conversation,
-                agent,
-                actor,
-                messageId,
-                runtime,
-            )
+            return if (translation) {
+                service().captureTranslationThrough(
+                    target,
+                    conversation,
+                    agent,
+                    actor,
+                    messageId,
+                    runtime,
+                )
+            } else {
+                service().captureThrough(
+                    target,
+                    conversation,
+                    agent,
+                    actor,
+                    messageId,
+                    runtime,
+                )
+            }
         }
     }
 }

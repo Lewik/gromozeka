@@ -86,7 +86,7 @@ class TextTranslationApplicationService(
         }
         requireWorkerAccess(user, resolved)
 
-        val snapshot = snapshots.captureThrough(
+        val snapshot = snapshots.captureTranslationThrough(
             target = AgentContextRef(conversation.id, request.threadId, agent.id),
             conversation = conversation,
             agent = agent,

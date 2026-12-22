@@ -196,7 +196,7 @@ class TextTranslationApplicationServiceTest {
                     ProjectMembership(projectId, user.id, ProjectMembership.Role.OWNER, now, user.id),
                 )
                 Mockito.`when`(agents.findById(agent.id)).thenReturn(agent)
-                Mockito.`when`(snapshots.captureThrough(
+                Mockito.`when`(snapshots.captureTranslationThrough(
                     AgentContextRef(conversation.id, conversation.currentThread, agent.id),
                     conversation,
                     agent,
