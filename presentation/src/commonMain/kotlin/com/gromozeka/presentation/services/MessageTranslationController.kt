@@ -5,29 +5,31 @@ import com.gromozeka.domain.model.AgentDefinition
 import com.gromozeka.domain.model.Conversation
 import com.gromozeka.remote.protocol.TranslateConversationMessageRequest
 import com.gromozeka.shared.utils.sha256
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Job
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.job
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 
 internal class MessageTranslationController(
     private val client: TextTranslationClient,
-    private val scope: CoroutineScope,
-    private val cache: MessageTranslationCache = MessageTranslationCache(),
 ) {
+    private val queue = Semaphore(1)
     private val mutex = Mutex()
     private val mutableState = MutableStateFlow<Map<Conversation.Message.Id, MessageTranslationState>>(emptyMap())
     internal val state: StateFlow<Map<Conversation.Message.Id, MessageTranslationState>> = mutableState.asStateFlow()
-    private val active = mutableMapOf<Conversation.Message.Id, Pair<MessageTranslationKey, Job>>()
+    private val visible = mutableMapOf<Conversation.Message.Id, MessageTranslationKey>()
 
-    fun request(
-        conversation: Conversation,
+    /** Owns one message's visible lifetime. Cancellation removes queued work, active I/O, and presentation state. */
+    suspend fun present(
+        conversationId: Conversation.Id,
+        threadId: Conversation.Thread.Id,
         message: Conversation.Message,
         agentDefinitionId: AgentDefinition.Id,
         targetLanguage: String,
@@ -35,69 +37,61 @@ internal class MessageTranslationController(
     ) {
         val source = message.translatableText().takeIf(String::isNotBlank) ?: return
         val key = MessageTranslationKey(
-            conversationId = conversation.id,
-            threadId = conversation.currentThread,
+            conversationId = conversationId,
+            threadId = threadId,
             messageId = message.id,
             agentDefinitionId = agentDefinitionId,
             targetLanguage = targetLanguage,
             sourceFingerprint = "${message.author}\u0000$source".sha256(),
             contextRevision = contextRevision,
         )
-        scope.launch {
-            val job = currentCoroutineContext().job
-            val shouldRun = mutex.withLock {
-                cache.get(key)?.let { cached ->
-                    active.remove(message.id)?.second?.cancel()
-                    setState(message.id, MessageTranslationState.Ready(cached))
-                    return@withLock false
-                }
-                if (active[message.id]?.first == key) return@withLock false
-                active.remove(message.id)?.second?.cancel()
-                active[message.id] = key to job
-                setState(message.id, MessageTranslationState.Loading)
-                true
-            }
-            if (!shouldRun) return@launch
+        mutex.withLock {
+            visible[message.id] = key
+            setState(message.id, MessageTranslationState.Loading)
+        }
+        try {
             try {
-                val response = client.translate(TranslateConversationMessageRequest(
-                    conversationId = conversation.id,
-                    threadId = conversation.currentThread,
-                    messageId = message.id,
-                    agentDefinitionId = agentDefinitionId,
-                    targetLanguage = targetLanguage,
-                ))
-                check(response.messageId == message.id && response.targetLanguage == targetLanguage) {
-                    "Translation response does not match its request"
-                }
-                mutex.withLock {
-                    if (active[message.id]?.first == key) {
-                        cache.put(key, response.text)
-                        setState(message.id, MessageTranslationState.Ready(response.text))
+                queue.withPermit {
+                    val response = client.translate(TranslateConversationMessageRequest(
+                        conversationId = conversationId,
+                        threadId = threadId,
+                        messageId = message.id,
+                        agentDefinitionId = agentDefinitionId,
+                        targetLanguage = targetLanguage,
+                    ))
+                    check(response.messageId == message.id && response.targetLanguage == targetLanguage) {
+                        "Translation response does not match its request"
+                    }
+                    mutex.withLock {
+                        if (visible[message.id] == key) {
+                            setState(message.id, MessageTranslationState.Ready(response.text))
+                        }
                     }
                 }
+            } catch (cancelled: CancellationException) {
+                currentCoroutineContext().ensureActive()
+                publishFailure(message.id, key, cancelled)
             } catch (error: Throwable) {
-                mutex.withLock {
-                    if (active[message.id]?.first == key) {
-                        setState(
-                            message.id,
-                            MessageTranslationState.Failed(error.message ?: "Translation failed"),
-                        )
-                    }
-                }
-            } finally {
-                mutex.withLock {
-                    if (active[message.id]?.first == key) active.remove(message.id)
+                publishFailure(message.id, key, error)
+            }
+            awaitCancellation()
+        } finally {
+            mutex.withLock {
+                if (visible[message.id] == key) {
+                    visible.remove(message.id)
+                    mutableState.value = mutableState.value - message.id
                 }
             }
         }
     }
 
-    fun clear(messageId: Conversation.Message.Id) {
-        scope.launch {
-            mutex.withLock {
-                active.remove(messageId)?.second?.cancel()
-                mutableState.value = mutableState.value - messageId
-            }
+    private suspend fun publishFailure(
+        messageId: Conversation.Message.Id,
+        key: MessageTranslationKey,
+        error: Throwable,
+    ) = mutex.withLock {
+        if (visible[messageId] == key) {
+            setState(messageId, MessageTranslationState.Failed(error.message ?: "Translation failed"))
         }
     }
 
@@ -105,12 +99,7 @@ internal class MessageTranslationController(
         val next = LinkedHashMap(mutableState.value)
         next.remove(messageId)
         next[messageId] = state
-        while (next.size > MAX_STATE_ENTRIES) next.remove(next.keys.first())
         mutableState.value = next
-    }
-
-    private companion object {
-        const val MAX_STATE_ENTRIES = 512
     }
 }
 

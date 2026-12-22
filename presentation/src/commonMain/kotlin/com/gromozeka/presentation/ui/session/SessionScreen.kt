@@ -28,6 +28,7 @@ import com.gromozeka.presentation.services.PttState
 import com.gromozeka.presentation.services.VoiceInputTarget
 import com.gromozeka.presentation.services.VoiceTranscriptionActivity
 import com.gromozeka.presentation.services.messageTranslationContextRevisions
+import com.gromozeka.presentation.services.translatableText
 import com.gromozeka.presentation.ui.ClientPlatform
 import com.gromozeka.presentation.ui.GromozekaLoadingIndicator
 import com.gromozeka.presentation.ui.GromozekaTheme
@@ -69,13 +70,14 @@ internal fun SessionScreen(
     onStartThreadVoice: (com.gromozeka.presentation.services.ThreadVoiceTarget) -> Unit = {},
     onStopThreadVoice: () -> Unit = {},
     messageTranslations: Map<Conversation.Message.Id, com.gromozeka.presentation.services.MessageTranslationState> = emptyMap(),
-    onRequestMessageTranslation: (
-        Conversation,
+    onRequestMessageTranslation: suspend (
+        Conversation.Id,
+        Conversation.Thread.Id,
         Conversation.Message,
         AgentDefinition.Id,
         String,
         String,
-    ) -> Unit = { _, _, _, _, _ -> },
+    ) -> Unit = { _, _, _, _, _, _ -> },
     onMessageTranslationSettingsChange: (com.gromozeka.domain.model.UserDeviceSettings.MessageTranslationSettings) -> Unit = {},
     remoteConnectionState: RemoteConnectionState = RemoteConnectionState(RemoteConnectionState.Status.CONNECTED),
 
@@ -190,9 +192,47 @@ internal fun SessionScreen(
         expandedActivityKeys = uiState.expandedActivityKeys,
         modelRequest = modelActivity,
     )
+    var visibleTimelineItems by remember(viewModel.conversationId) {
+        mutableStateOf(emptyList<ConversationTimelineItem>())
+    }
     val resolvedTranslationSettings = conversation?.currentThread?.let { threadId ->
         settings.userDeviceSettings.messageTranslationSettings.resolve(threadId.value, localization.languageCode)
     }
+    val visibleMessageIds = visibleTimelineItems.mapNotNullTo(linkedSetOf(), ConversationTimelineItem::messageId)
+    val visibleTranslationRequests = remember(
+        conversation,
+        filteredHistory,
+        visibleMessageIds,
+        resolvedTranslationSettings,
+        agentMentionCandidates,
+        preferredTranslationAgentId,
+        translationContextRevisions,
+    ) {
+        val currentConversation = conversation
+        val translation = resolvedTranslationSettings
+        if (currentConversation == null || translation?.enabled != true) {
+            emptyList()
+        } else {
+            filteredHistory.mapNotNull { message ->
+                if (message.id !in visibleMessageIds || message.translatableText().isBlank()) return@mapNotNull null
+                val agentId = (message.author as? Conversation.Message.Author.Agent)
+                    ?.agentDefinitionId
+                    ?.takeIf { candidate -> agentMentionCandidates.any { it.agentDefinitionId == candidate } }
+                    ?: preferredTranslationAgentId
+                    ?: return@mapNotNull null
+                val revision = translationContextRevisions[message.id] ?: return@mapNotNull null
+                VisibleMessageTranslationRequest(
+                    conversationId = currentConversation.id,
+                    threadId = currentConversation.currentThread,
+                    message = message,
+                    agentDefinitionId = agentId,
+                    targetLanguage = translation.targetLanguage,
+                    contextRevision = revision,
+                )
+            }
+        }
+    }
+    VisibleMessageTranslationEffects(visibleTranslationRequests, onRequestMessageTranslation)
     val runtimeStrings = LocalTranslation.current.runtime
     val editLastMessageShortcut = remember(settings.userProfile.keyboardShortcuts) {
         settings.userProfile.keyboardShortcuts
@@ -261,6 +301,7 @@ internal fun SessionScreen(
                                 onLoadNewer = { historyContent.lastLoadedMessageId?.let { viewModel.loadNewerHistory(it) } },
                                 onLoadLatest = viewModel::loadLatestHistory,
                                 onVisibleItemChanged = { item -> item?.messageId?.let(viewModel::rememberHistoryAnchor) },
+                                onVisibleItemsChanged = { visibleTimelineItems = it },
                                 itemKey = ConversationTimelineItem::key,
                                 unreadKey = ConversationTimelineItem::messageId,
                                 contentRevision = messageEntries,
@@ -280,14 +321,6 @@ internal fun SessionScreen(
                                 modifier = Modifier.weight(1f),
                             ) { timelineItem, pauseFollowingLatest ->
                                 ConversationTimelineItemContent(timelineItem, inspectRuntimeOverview) { entry ->
-                                    val authorAgentId = (entry.message.author as? Conversation.Message.Author.Agent)
-                                        ?.agentDefinitionId
-                                        ?.takeIf { agentId ->
-                                            agentMentionCandidates.any { it.agentDefinitionId == agentId }
-                                        }
-                                    val translationAgentId = authorAgentId ?: preferredTranslationAgentId
-                                    val translationContextRevision =
-                                        translationContextRevisions[entry.message.id]
                                     if ((entry.isFirstInMessage || entry.segment is MessageSegment.Activity) && viewModel.hasDeferredHistoryContent(entry.message, deferredHistory)) {
                                         TextButton(
                                             onClick = { pauseFollowingLatest(); viewModel.loadHistoryDetails(entry.message.id) },
@@ -300,22 +333,6 @@ internal fun SessionScreen(
                                         isCompactLayout = isCompactLayout,
                                         translationSettings = resolvedTranslationSettings,
                                         translationState = messageTranslations[entry.message.id],
-                                        translationContextRevision = translationContextRevision,
-                                        onRequestTranslation = { _, targetLanguage ->
-                                            val currentConversation = conversation
-                                            val agentId = translationAgentId
-                                            if (currentConversation != null && agentId != null &&
-                                                translationContextRevision != null
-                                            ) {
-                                                onRequestMessageTranslation(
-                                                    currentConversation,
-                                                    entry.message,
-                                                    agentId,
-                                                    targetLanguage,
-                                                    translationContextRevision,
-                                                )
-                                            }
-                                        },
                                         messageSelectionEnabled = messageSelectionEnabled,
                                         isSelected = messageSelectionEnabled && entry.message.id in uiState.selectedMessageIds,
                                         onToggleSelection = { messageId, isShiftPressed ->
@@ -488,5 +505,42 @@ internal fun SessionScreen(
             )
         }
 
+    }
+}
+
+internal data class VisibleMessageTranslationRequest(
+    val conversationId: Conversation.Id,
+    val threadId: Conversation.Thread.Id,
+    val message: Conversation.Message,
+    val agentDefinitionId: AgentDefinition.Id,
+    val targetLanguage: String,
+    val contextRevision: String,
+)
+
+@Composable
+internal fun VisibleMessageTranslationEffects(
+    requests: List<VisibleMessageTranslationRequest>,
+    present: suspend (
+        Conversation.Id,
+        Conversation.Thread.Id,
+        Conversation.Message,
+        AgentDefinition.Id,
+        String,
+        String,
+    ) -> Unit,
+) {
+    requests.forEach { request ->
+        key(request.message.id) {
+            LaunchedEffect(request) {
+                present(
+                    request.conversationId,
+                    request.threadId,
+                    request.message,
+                    request.agentDefinitionId,
+                    request.targetLanguage,
+                    request.contextRevision,
+                )
+            }
+        }
     }
 }

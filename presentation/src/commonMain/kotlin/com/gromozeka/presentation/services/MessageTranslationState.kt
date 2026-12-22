@@ -22,37 +22,6 @@ internal sealed interface MessageTranslationState {
     data class Failed(val message: String) : MessageTranslationState
 }
 
-internal class MessageTranslationCache(
-    private val maxEntries: Int = 512,
-    private val maxCharacters: Int = 1_000_000,
-) {
-    init {
-        require(maxEntries > 0 && maxCharacters > 0)
-    }
-
-    private val values = linkedMapOf<MessageTranslationKey, String>()
-    private var characters = 0
-
-    fun get(key: MessageTranslationKey): String? {
-        val value = values.remove(key) ?: return null
-        values[key] = value
-        return value
-    }
-
-    fun put(key: MessageTranslationKey, value: String) {
-        values.remove(key)?.let { characters -= it.length }
-        values[key] = value
-        characters += value.length
-        while (values.size > maxEntries || characters > maxCharacters) {
-            val oldest = values.entries.firstOrNull() ?: break
-            values.remove(oldest.key)
-            characters -= oldest.value.length
-        }
-    }
-
-    internal val size: Int get() = values.size
-}
-
 /**
  * Stable per-message prefix identities for the locally loaded canonical history.
  * Appending later messages leaves earlier translation keys unchanged; prepends and edits

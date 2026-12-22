@@ -7,56 +7,125 @@ import com.gromozeka.domain.model.Project
 import com.gromozeka.domain.model.User
 import com.gromozeka.remote.protocol.ConversationMessageTranslatedResponse
 import com.gromozeka.remote.protocol.TranslateConversationMessageRequest
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
 import kotlin.time.Instant
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class MessageTranslationControllerTest {
     @Test
-    fun `translation request is server owned and local context revision invalidates its cache`() = runTest {
-        val client = FakeClient()
-        val cache = MessageTranslationCache(maxEntries = 4, maxCharacters = 100)
-        val controller = MessageTranslationController(client, this, cache)
+    fun `returning to a message revalidates through the server instead of a client result cache`() = runTest {
+        val client = ImmediateClient()
+        val controller = MessageTranslationController(client)
         val message = message("target", "What did she decide?")
-        val previous = message("previous", "Dana reviewed the proposal.")
-        val firstContext = messageTranslationContextRevisions(listOf(previous, message)).getValue(message.id)
 
-        controller.request(CONVERSATION, message, AGENT_ID, "ru", firstContext)
-        advanceUntilIdle()
-
+        val first = backgroundScope.launch {
+            controller.present(CONVERSATION.id, THREAD_ID, message, AGENT_ID, "ru", "context")
+        }
+        runCurrent()
         assertEquals(1, client.requests.size)
-        assertEquals(
-            TranslateConversationMessageRequest(CONVERSATION.id, THREAD_ID, message.id, AGENT_ID, "ru"),
-            client.requests.single(),
-        )
         assertEquals("Перевод 1", assertIs<MessageTranslationState.Ready>(
             controller.state.value.getValue(message.id),
         ).text)
 
-        controller.clear(message.id)
-        advanceUntilIdle()
-        controller.request(CONVERSATION, message, AGENT_ID, "ru", firstContext)
-        advanceUntilIdle()
-        assertEquals(1, client.requests.size)
+        first.cancelAndJoin()
+        assertNull(controller.state.value[message.id])
 
-        val changedContext = messageTranslationContextRevisions(listOf(
-            message("previous", "Alex reviewed the proposal."),
-            message,
-        )).getValue(message.id)
-        controller.request(CONVERSATION, message, AGENT_ID, "ru", changedContext)
-        advanceUntilIdle()
+        val second = backgroundScope.launch {
+            controller.present(CONVERSATION.id, THREAD_ID, message, AGENT_ID, "ru", "context")
+        }
+        runCurrent()
         assertEquals(2, client.requests.size)
+        assertEquals("Перевод 2", assertIs<MessageTranslationState.Ready>(
+            controller.state.value.getValue(message.id),
+        ).text)
+        second.cancelAndJoin()
+    }
 
-        val edited = message("target", "What did he decide?")
-        controller.request(CONVERSATION, edited, AGENT_ID, "ru", changedContext)
-        advanceUntilIdle()
-        assertEquals(3, client.requests.size)
+    @Test
+    fun `visible translations run one at a time and a hidden waiter never reaches the server`() = runTest {
+        val client = ControlledClient()
+        val controller = MessageTranslationController(client)
+        val firstMessage = message("first", "First")
+        val hiddenMessage = message("hidden", "Hidden")
+        val lastMessage = message("last", "Last")
+
+        val first = backgroundScope.launch {
+            controller.present(CONVERSATION.id, THREAD_ID, firstMessage, AGENT_ID, "ru", "first-context")
+        }
+        runCurrent()
+        assertEquals(listOf(firstMessage.id), client.requests.map { it.messageId })
+
+        val hidden = backgroundScope.launch {
+            controller.present(CONVERSATION.id, THREAD_ID, hiddenMessage, AGENT_ID, "ru", "hidden-context")
+        }
+        val last = backgroundScope.launch {
+            controller.present(CONVERSATION.id, THREAD_ID, lastMessage, AGENT_ID, "ru", "last-context")
+        }
+        runCurrent()
+        assertEquals(listOf(firstMessage.id), client.requests.map { it.messageId })
+
+        hidden.cancelAndJoin()
+        assertNull(controller.state.value[hiddenMessage.id])
+        client.complete(firstMessage.id)
+        runCurrent()
+
+        assertEquals(listOf(firstMessage.id, lastMessage.id), client.requests.map { it.messageId })
+        assertEquals(1, client.maximumConcurrentRequests)
+        client.complete(lastMessage.id)
+        runCurrent()
+        assertIs<MessageTranslationState.Ready>(controller.state.value.getValue(lastMessage.id))
+
+        first.cancelAndJoin()
+        last.cancelAndJoin()
+    }
+
+    @Test
+    fun `hiding an active message cancels transport work and clears presentation state`() = runTest {
+        val client = CancellableClient()
+        val controller = MessageTranslationController(client)
+        val message = message("target", "Translate me")
+        val job = backgroundScope.launch {
+            controller.present(CONVERSATION.id, THREAD_ID, message, AGENT_ID, "ru", "context")
+        }
+
+        client.started.await()
+        assertIs<MessageTranslationState.Loading>(controller.state.value.getValue(message.id))
+        job.cancelAndJoin()
+
+        assertTrue(client.cancelled.isCompleted)
+        assertNull(controller.state.value[message.id])
+    }
+
+    @Test
+    fun `request timeout remains a visible failure while lifecycle cancellation clears state`() = runTest {
+        val controller = MessageTranslationController(object : TextTranslationClient {
+            override suspend fun translate(request: TranslateConversationMessageRequest): ConversationMessageTranslatedResponse {
+                throw kotlinx.coroutines.CancellationException("Translation timed out")
+            }
+        })
+        val message = message("target", "Translate me")
+        val job = backgroundScope.launch {
+            controller.present(CONVERSATION.id, THREAD_ID, message, AGENT_ID, "ru", "context")
+        }
+
+        runCurrent()
+        assertEquals(
+            "Translation timed out",
+            assertIs<MessageTranslationState.Failed>(controller.state.value.getValue(message.id)).message,
+        )
+        job.cancelAndJoin()
+        assertNull(controller.state.value[message.id])
     }
 
     @Test
@@ -78,49 +147,50 @@ class MessageTranslationControllerTest {
         assertNotEquals(initial.getValue(second.id), edited.getValue(second.id))
     }
 
-    @Test
-    fun `translation presentation state remains bounded`() = runTest {
-        val controller = MessageTranslationController(FakeClient(), this)
-        val contextRevision = "context"
-        val messages = (0..512).map { index -> message("message-$index", "Text $index") }
-
-        messages.forEach { controller.request(CONVERSATION, it, AGENT_ID, "ru", contextRevision) }
-        advanceUntilIdle()
-
-        assertEquals(512, controller.state.value.size)
-        assertEquals(null, controller.state.value[messages.first().id])
-        assertIs<MessageTranslationState.Ready>(controller.state.value.getValue(messages.last().id))
-    }
-
-    @Test
-    fun `cache is bounded by entries and characters`() {
-        val cache = MessageTranslationCache(maxEntries = 2, maxCharacters = 5)
-        val revision = "context"
-        val first = key("1", "a", revision)
-        val second = key("2", "b", revision)
-        val third = key("3", "c", revision)
-        cache.put(first, "aa")
-        cache.put(second, "bb")
-        cache.get(first)
-        cache.put(third, "cccc")
-
-        assertEquals(1, cache.size)
-        assertEquals(null, cache.get(first))
-        assertEquals("cccc", cache.get(third))
-    }
-
-    private class FakeClient : TextTranslationClient {
+    private class ImmediateClient : TextTranslationClient {
         val requests = mutableListOf<TranslateConversationMessageRequest>()
 
-        override suspend fun translate(
-            request: TranslateConversationMessageRequest,
-        ): ConversationMessageTranslatedResponse {
+        override suspend fun translate(request: TranslateConversationMessageRequest): ConversationMessageTranslatedResponse {
             requests += request
-            return ConversationMessageTranslatedResponse(
-                messageId = request.messageId,
-                targetLanguage = request.targetLanguage,
-                text = "Перевод ${requests.size}",
-            )
+            return response(request, "Перевод ${requests.size}")
+        }
+    }
+
+    private class ControlledClient : TextTranslationClient {
+        val requests = mutableListOf<TranslateConversationMessageRequest>()
+        private val completions = mutableMapOf<Conversation.Message.Id, CompletableDeferred<Unit>>()
+        private var concurrentRequests = 0
+        var maximumConcurrentRequests = 0
+            private set
+
+        override suspend fun translate(request: TranslateConversationMessageRequest): ConversationMessageTranslatedResponse {
+            requests += request
+            concurrentRequests += 1
+            maximumConcurrentRequests = maxOf(maximumConcurrentRequests, concurrentRequests)
+            try {
+                completions.getOrPut(request.messageId) { CompletableDeferred() }.await()
+                return response(request, "Translated ${request.messageId.value}")
+            } finally {
+                concurrentRequests -= 1
+            }
+        }
+
+        fun complete(messageId: Conversation.Message.Id) {
+            completions.getOrPut(messageId) { CompletableDeferred() }.complete(Unit)
+        }
+    }
+
+    private class CancellableClient : TextTranslationClient {
+        val started = CompletableDeferred<Unit>()
+        val cancelled = CompletableDeferred<Unit>()
+
+        override suspend fun translate(request: TranslateConversationMessageRequest): ConversationMessageTranslatedResponse {
+            started.complete(Unit)
+            try {
+                CompletableDeferred<Nothing>().await()
+            } finally {
+                cancelled.complete(Unit)
+            }
         }
     }
 
@@ -150,14 +220,13 @@ class MessageTranslationControllerTest {
             createdAt = NOW,
         )
 
-        fun key(id: String, source: String, revision: String) = MessageTranslationKey(
-            conversationId = CONVERSATION.id,
-            threadId = THREAD_ID,
-            messageId = Conversation.Message.Id(id),
-            agentDefinitionId = AGENT_ID,
-            targetLanguage = "ru",
-            sourceFingerprint = source,
-            contextRevision = revision,
+        fun response(
+            request: TranslateConversationMessageRequest,
+            text: String,
+        ) = ConversationMessageTranslatedResponse(
+            messageId = request.messageId,
+            targetLanguage = request.targetLanguage,
+            text = text,
         )
     }
 }
