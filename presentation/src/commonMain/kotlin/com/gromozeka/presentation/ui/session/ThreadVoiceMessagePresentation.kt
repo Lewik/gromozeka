@@ -2,8 +2,8 @@ package com.gromozeka.presentation.ui.session
 
 import com.gromozeka.domain.model.Conversation
 import com.gromozeka.domain.model.ThreadVoiceSession
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 
 internal data class ThreadVoiceMessageDetails(
@@ -14,16 +14,20 @@ internal data class ThreadVoiceMessageDetails(
 )
 
 internal fun Conversation.Message.threadVoiceDetailsOrNull(): ThreadVoiceMessageDetails? {
-    val sessionId = providerMetadata[ThreadVoiceSession.METADATA_SESSION_ID]?.jsonPrimitive?.contentOrNull
-        ?: return null
-    if (sessionId.isBlank()) return null
-    val speakerId = providerMetadata[ThreadVoiceSession.METADATA_SPEAKER_ID]?.jsonPrimitive?.contentOrNull
+    if ((providerMetadata[ThreadVoiceSession.METADATA_SESSION_ID] as? JsonPrimitive)
+            ?.takeIf { it.isString }?.contentOrNull.isNullOrBlank()
+    ) return null
+    val speakerId = (providerMetadata[ThreadVoiceSession.METADATA_SPEAKER_ID] as? JsonPrimitive)
+        ?.takeIf { it.isString }?.contentOrNull?.takeIf(String::isNotBlank)
         ?: return null
     return ThreadVoiceMessageDetails(
         speakerId = speakerId,
-        language = providerMetadata[ThreadVoiceSession.METADATA_LANGUAGE]?.jsonPrimitive?.contentOrNull,
-        startMillis = providerMetadata[ThreadVoiceSession.METADATA_START_MILLIS]?.jsonPrimitive?.longOrNull,
-        endMillis = providerMetadata[ThreadVoiceSession.METADATA_END_MILLIS]?.jsonPrimitive?.longOrNull,
+        language = (providerMetadata[ThreadVoiceSession.METADATA_LANGUAGE] as? JsonPrimitive)
+            ?.takeIf { it.isString }?.contentOrNull,
+        startMillis = (providerMetadata[ThreadVoiceSession.METADATA_START_MILLIS] as? JsonPrimitive)
+            ?.takeUnless { it.isString }?.longOrNull,
+        endMillis = (providerMetadata[ThreadVoiceSession.METADATA_END_MILLIS] as? JsonPrimitive)
+            ?.takeUnless { it.isString }?.longOrNull,
     )
 }
 

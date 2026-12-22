@@ -1,6 +1,9 @@
 package com.gromozeka.application.service
 
 import com.gromozeka.domain.model.Conversation
+import com.gromozeka.domain.model.ThreadVoiceSession
+import com.gromozeka.domain.model.User
+import com.gromozeka.domain.model.UserIdentity
 import com.gromozeka.domain.repository.PositionedConversationMessage
 import kotlinx.serialization.json.*
 import kotlin.test.*
@@ -102,6 +105,61 @@ class ConversationMessageProjectionTest {
         }
         val assistant = ConversationMessageProjection.project(PositionedConversationMessage(9, original.copy(role = Conversation.Message.Role.ASSISTANT)))
         assertFalse(assistant.message.providerMetadata.containsKey("collaborationReceipt"))
+    }
+
+    @Test
+    fun threadVoiceMetadataSurvivesNormalAndOversizedTimelineProjection() {
+        val identity = UserIdentity.VoiceSpeaker("voice-session", "speaker-1")
+        val voiceMetadata = buildJsonObject {
+            put(ThreadVoiceSession.METADATA_SESSION_ID, identity.voiceSessionId)
+            put(ThreadVoiceSession.METADATA_SEGMENT_ID, "segment-1")
+            put(ThreadVoiceSession.METADATA_SPEAKER_ID, identity.speakerId)
+            put(ThreadVoiceSession.METADATA_SEQUENCE_NUMBER, 7)
+            put(ThreadVoiceSession.METADATA_LANGUAGE, "en")
+            put(ThreadVoiceSession.METADATA_START_MILLIS, 1_200)
+            put(ThreadVoiceSession.METADATA_END_MILLIS, 2_400)
+            put("providerReplay", "private-replay")
+        }
+        val original = message(listOf(Conversation.Message.ContentItem.UserMessage("Spoken message"))).copy(
+            role = Conversation.Message.Role.USER,
+            author = Conversation.Message.Author.User(User.Id("speaker-user"), "Speaker 1", identity.key),
+            providerMetadata = voiceMetadata,
+        )
+        val expectedKeys = setOf(
+            ThreadVoiceSession.METADATA_SESSION_ID,
+            ThreadVoiceSession.METADATA_SEGMENT_ID,
+            ThreadVoiceSession.METADATA_SPEAKER_ID,
+            ThreadVoiceSession.METADATA_SEQUENCE_NUMBER,
+            ThreadVoiceSession.METADATA_LANGUAGE,
+            ThreadVoiceSession.METADATA_START_MILLIS,
+            ThreadVoiceSession.METADATA_END_MILLIS,
+        )
+
+        for (candidate in listOf(
+            original,
+            original.copy(originalIds = List(2_000) { Conversation.Message.Id("large-original-id-$it") }),
+        )) {
+            val view = ConversationMessageProjection.project(PositionedConversationMessage(11, candidate))
+            assertEquals(expectedKeys, view.message.providerMetadata.keys)
+            assertFalse(Json.encodeToString(view).contains("private-replay"))
+            assertTrue(Json.encodeToString(view).encodeToByteArray().size <= ConversationMessageProjection.MAX_MESSAGE_BYTES)
+        }
+    }
+
+    @Test
+    fun untrustedVoiceMetadataDoesNotBecomePresentationData() {
+        val original = message(listOf(Conversation.Message.ContentItem.UserMessage("Ordinary message"))).copy(
+            role = Conversation.Message.Role.USER,
+            author = Conversation.Message.Author.User(User.Id("user"), "User", identityKey = null),
+            providerMetadata = buildJsonObject {
+                put(ThreadVoiceSession.METADATA_SESSION_ID, "voice-session")
+                put(ThreadVoiceSession.METADATA_SPEAKER_ID, "speaker-1")
+            },
+        )
+
+        val view = ConversationMessageProjection.project(PositionedConversationMessage(12, original))
+
+        assertTrue(view.message.providerMetadata.isEmpty())
     }
 
     @Test

@@ -28,6 +28,14 @@ class ThreadVoiceMessagePresentationTest {
     }
 
     @Test
+    fun `malformed metadata remains an ordinary message without throwing`() {
+        assertNull(message(buildJsonObject {
+            put(ThreadVoiceSession.METADATA_SESSION_ID, buildJsonObject { put("unexpected", true) })
+            put(ThreadVoiceSession.METADATA_SPEAKER_ID, "2")
+        }).threadVoiceDetailsOrNull())
+    }
+
+    @Test
     fun `ordinary and incomplete metadata remain ordinary messages`() {
         assertNull(message(kotlinx.serialization.json.JsonObject(emptyMap())).threadVoiceDetailsOrNull())
         assertNull(message(buildJsonObject { put(ThreadVoiceSession.METADATA_SESSION_ID, "voice-1") }).threadVoiceDetailsOrNull())
