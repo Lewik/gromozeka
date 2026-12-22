@@ -19,6 +19,7 @@ import com.gromozeka.domain.model.ai.AiRuntimeOptions
 import com.gromozeka.domain.model.ai.AiRuntimeRequest
 import com.gromozeka.domain.model.ai.AiStepOutcome
 import com.gromozeka.domain.model.ai.AiToolChoice
+import com.gromozeka.domain.model.ai.AiUsage
 import com.gromozeka.domain.model.ai.requireSupportsInputs
 import com.gromozeka.domain.repository.ConversationRepository
 import com.gromozeka.domain.service.AgentDomainService
@@ -38,8 +39,6 @@ import com.gromozeka.domain.tool.ToolAccessPolicy
 import com.gromozeka.remote.protocol.ConversationMessageTranslatedResponse
 import com.gromozeka.remote.protocol.TranslateConversationMessageRequest
 import com.gromozeka.shared.utils.sha256
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -55,9 +54,7 @@ class TextTranslationApplicationService(
     private val runtimes: AiRuntimeProvider,
     private val workers: WorkerAccessService,
 ) {
-    private val cacheMutex = Mutex()
-    private val cache = linkedMapOf<String, String>()
-    private var cachedCharacters = 0
+    private val cache = TextTranslationCache()
 
     suspend fun translate(
         user: User,
@@ -144,34 +141,43 @@ class TextTranslationApplicationService(
             catalogSnapshot.revision.toString(),
             runtimeRequest,
         )
-        cached(fingerprint)?.let { text ->
+        if (request.knownValidator == fingerprint) {
             return ConversationMessageTranslatedResponse(
                 messageId = request.messageId,
                 targetLanguage = request.targetLanguage,
-                text = text,
+                validator = fingerprint,
+                notModified = true,
             )
         }
 
-        val response = withTimeout(180_000) {
-            check(configuration.snapshot == catalogSnapshot) {
-                "AI catalog changed while preparing text translation; retry"
+        var usage: AiUsage? = null
+        val text = cache.getOrLoad(fingerprint) {
+            val response = withTimeout(180_000) {
+                check(configuration.snapshot == catalogSnapshot) {
+                    "AI catalog changed while preparing text translation; retry"
+                }
+                requireWorkerAccess(user, configuration.resolveAiRuntime(selection))
+                runtimes.getRuntime(selection, workspaceRootPath = null).call(runtimeRequest)
             }
-            requireWorkerAccess(user, configuration.resolveAiRuntime(selection))
-            runtimes.getRuntime(selection, workspaceRootPath = null).call(runtimeRequest)
+            check(response.outcome == AiStepOutcome.COMPLETE && response.toolCalls.isEmpty()) {
+                "Text translation did not complete: ${response.outcome}"
+            }
+            AiConversationMessageMapper.extractAssistantText(response).trim().also { translated ->
+                require(
+                    translated.isNotBlank() &&
+                        translated.length <= ConversationMessageTranslatedResponse.MAX_TRANSLATION_CHARACTERS
+                ) {
+                    "Text translation returned invalid output"
+                }
+                usage = response.usage
+            }
         }
-        check(response.outcome == AiStepOutcome.COMPLETE && response.toolCalls.isEmpty()) {
-            "Text translation did not complete: ${response.outcome}"
-        }
-        val text = AiConversationMessageMapper.extractAssistantText(response).trim()
-        require(text.isNotBlank() && text.length <= ConversationMessageTranslatedResponse.MAX_TRANSLATION_CHARACTERS) {
-            "Text translation returned invalid output"
-        }
-        cache(fingerprint, text)
         return ConversationMessageTranslatedResponse(
             messageId = request.messageId,
             targetLanguage = request.targetLanguage,
             text = text,
-            usage = response.usage,
+            validator = fingerprint,
+            usage = usage,
         )
     }
 
@@ -249,23 +255,6 @@ class TextTranslationApplicationService(
     private fun outputTokenLimit(requested: Int?, runtime: ResolvedAiRuntime): Int? =
         listOfNotNull(requested, runtime.modelSpec.maxOutputTokens, MAX_TRANSLATION_OUTPUT_TOKENS).minOrNull()
 
-    private suspend fun cached(fingerprint: String): String? = cacheMutex.withLock {
-        val value = cache.remove(fingerprint) ?: return@withLock null
-        cache[fingerprint] = value
-        value
-    }
-
-    private suspend fun cache(fingerprint: String, text: String) = cacheMutex.withLock {
-        cache.remove(fingerprint)?.let { cachedCharacters -= it.length }
-        cache[fingerprint] = text
-        cachedCharacters += text.length
-        while (cache.size > MAX_CACHE_ENTRIES || cachedCharacters > MAX_CACHE_CHARACTERS) {
-            val oldest = cache.entries.firstOrNull() ?: break
-            cache.remove(oldest.key)
-            cachedCharacters -= oldest.value.length
-        }
-    }
-
     private fun StringBuilder.appendPart(value: String) {
         append(value.length).append(':').append(value).append('|')
     }
@@ -279,8 +268,6 @@ class TextTranslationApplicationService(
     }
 
     private companion object {
-        const val MAX_CACHE_ENTRIES = 512
-        const val MAX_CACHE_CHARACTERS = 1_000_000
         const val MAX_TRANSLATION_OUTPUT_TOKENS = 32_768
     }
 }

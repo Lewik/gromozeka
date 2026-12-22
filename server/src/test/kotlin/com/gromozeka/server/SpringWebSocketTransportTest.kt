@@ -179,6 +179,7 @@ class SpringWebSocketTransportTest {
             messageId = translateRequest.messageId,
             targetLanguage = "ru",
             text = "Перевод.",
+            validator = "a".repeat(64),
         )
         val translationStarted = CompletableDeferred<Unit>()
         val releaseTranslation = CompletableDeferred<Unit>()

@@ -371,6 +371,7 @@ class RemoteRealtimeServicesTransportTest {
             request.messageId,
             "he",
             "תרגום",
+            "a".repeat(64),
         )
         application {
             install(WebSockets)

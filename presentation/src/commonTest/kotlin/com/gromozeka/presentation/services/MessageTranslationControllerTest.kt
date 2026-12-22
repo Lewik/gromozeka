@@ -7,10 +7,13 @@ import com.gromozeka.domain.model.Project
 import com.gromozeka.domain.model.User
 import com.gromozeka.remote.protocol.ConversationMessageTranslatedResponse
 import com.gromozeka.remote.protocol.TranslateConversationMessageRequest
+import com.gromozeka.shared.utils.sha256
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
@@ -19,14 +22,16 @@ import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Instant
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class MessageTranslationControllerTest {
     @Test
-    fun `returning to a message revalidates through the server instead of a client result cache`() = runTest {
+    fun `returning shows the client cache immediately and revalidates after two minutes`() = runTest {
         val client = ImmediateClient()
-        val controller = MessageTranslationController(client)
+        val controller = controller(client)
         val message = message("target", "What did she decide?")
 
         val first = backgroundScope.launch {
@@ -45,7 +50,15 @@ class MessageTranslationControllerTest {
             controller.present(CONVERSATION.id, THREAD_ID, message, AGENT_ID, "ru", "context")
         }
         runCurrent()
+        assertEquals(1, client.requests.size)
+        assertEquals("Перевод 1", assertIs<MessageTranslationState.Ready>(
+            controller.state.value.getValue(message.id),
+        ).text)
+
+        advanceTimeBy(2.minutes.inWholeMilliseconds)
+        runCurrent()
         assertEquals(2, client.requests.size)
+        assertEquals(client.responses.first().validator, client.requests.last().knownValidator)
         assertEquals("Перевод 2", assertIs<MessageTranslationState.Ready>(
             controller.state.value.getValue(message.id),
         ).text)
@@ -55,7 +68,7 @@ class MessageTranslationControllerTest {
     @Test
     fun `visible translations run one at a time and a hidden waiter never reaches the server`() = runTest {
         val client = ControlledClient()
-        val controller = MessageTranslationController(client)
+        val controller = controller(client)
         val firstMessage = message("first", "First")
         val hiddenMessage = message("hidden", "Hidden")
         val lastMessage = message("last", "Last")
@@ -93,7 +106,7 @@ class MessageTranslationControllerTest {
     @Test
     fun `hiding an active message cancels transport work and clears presentation state`() = runTest {
         val client = CancellableClient()
-        val controller = MessageTranslationController(client)
+        val controller = controller(client)
         val message = message("target", "Translate me")
         val job = backgroundScope.launch {
             controller.present(CONVERSATION.id, THREAD_ID, message, AGENT_ID, "ru", "context")
@@ -109,7 +122,7 @@ class MessageTranslationControllerTest {
 
     @Test
     fun `request timeout remains a visible failure while lifecycle cancellation clears state`() = runTest {
-        val controller = MessageTranslationController(object : TextTranslationClient {
+        val controller = controller(object : TextTranslationClient {
             override suspend fun translate(request: TranslateConversationMessageRequest): ConversationMessageTranslatedResponse {
                 throw kotlinx.coroutines.CancellationException("Translation timed out")
             }
@@ -147,12 +160,19 @@ class MessageTranslationControllerTest {
         assertNotEquals(initial.getValue(second.id), edited.getValue(second.id))
     }
 
+    private fun TestScope.controller(client: TextTranslationClient) = MessageTranslationController(
+        client = client,
+        userId = USER_ID,
+        now = { NOW + testScheduler.currentTime.milliseconds },
+    )
+
     private class ImmediateClient : TextTranslationClient {
         val requests = mutableListOf<TranslateConversationMessageRequest>()
+        val responses = mutableListOf<ConversationMessageTranslatedResponse>()
 
         override suspend fun translate(request: TranslateConversationMessageRequest): ConversationMessageTranslatedResponse {
             requests += request
-            return response(request, "Перевод ${requests.size}")
+            return response(request, "Перевод ${requests.size}").also(responses::add)
         }
     }
 
@@ -227,6 +247,7 @@ class MessageTranslationControllerTest {
             messageId = request.messageId,
             targetLanguage = request.targetLanguage,
             text = text,
+            validator = text.sha256(),
         )
     }
 }

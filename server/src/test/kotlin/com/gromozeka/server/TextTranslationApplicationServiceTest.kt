@@ -86,7 +86,17 @@ class TextTranslationApplicationServiceTest {
         val cached = fixture.service.translate(fixture.user, fixture.request)
 
         assertEquals(first.text, cached.text)
+        assertEquals(first.validator, cached.validator)
         assertNull(cached.usage)
+        assertEquals(1, fixture.runtime.requests.size)
+
+        val notModified = fixture.service.translate(
+            fixture.user,
+            fixture.request.copy(knownValidator = first.validator),
+        )
+        assertTrue(notModified.notModified)
+        assertNull(notModified.text)
+        assertEquals(first.validator, notModified.validator)
         assertEquals(1, fixture.runtime.requests.size)
 
         fixture.snapshotRequest = fixture.snapshotRequest.copy(systemPrompts = listOf("changed-agent-system"))

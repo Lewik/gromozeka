@@ -7,6 +7,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 private val textTranslationLanguagePattern = Regex("[a-z]{2,3}(-[a-z0-9]{2,8})*")
+private val validatorPattern = Regex("[a-f0-9]{64}")
 
 @Serializable
 @SerialName("translate_conversation_message")
@@ -16,10 +17,14 @@ data class TranslateConversationMessageRequest(
     val messageId: Conversation.Message.Id,
     val agentDefinitionId: AgentDefinition.Id,
     val targetLanguage: String,
+    val knownValidator: String? = null,
 ) : ClientRequest {
     init {
         require(targetLanguage.matches(textTranslationLanguagePattern)) {
             "Invalid text translation language"
+        }
+        require(knownValidator == null || knownValidator.matches(validatorPattern)) {
+            "Invalid text translation validator"
         }
     }
 }
@@ -29,14 +34,22 @@ data class TranslateConversationMessageRequest(
 data class ConversationMessageTranslatedResponse(
     val messageId: Conversation.Message.Id,
     val targetLanguage: String,
-    val text: String,
+    val text: String? = null,
+    val validator: String,
+    val notModified: Boolean = false,
     val usage: AiUsage? = null,
 ) : ServerResponse {
     init {
         require(targetLanguage.matches(textTranslationLanguagePattern)) {
             "Invalid text translation language"
         }
-        require(text.isNotBlank() && text.length <= MAX_TRANSLATION_CHARACTERS) {
+        require(validator.matches(validatorPattern)) {
+            "Invalid text translation validator"
+        }
+        require(
+            if (notModified) text == null && usage == null
+            else text != null && text.isNotBlank() && text.length <= MAX_TRANSLATION_CHARACTERS
+        ) {
             "Invalid text translation output"
         }
     }
