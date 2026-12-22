@@ -119,6 +119,39 @@ class ThreadVoiceControllerTest {
     }
 
     @Test
+    fun `stop and cancel promptly abandon a blocked start and clean a delayed remote session`() = runTest {
+        for (stop in listOf(true, false)) {
+            val actions = mutableListOf<String>()
+            val client = FakeClient(actions).apply { blockStart = true }
+            val audio = FakeAudioStreamer(actions)
+            val controller = ThreadVoiceController(client, audio, this)
+            val startJob = backgroundScope.launch {
+                controller.start(
+                    ThreadVoiceTarget(CONVERSATION_ID, THREAD_ID, AGENT_ID, "Planning", "Luna"),
+                    listOf("en"),
+                )
+            }
+
+            client.startEntered.await()
+            assertEquals(ThreadVoicePhase.STARTING, controller.state.value.phase)
+            if (stop) controller.stop() else controller.cancel()
+            runCurrent()
+
+            assertEquals(ThreadVoicePhase.CANCELED, controller.state.value.phase)
+            assertTrue(startJob.isCompleted)
+            assertTrue("client.cancel-start" in actions)
+            assertTrue("capture.start" !in actions)
+
+            client.releaseStart()
+            advanceUntilIdle()
+
+            assertTrue("remote.cancel" in actions, "stop=$stop actions=$actions")
+            assertTrue("remote.close" in actions, "stop=$stop actions=$actions")
+            assertTrue("capture.start" !in actions)
+        }
+    }
+
+    @Test
     fun `connection close without terminal state fails visibly`() = runTest {
         val client = FakeClient(mutableListOf())
         val controller = ThreadVoiceController(client, FakeAudioStreamer(mutableListOf()), this)
@@ -133,6 +166,9 @@ class ThreadVoiceControllerTest {
 
     private class FakeClient(private val actions: MutableList<String>) : ThreadVoiceClient {
         private var startedSession: FakeSession? = null
+        private val startRelease = CompletableDeferred<Unit>()
+        val startEntered = CompletableDeferred<Unit>()
+        var blockStart = false
         var unavailableReason: SpeechAvailabilityFailure? = null
         var availabilityError: Throwable? = null
         val session: FakeSession get() = requireNotNull(startedSession)
@@ -142,7 +178,15 @@ class ThreadVoiceControllerTest {
         }
         override suspend fun start(request: StartThreadVoiceSessionRequest): ThreadVoiceClientSession {
             assertEquals(CONVERSATION_ID, request.conversationId)
+            startEntered.complete(Unit)
+            if (blockStart) startRelease.await()
             return FakeSession(actions, session(request.sessionId)).also { startedSession = it }
+        }
+        override suspend fun cancel(sessionId: ThreadVoiceSession.Id) {
+            actions += "client.cancel-start"
+        }
+        fun releaseStart() {
+            startRelease.complete(Unit)
         }
     }
 
@@ -173,6 +217,7 @@ class ThreadVoiceControllerTest {
         private var sequenceNumber = 0
         override suspend fun availableAudioInputs() = listOf(AudioInput.SystemDefault)
         override suspend fun start(scope: kotlinx.coroutines.CoroutineScope, onChunk: suspend (PcmAudioChunk) -> Unit): ClientPcmAudioStreamingSession {
+            actions += "capture.start"
             this.onChunk = onChunk
             return object : ClientPcmAudioStreamingSession {
                 override val failure = CompletableDeferred<Throwable>()
