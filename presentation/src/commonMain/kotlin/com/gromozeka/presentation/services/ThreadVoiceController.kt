@@ -1,0 +1,258 @@
+package com.gromozeka.presentation.services
+
+import com.gromozeka.client.ThreadVoiceClient
+import com.gromozeka.client.ThreadVoiceClientSession
+import com.gromozeka.domain.model.AgentDefinition
+import com.gromozeka.domain.model.AudioInput
+import com.gromozeka.domain.model.Conversation
+import com.gromozeka.domain.model.ThreadVoiceSession
+import com.gromozeka.presentation.services.translation.LocalizedText
+import com.gromozeka.presentation.services.translation.LocalizedTextException
+import com.gromozeka.presentation.services.translation.localizedText
+import com.gromozeka.remote.protocol.StartThreadVoiceSessionRequest
+import com.gromozeka.remote.protocol.ThreadVoiceSegmentFinalizedEvent
+import com.gromozeka.remote.protocol.ThreadVoiceSessionStateEvent
+import com.gromozeka.shared.uuid.uuid7
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+data class ThreadVoiceTarget(
+    val conversationId: Conversation.Id,
+    val threadId: Conversation.Thread.Id,
+    val agentDefinitionId: AgentDefinition.Id,
+    val conversationTitle: String,
+    val agentName: String,
+)
+
+enum class ThreadVoicePhase { IDLE, STARTING, ACTIVE, STOPPING, STOPPED, CANCELED, FAILED }
+
+data class ThreadVoiceControllerState(
+    val phase: ThreadVoicePhase = ThreadVoicePhase.IDLE,
+    val target: ThreadVoiceTarget? = null,
+    val session: ThreadVoiceSession? = null,
+    val audioInputs: List<AudioInput> = emptyList(),
+    val unavailableReason: LocalizedText? = null,
+    val error: LocalizedText? = null,
+    val finalizedSegments: Int = 0,
+) {
+    val isActive: Boolean get() = phase == ThreadVoicePhase.STARTING || phase == ThreadVoicePhase.ACTIVE || phase == ThreadVoicePhase.STOPPING
+}
+
+class ThreadVoiceController(
+    private val client: ThreadVoiceClient,
+    private val audioStreamer: ClientPcmAudioStreamer,
+    private val scope: CoroutineScope,
+) {
+    private val lifecycle = Mutex()
+    private val mutableState = MutableStateFlow(ThreadVoiceControllerState())
+    val state: StateFlow<ThreadVoiceControllerState> = mutableState.asStateFlow()
+    private var active: Active? = null
+
+    suspend fun refreshAvailability() {
+        val inputs = runCatching { audioStreamer.availableAudioInputs() }.getOrDefault(emptyList())
+        val remoteReason = runCatching { client.availability().unavailableReason }.getOrNull()
+        mutableState.value = mutableState.value.copy(
+            audioInputs = inputs,
+            unavailableReason = audioStreamer.unavailableReason ?: remoteReason?.localizedText(),
+        )
+    }
+
+    suspend fun start(target: ThreadVoiceTarget, languages: List<String>) = lifecycle.withLock {
+        check(active == null) { "A thread voice session is already active" }
+        mutableState.value = mutableState.value.copy(
+            phase = ThreadVoicePhase.STARTING,
+            target = target,
+            session = null,
+            error = null,
+            finalizedSegments = 0,
+        )
+        var remote: ThreadVoiceClientSession? = null
+        try {
+            mutableState.value.unavailableReason?.let { throw LocalizedTextException(it) }
+            check(audioStreamer.requestMicrophonePermission()) { "Microphone permission was denied" }
+            val started = client.start(
+                StartThreadVoiceSessionRequest(
+                    sessionId = ThreadVoiceSession.Id(uuid7()),
+                    conversationId = target.conversationId,
+                    threadId = target.threadId,
+                    agentDefinitionId = target.agentDefinitionId,
+                    languages = languages,
+                ),
+            )
+            remote = started
+            val capture = audioStreamer.start(scope, started::send)
+            val handle = Active(started, capture)
+            active = handle
+            mutableState.value = mutableState.value.copy(session = started.initialState)
+            observe(handle)
+        } catch (error: Throwable) {
+            remote?.let {
+                runCatching { it.cancel() }
+                runCatching { it.close() }
+            }
+            mutableState.value = mutableState.value.copy(
+                phase = ThreadVoicePhase.FAILED,
+                error = error.localizedText(),
+            )
+            throw error
+        }
+    }
+
+    private fun observe(handle: Active) {
+        handle.eventJob = scope.launch {
+            try {
+                handle.remote.events.collect { event ->
+                    when (event) {
+                        is ThreadVoiceSessionStateEvent -> {
+                            mutableState.value = mutableState.value.copy(
+                                phase = event.session.status.toControllerPhase(),
+                                session = event.session,
+                                error = event.session.failure?.let { LocalizedText.Literal(it.message) },
+                            )
+                            if (event.session.isTerminal) finish(handle, event.session)
+                        }
+                        is ThreadVoiceSegmentFinalizedEvent -> mutableState.value = mutableState.value.copy(
+                            finalizedSegments = mutableState.value.finalizedSegments + 1,
+                        )
+                    }
+                }
+                if (!handle.terminal.isCompleted) {
+                    fail(handle, IllegalStateException("Thread voice connection ended before a terminal state"))
+                }
+            } catch (error: Throwable) {
+                fail(handle, error)
+            }
+        }
+        handle.failureJob = scope.launch {
+            try {
+                fail(handle, handle.capture.failure.await())
+            } catch (_: kotlinx.coroutines.CancellationException) {
+                // Expected when the session reaches a terminal state.
+            }
+        }
+    }
+
+    suspend fun stop() {
+        val handle = lifecycle.withLock {
+            active?.also { mutableState.value = mutableState.value.copy(phase = ThreadVoicePhase.STOPPING) }
+        } ?: return
+        try {
+            withTimeout(STOP_TIMEOUT_MILLIS) {
+                releaseCapture(handle, stop = true)
+                handle.remote.stop()
+                handle.terminal.await()
+            }
+        } catch (error: Throwable) {
+            fail(handle, error)
+            throw error
+        }
+    }
+
+    fun shutdown() {
+        scope.launch(start = CoroutineStart.UNDISPATCHED) { cancel() }
+    }
+
+    suspend fun cancel() {
+        val handle = lifecycle.withLock { active } ?: return
+        withContext(NonCancellable) {
+            releaseCapture(handle, stop = false)
+            runCatching { handle.remote.cancel() }
+            val terminal = withTimeoutOrNull(CANCEL_TIMEOUT_MILLIS) { handle.terminal.await() }
+            if (terminal == null) finish(handle, mutableState.value.session?.copy(
+                status = ThreadVoiceSession.Status.CANCELED,
+                updatedAt = kotlin.time.Clock.System.now(),
+            ) ?: handle.remote.initialState.copy(status = ThreadVoiceSession.Status.CANCELED))
+        }
+    }
+
+    private suspend fun finish(handle: Active, session: ThreadVoiceSession) {
+        val owned = lifecycle.withLock {
+            if (active !== handle) false else {
+                active = null
+                mutableState.value = mutableState.value.copy(
+                    phase = session.status.toControllerPhase(),
+                    session = session,
+                    error = session.failure?.let { LocalizedText.Literal(it.message) },
+                )
+                true
+            }
+        }
+        if (!owned) return
+        withContext(NonCancellable) {
+            releaseCapture(handle, stop = false)
+            runCatching { handle.remote.close() }
+            handle.failureJob?.cancel()
+            handle.terminal.complete(session)
+        }
+    }
+
+    private suspend fun fail(handle: Active, error: Throwable) {
+        val failed = (mutableState.value.session ?: handle.remote.initialState).copy(
+            status = ThreadVoiceSession.Status.FAILED,
+            failure = ThreadVoiceSession.Failure(error.message ?: "Voice session failed", retryable = true),
+            updatedAt = kotlin.time.Clock.System.now(),
+        )
+        val owned = lifecycle.withLock {
+            if (active !== handle) false else {
+                active = null
+                mutableState.value = mutableState.value.copy(
+                    phase = ThreadVoicePhase.FAILED,
+                    session = failed,
+                    error = LocalizedText.Literal(error.message ?: "Voice session failed"),
+                )
+                true
+            }
+        }
+        if (!owned) return
+        withContext(NonCancellable) {
+            releaseCapture(handle, stop = false)
+            runCatching { handle.remote.cancel() }
+            runCatching { handle.remote.close() }
+            handle.failureJob?.cancel()
+            handle.terminal.complete(failed)
+        }
+    }
+
+    private suspend fun releaseCapture(handle: Active, stop: Boolean) = handle.cleanup.withLock {
+        if (handle.captureReleased) return@withLock
+        if (stop) handle.capture.stop() else handle.capture.cancel()
+        handle.captureReleased = true
+    }
+
+    private companion object {
+        const val STOP_TIMEOUT_MILLIS = 15_000L
+        const val CANCEL_TIMEOUT_MILLIS = 5_000L
+    }
+
+    private class Active(
+        val remote: ThreadVoiceClientSession,
+        val capture: ClientPcmAudioStreamingSession,
+        val terminal: CompletableDeferred<ThreadVoiceSession> = CompletableDeferred(),
+        val cleanup: Mutex = Mutex(),
+        var captureReleased: Boolean = false,
+        var eventJob: Job? = null,
+        var failureJob: Job? = null,
+    )
+}
+
+private fun ThreadVoiceSession.Status.toControllerPhase(): ThreadVoicePhase = when (this) {
+    ThreadVoiceSession.Status.PREPARING -> ThreadVoicePhase.STARTING
+    ThreadVoiceSession.Status.ACTIVE -> ThreadVoicePhase.ACTIVE
+    ThreadVoiceSession.Status.STOPPING -> ThreadVoicePhase.STOPPING
+    ThreadVoiceSession.Status.STOPPED -> ThreadVoicePhase.STOPPED
+    ThreadVoiceSession.Status.CANCELED -> ThreadVoicePhase.CANCELED
+    ThreadVoiceSession.Status.FAILED -> ThreadVoicePhase.FAILED
+}

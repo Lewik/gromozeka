@@ -1898,20 +1898,8 @@
     "description": "Name of the runtime model-assignment workflow/stage. This entry configures the model used for Default chat: Default model for newly created agents and normal chat unless an agent overrides it. It is application workflow metadata, not an instruction to translate or execute as a Prompt. This workflow requires an explicit model assignment and has no parent workflow model fallback.",
     "args": []
   },
-  "ai.runtime.purpose.live_translation.description": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/AiTranslationLabels.kt"
-    ],
-    "description": "Separate Live tab: contextual translation independent of speech recognition. OpenAI text model for contextual translation in the Live tab.",
-    "args": []
-  },
-  "ai.runtime.purpose.live_translation.label": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/AiTranslationLabels.kt"
-    ],
-    "description": "Separate Live tab: contextual translation independent of speech recognition. Live translation",
-    "args": []
-  },
+  "ai.runtime.purpose.text_translation.description": {"source": ["presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/AiTranslationLabels.kt"], "description": "On-demand contextual translation for conversation messages.", "args": []},
+  "ai.runtime.purpose.text_translation.label": {"source": ["presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/AiTranslationLabels.kt"], "description": "On-demand conversation-message translation runtime purpose.", "args": []},
   "ai.runtime.purpose.memory_embeddings.description": {
     "source": [
       "domain/src/commonMain/kotlin/com/gromozeka/domain/model/ai/AiRuntimeAssignment.kt:157",
@@ -4717,82 +4705,6 @@
       "size": "2.5 KB"
     }
   },
-  "chat.voice.continuous.finishHint": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/session/MessageInput.kt:649"
-    ],
-    "description": "Instruction shown while speech is being captured.",
-    "args": []
-  },
-  "chat.voice.continuous.listening": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/session/MessageInput.kt:641"
-    ],
-    "description": "Fallback status while waiting for speech in continuous mode.",
-    "args": []
-  },
-  "chat.voice.continuous.listeningPhrase": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/session/MessageInput.kt:493",
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/session/MessageInput.kt:642"
-    ],
-    "description": "Status while the user is speaking one phrase in continuous voice mode.",
-    "args": []
-  },
-  "chat.voice.continuous.queueHint": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/session/MessageInput.kt:648"
-    ],
-    "description": "Instruction explaining automatic queueing when the user stops speaking.",
-    "args": []
-  },
-  "chat.voice.continuous.ready": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/session/MessageInput.kt:639"
-    ],
-    "description": "Fallback status when continuous voice input is available but idle.",
-    "args": []
-  },
-  "chat.voice.continuous.start": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/session/MessageInput.kt:490",
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/session/MessageInput.kt:511"
-    ],
-    "description": "Idle continuous-microphone button tooltip and accessibility label.",
-    "args": [],
-    "translationNotes": "Continuous means the microphone remains available across phrases; this is separate from holding the push-to-talk button for one recording."
-  },
-  "chat.voice.continuous.startHint": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/session/MessageInput.kt:646"
-    ],
-    "description": "Instruction under the idle continuous-voice status.",
-    "args": []
-  },
-  "chat.voice.continuous.starting": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/session/MessageInput.kt:491",
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/session/MessageInput.kt:640"
-    ],
-    "description": "Continuous speech capture startup status and tooltip.",
-    "args": []
-  },
-  "chat.voice.continuous.stop": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/session/MessageInput.kt:492",
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/session/MessageInput.kt:509"
-    ],
-    "description": "Tooltip/accessibility label for stopping continuous microphone capture.",
-    "args": []
-  },
-  "chat.voice.continuous.transcribingPhrase": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/session/MessageInput.kt:494",
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/session/MessageInput.kt:643"
-    ],
-    "description": "Status while the just-captured phrase is being transcribed.",
-    "args": []
-  },
   "clearSearchText": {
     "source": [
       "presentation/src/commonMain/kotlin/com/gromozeka/presentation/services/translation/data/Translation.kt:360"
@@ -5857,98 +5769,8 @@
     },
     "formatNotes": "Legacy printf arguments: preserve types and original argument identity. Use numbered printf arguments when reordering; do not translate placeholder syntax."
   },
-  "interpreter.description": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/LiveInterpreterScreen.kt"
-    ],
-    "description": "Separate Live tab: contextual translation independent of speech recognition. Original speech and contextual translations. Add languages at any time to translate the entire transcript.",
-    "args": []
-  },
-  "interpreter.flushingAudio": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/LiveInterpreterScreen.kt:148"
-    ],
-    "description": "Stop-progress status while the last buffered audio segment is submitted for processing; flushing does not mean deleting recorded data.",
-    "args": []
-  },
-  "interpreter.idle": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/LiveInterpreterScreen.kt:608"
-    ],
-    "description": "Status placeholder when the live interpretation screen has no active status entries yet.",
-    "args": []
-  },
-  "interpreter.noText": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/LiveInterpreterScreen.kt:569"
-    ],
-    "description": "Empty-state placeholder in a transcript or translated-text column before any text has arrived.",
-    "args": []
-  },
-  "interpreter.noTranslationModel": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/LiveInterpreterScreen.kt"
-    ],
-    "description": "Separate Live tab: contextual translation independent of speech recognition. Configure an enabled OpenAI text model with structured output and Server execution.",
-    "args": []
-  },
-  "interpreter.original": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/LiveInterpreterScreen.kt:347",
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/LiveInterpreterScreen.kt:353"
-    ],
-    "description": "Column heading for the speech transcript in its original spoken language, before translation.",
-    "args": []
-  },
-  "interpreter.start": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/LiveInterpreterScreen.kt:310"
-    ],
-    "description": "Button starting the live audio interpretation session.",
-    "args": []
-  },
-  "interpreter.starting": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/services/LiveInterpreterController.kt"
-    ],
-    "description": "Separate Live tab: original-language streaming transcription, not ordinary dictation. Starting live transcription…",
-    "args": []
-  },
-  "interpreter.status.listening": {
-    "source": [
-      "server/src/main/kotlin/com/gromozeka/server/LiveInterpreterApplicationService.kt:168"
-    ],
-    "description": "Server-side live interpreter session has started listening to incoming audio or recognized text. It is not a general conversational assistant.",
-    "args": []
-  },
-  "interpreter.stop": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/LiveInterpreterScreen.kt:305"
-    ],
-    "description": "Button requesting that recording and the live interpretation session stop.",
-    "args": []
-  },
-  "interpreter.stopped": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/services/LiveInterpreterController.kt"
-    ],
-    "description": "Separate Live tab: original-language streaming transcription, not ordinary dictation. Live transcription stopped",
-    "args": []
-  },
-  "interpreter.title": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/LiveInterpreterScreen.kt"
-    ],
-    "description": "Separate Live tab: contextual translation independent of speech recognition. Live translation",
-    "args": []
-  },
-  "interpreter.translationModel": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/LiveInterpreterScreen.kt"
-    ],
-    "description": "Separate Live tab: contextual translation independent of speech recognition. Translation model",
-    "args": []
-  },
+  "voice.status.listening": {"source": ["remote-client/src/jvmTest/kotlin/com/gromozeka/client/RemoteRealtimeServicesTransportTest.kt:114", "remote-client/src/jvmTest/kotlin/com/gromozeka/client/RemoteRealtimeServicesTransportTest.kt:137", "remote-client/src/jvmTest/kotlin/com/gromozeka/client/RemoteRealtimeServicesTransportTest.kt:320", "remote-client/src/jvmTest/kotlin/com/gromozeka/client/RemoteRealtimeServicesTransportTest.kt:399", "remote-client/src/jvmTest/kotlin/com/gromozeka/client/RemoteRealtimeServicesTransportTest.kt:448", "remote-client/src/jvmTest/kotlin/com/gromozeka/client/RemoteRealtimeServicesTransportTest.kt:509", "server/src/main/kotlin/com/gromozeka/server/RealtimeTranscriptionApplicationService.kt:262", "presentation/src/commonTest/kotlin/com/gromozeka/presentation/services/ClientStreamingDictationServiceTest.kt:333", "presentation/src/commonMain/kotlin/com/gromozeka/presentation/services/ClientStreamingDictationService.kt:200", "presentation/src/jvmTest/kotlin/com/gromozeka/presentation/services/RemotePttRoutingTest.kt:885"], "description": "Realtime transcription is ready and listening for incoming audio.", "args": []},
+  "voice.stopped": {"source": ["server/src/main/kotlin/com/gromozeka/server/telegram/TelegramBotProcessor.kt:164", "server/src/test/kotlin/com/gromozeka/server/telegram/TelegramChannelTest.kt:260"], "description": "Voice processing stopped.", "args": []},
   "loadMoreSearchResults": {
     "source": [
       "presentation/src/commonMain/kotlin/com/gromozeka/presentation/services/translation/data/Translation.kt:350"
@@ -12310,23 +12132,6 @@
     "args": [],
     "literal": "Composer shortcuts"
   },
-  "settingsUi.continuousVoiceInput": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/SettingsPanel.kt:792"
-    ],
-    "description": "Switch enabling continuous microphone listening that divides speech into successive phrases for the conversation.",
-    "args": [],
-    "literal": "Continuous voice input"
-  },
-  "settingsUi.continuousVoiceVADMode": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/SettingsPanel.kt:803"
-    ],
-    "description": "Dropdown selecting the voice activity detection method that determines phrase boundaries during continuous listening.",
-    "args": [],
-    "literal": "Continuous voice VAD mode",
-    "terminologyNotes": "VAD = voice activity detection. Keep the acronym or introduce the locale-standard expansion consistently; provider means the configured speech service."
-  },
   "settingsUi.couldNotGenerateAnEnrollmentToken": {
     "source": [
       "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/SettingsPanel.kt:1787"
@@ -12680,14 +12485,6 @@
     "description": "Explains a sticky-instruction option: only the most recently selected instruction from that group is included in each model request, replacing earlier choices from the group.",
     "args": [],
     "literal": "Keep only the latest instruction from this group in each model request."
-  },
-  "settingsUi.keepThisClientSMicrophoneOpenSplitSpeech": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/SettingsPanel.kt:793"
-    ],
-    "description": "Explains continuous voice input: keep the local microphone open, detect phrase boundaries, and process each transcript like an individual push-to-talk recording. PTT means push-to-talk.",
-    "args": [],
-    "literal": "Keep this client's microphone open, split speech into complete phrases, and send each transcript like sequential PTT."
   },
   "settingsUi.keyboard": {
     "source": [
@@ -13048,14 +12845,6 @@
     "args": [],
     "literal": "Finite transcription backend"
   },
-  "settingsUi.startsOrStopsContinuousVoiceInput": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/SettingsPanel.kt:2715"
-    ],
-    "description": "Explains that this shortcut toggles the continuous voice listening session.",
-    "args": [],
-    "literal": "Starts or stops continuous voice input."
-  },
   "settingsUi.stickyReminder": {
     "source": [
       "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/SettingsPanel.kt:1119"
@@ -13210,14 +12999,6 @@
     "description": "Audio source option meaning the device running this Gromozeka UI, as distinct from a remote Worker or the central Server.",
     "args": [],
     "literal": "This client"
-  },
-  "settingsUi.toggleContinuousVoice": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/SettingsPanel.kt:2706"
-    ],
-    "description": "Keyboard action starting or stopping continuous microphone listening; toggle is a switch between active and inactive states.",
-    "args": [],
-    "literal": "Toggle continuous voice"
   },
   "settingsUi.tokenExpiresAt": {
     "source": [
@@ -13649,14 +13430,6 @@
     "args": [],
     "literal": "Проверка доступности записи голоса"
   },
-  "voice.checkingLiveAvailability": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/services/LiveVoiceInputController.kt:100"
-    ],
-    "description": "Temporary status while checking microphone, streaming support, and the selected continuous voice recognition mode.",
-    "args": [],
-    "literal": "Проверка доступности непрерывного голосового ввода"
-  },
   "voice.clientStreamingUnavailable": {
     "source": [
       "presentation/src/commonMain/kotlin/com/gromozeka/presentation/services/ClientPcmAudioStreamer.kt:233"
@@ -13683,15 +13456,6 @@
       "connection"
     ]
   },
-  "voice.emptyPhrase": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/services/LiveVoiceInputController.kt:416",
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/services/LiveVoiceInputController.kt:426"
-    ],
-    "description": "Status when a completed phrase yields only blank recognized text and is skipped without inserting or sending a chat message.",
-    "args": [],
-    "literal": "Пустая фраза"
-  },
   "voice.emptyRecording": {
     "source": [
       "presentation/src/commonMain/kotlin/com/gromozeka/presentation/services/RemotePttController.kt:456"
@@ -13716,61 +13480,7 @@
     "args": [],
     "literal": "Завершение записи"
   },
-  "voice.listening": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/services/LiveVoiceInputController.kt:180",
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/services/LiveVoiceInputController.kt:199",
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/services/LiveVoiceInputController.kt:243"
-    ],
-    "description": "Local voice-detection status: the microphone is armed and waiting for speech, including after resuming from response playback.",
-    "args": [],
-    "literal": "Слушаю голос"
-  },
-  "voice.listeningPhrase": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/services/LiveVoiceInputController.kt:208"
-    ],
-    "description": "Local voice-detection status after speech begins: the current utterance is still being recorded and its phrase boundary has not yet been reached.",
-    "args": [],
-    "literal": "Слушаю фразу"
-  },
-  "voice.liveNeedsClientMicrophone": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/services/LiveVoiceInputController.kt:465"
-    ],
-    "description": "Availability reason when continuous voice input is configured with a Worker audio source; this mode currently requires the current UI device's microphone.",
-    "args": [],
-    "literal": "Непрерывный голосовой ввод работает только с микрофоном текущего клиента"
-  },
-  "voice.liveNeedsStreaming": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/services/LiveVoiceInputController.kt:468"
-    ],
-    "description": "Availability reason when the client cannot supply microphone audio incrementally as streaming chunks. Streaming does not mean publishing a live broadcast.",
-    "args": [],
-    "literal": "Непрерывный голосовой ввод требует потоковые audio chunks на клиенте"
-  },
-  "voice.liveStopped": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/services/LiveVoiceInputController.kt:258"
-    ],
-    "description": "Terminal error status when a failure ends the continuous voice input session.",
-    "args": [
-      "error"
-    ],
-    "literal": "Непрерывный голосовой ввод остановлен: ${error.message}",
-    "argumentDescriptions": {
-      "error": "Diagnostic message from the failure that terminated continuous voice input."
-    }
-  },
-  "voice.liveUnavailable": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/services/LiveVoiceInputController.kt:60"
-    ],
-    "description": "Capability message when the current client does not implement continuous voice input.",
-    "args": [],
-    "literal": "Непрерывный голосовой ввод недоступен на этом клиенте"
-  },
+  "voice.realtimeRequiresClientMicrophone": {"source": ["presentation/src/commonMain/kotlin/com/gromozeka/presentation/services/translation/SpeechAvailabilityTranslation.kt:12"], "description": "Realtime transcription requires the current client microphone.", "args": [], "literal": "Непрерывный голосовой ввод работает только с микрофоном текущего клиента"},
   "voice.microphoneFailed": {
     "source": [
       "presentation/src/commonMain/kotlin/com/gromozeka/presentation/services/RemotePttController.kt:368"
@@ -13784,117 +13494,9 @@
       "error": "Diagnostic message from the microphone/capture initialization failure."
     }
   },
-  "voice.noConversation": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/services/RemotePttController.kt:133",
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/services/LiveVoiceInputController.kt:433"
-    ],
-    "description": "Message when recognized speech cannot be delivered because there is no active conversation tab; used by both push-to-talk and continuous voice input.",
-    "args": [],
-    "literal": "Нет активного обсуждения для распознанного текста"
-  },
-  "voice.noiseDiscarded": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/services/LiveVoiceInputController.kt:223"
-    ],
-    "description": "Status when local voice detection rejects a very short sound as insufficient speech and resumes waiting; noise means an audio event, not irrelevant text.",
-    "args": [],
-    "literal": "Короткий шум отброшен"
-  },
-  "voice.phraseTranscriptionFailed": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/services/LiveVoiceInputController.kt:410"
-    ],
-    "description": "Error for one phrase's speech-recognition request; this does not by itself mean the entire continuous listening session has ended.",
-    "args": [
-      "error"
-    ],
-    "literal": "Не удалось распознать фразу: ${error.message}",
-    "argumentDescriptions": {
-      "error": "Diagnostic message from the individual phrase transcription request."
-    }
-  },
-  "voice.providerAvailabilityFailed": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/services/LiveVoiceInputController.kt:473"
-    ],
-    "description": "Error while checking whether the configured provider supports the explicit provider-VAD mode, before continuous capture starts.",
-    "args": [
-      "error"
-    ],
-    "literal": "Не удалось проверить Provider VAD: ${error.message}",
-    "terminologyNotes": "Provider VAD means voice activity detection performed by the configured speech service. Translate the concept consistently and retain or expand VAD according to locale conventions.",
-    "argumentDescriptions": {
-      "error": "Diagnostic message from the provider-VAD capability check."
-    }
-  },
-  "voice.providerListening": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/services/LiveVoiceInputController.kt:284",
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/services/LiveVoiceInputController.kt:303",
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/services/LiveVoiceInputController.kt:348"
-    ],
-    "description": "Provider voice-detection status: the speech service is waiting for a new spoken phrase, initially or after the previous phrase completes.",
-    "args": [],
-    "literal": "Provider VAD слушает голос",
-    "terminologyNotes": "Provider VAD means voice activity detection performed by the configured speech service. Translate the concept consistently and retain or expand VAD according to locale conventions."
-  },
-  "voice.providerListeningPhrase": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/services/LiveVoiceInputController.kt:328"
-    ],
-    "description": "Provider voice-detection status after the service reports that speech has started; audio for the current phrase is still being received.",
-    "args": [],
-    "literal": "Provider VAD: слушаю фразу",
-    "terminologyNotes": "Provider VAD means voice activity detection performed by the configured speech service. Translate the concept consistently and retain or expand VAD according to locale conventions."
-  },
-  "voice.providerRequiresOpenAi": {
-    "description": "Provider VAD requires both the configured-model speech-to-text backend and an OpenAI API connection. Do not confuse the API with an OpenAI Subscription connection.",
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/services/translation/SpeechAvailabilityTranslation.kt:11"
-    ],
-    "args": []
-  },
-  "voice.providerStopped": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/services/LiveVoiceInputController.kt:352",
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/services/LiveVoiceInputController.kt:375"
-    ],
-    "description": "Terminal error status when provider-based voice detection or its streaming session fails. This mode stops rather than silently changing to local VAD.",
-    "args": [
-      "error"
-    ],
-    "literal": "Provider VAD остановлен: ${event.message}",
-    "terminologyNotes": "Provider VAD means voice activity detection performed by the configured speech service. Translate the concept consistently and retain or expand VAD according to locale conventions.",
-    "argumentDescriptions": {
-      "error": "Failure message from the speech provider or the local provider-streaming session."
-    }
-  },
-  "voice.providerTranscribing": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/services/LiveVoiceInputController.kt:334"
-    ],
-    "description": "Provider status after speech stops and the service starts producing the completed phrase's transcript.",
-    "args": [],
-    "literal": "Provider VAD: распознаю фразу",
-    "terminologyNotes": "Provider VAD means voice activity detection performed by the configured speech service. Translate the concept consistently and retain or expand VAD according to locale conventions."
-  },
-  "voice.providerTranscriptionInProgress": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/services/LiveVoiceInputController.kt:340"
-    ],
-    "description": "Provider status when partial transcript text is arriving but the completed phrase transcript has not yet been delivered.",
-    "args": [],
-    "literal": "Provider VAD: идет распознавание",
-    "terminologyNotes": "Provider VAD means voice activity detection performed by the configured speech service. Translate the concept consistently and retain or expand VAD according to locale conventions."
-  },
-  "voice.providerUnavailable": {
-    "description": "General availability failure for provider-side voice activity detection (Provider VAD). Unexpected configuration or provider diagnostics may follow separately. Provider VAD is a feature label, not a provider name.",
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/services/translation/SpeechAvailabilityTranslation.kt:9"
-    ],
-    "args": []
-  },
+  "voice.noConversation": {"source": ["presentation/src/commonMain/kotlin/com/gromozeka/presentation/services/RemotePttController.kt:279", "presentation/src/commonMain/kotlin/com/gromozeka/presentation/services/VoiceTranscriptionQueue.kt:94"], "description": "Message when recognized speech cannot be delivered because there is no active conversation tab.", "args": [], "literal": "Нет активного обсуждения для распознанного текста"},
+  "voice.realtimeRequiresOpenAi": {"description": "Realtime transcription requires OpenAI API speech-to-text.", "source": ["presentation/src/commonMain/kotlin/com/gromozeka/presentation/services/translation/SpeechAvailabilityTranslation.kt:11"], "args": []},
+  "voice.realtimeUnavailable": {"description": "Realtime transcription backend is unavailable.", "source": ["presentation/src/commonMain/kotlin/com/gromozeka/presentation/services/translation/SpeechAvailabilityTranslation.kt:9"], "args": []},
   "voice.realtimeRequiresServer": {
     "description": "Long-lived OpenAI realtime transcription can run only on the Server. The speech-to-text AI connection must target the Server, not a Worker. Server is the product architecture role.",
     "source": [
@@ -13924,61 +13526,7 @@
       "worker"
     ]
   },
-  "voice.speakingSuppressed": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/services/LiveVoiceInputController.kt:493",
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/services/LiveVoiceInputController.kt:187",
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/services/LiveVoiceInputController.kt:291"
-    ],
-    "description": "Status while an assistant response is being read aloud and microphone audio is temporarily ignored to avoid feedback. The implementation suppresses incoming chunks; this is not a claim that the OS microphone is disabled.",
-    "args": [],
-    "literal": "Озвучиваю ответ, микрофон временно приглушен"
-  },
-  "voice.startingLive": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/services/LiveVoiceInputController.kt:121"
-    ],
-    "description": "Progress status while opening the microphone and starting a continuous voice listening session.",
-    "args": [],
-    "literal": "Запуск непрерывного голосового ввода"
-  },
-  "voice.sttAvailabilityFailed": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/services/LiveVoiceInputController.kt:479"
-    ],
-    "description": "Error while checking the speech recognition backend for local-VAD continuous voice input.",
-    "args": [
-      "error"
-    ],
-    "literal": "Не удалось проверить доступность распознавания голоса: ${error.message}",
-    "argumentDescriptions": {
-      "error": "Diagnostic message from the speech-recognition availability check."
-    }
-  },
-  "voice.sttDisabled": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/services/LiveVoiceInputController.kt:463"
-    ],
-    "description": "Availability reason when speech-to-text is switched off in settings, not a report of broken microphone hardware.",
-    "args": [],
-    "literal": "Speech-to-text выключен"
-  },
-  "voice.transcribingPhrase": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/services/LiveVoiceInputController.kt:396"
-    ],
-    "description": "Local-VAD mode status while one completed audio phrase is being converted into text by the configured speech recognizer.",
-    "args": [],
-    "literal": "Распознаю фразу"
-  },
-  "voice.transcriptionQueued": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/services/LiveVoiceInputController.kt:216"
-    ],
-    "description": "Status after a completed spoken phrase is queued for speech recognition; it has not necessarily been transcribed or sent as a chat message yet.",
-    "args": [],
-    "literal": "Фраза отправлена на распознавание"
-  },
+  "voice.sttDisabled": {"source": ["presentation/src/commonMain/kotlin/com/gromozeka/presentation/services/translation/SpeechAvailabilityTranslation.kt:10", "presentation/src/jvmTest/kotlin/com/gromozeka/presentation/services/RemotePttRoutingTest.kt:320"], "description": "Availability reason when speech-to-text is switched off in settings, not a report of broken microphone hardware.", "args": [], "literal": "Speech-to-text выключен"},
   "voice.transcriptionWorkerMissing": {
     "description": "The Worker selected to perform speech-to-text processing is absent from the catalog. This Worker may differ from the Worker with the microphone.",
     "source": [
@@ -15562,227 +15110,11 @@
   "settingsUi.maximumLocalWhisperProcessesRunningAtOnce": {"source": ["presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/SettingsPanel.kt"],"description": "Explains that the Local Whisper limit controls concurrently running local processes.","args": [],"literal": "Maximum number of local Whisper processes allowed to run at once."},
   "settingsUi.independentVoiceTranscriptionAcrossTabs": {"source": ["presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/SettingsPanel.kt"],"description": "Device-local switch allowing voice recordings from different tabs to be recognized independently.","args": [],"literal": "Recognize different tabs independently"},
   "settingsUi.whenEnabledDifferentTabsMayFinishRecognitionIndependently": {"source": ["presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/SettingsPanel.kt"],"description": "Explains that cross-tab independence never relaxes ordering within one tab.","args": [],"literal": "When enabled, recordings from different tabs may be recognized and delivered independently. Recordings within one tab always stay ordered."},
-  "interpreter.languages": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/LiveInterpreterScreen.kt"
-    ],
-    "description": "Separate Live tab: original-language streaming transcription, not ordinary dictation. Expected languages (optional)",
-    "args": []
-  },
-  "interpreter.languagesHint": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/LiveInterpreterScreen.kt"
-    ],
-    "description": "Separate Live tab: original-language streaming transcription, not ordinary dictation. Add language hints to help recognition, or leave empty for automatic recognition.",
-    "args": []
-  },
-  "interpreter.languagesInvalid": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/LiveInterpreterScreen.kt"
-    ],
-    "description": "Separate Live tab: original-language streaming transcription, not ordinary dictation. Use language codes, for example he, en, ru.",
-    "args": []
-  },
-  "interpreter.model": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/LiveInterpreterScreen.kt"
-    ],
-    "description": "Separate Live tab: original-language streaming transcription, not ordinary dictation. Transcription model",
-    "args": []
-  },
-  "interpreter.selectModel": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/LiveInterpreterScreen.kt"
-    ],
-    "description": "Separate Live tab: original-language streaming transcription, not ordinary dictation. Select a model",
-    "args": []
-  },
-  "interpreter.noModel": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/LiveInterpreterScreen.kt"
-    ],
-    "description": "Separate Live tab: original-language streaming transcription, not ordinary dictation. Configure an enabled OpenAI realtime transcription model with Server execution.",
-    "args": []
-  },
-  "interpreter.resume": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/LiveInterpreterScreen.kt"
-    ],
-    "description": "Separate Live tab: original-language streaming transcription, not ordinary dictation. Resume",
-    "args": []
-  },
-  "interpreter.processingFailed": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/services/LiveInterpreterController.kt"
-    ],
-    "description": "Separate Live tab: original-language streaming transcription, not ordinary dictation. Processing interrupted: {error}. The transcript is preserved; some audio may be missing.",
-    "args": [
-      "error"
-    ]
-  },
-  "interpreter.reconnecting": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/services/LiveInterpreterController.kt"
-    ],
-    "description": "Separate Live tab: original-language streaming transcription, not ordinary dictation. Reconnecting (attempt {attempt})…",
-    "args": [
-      "attempt"
-    ]
-  },
-  "interpreter.interrupted": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/LiveInterpreterScreen.kt"
-    ],
-    "description": "Separate Live tab: original-language streaming transcription, not ordinary dictation. Unfinished fragment",
-    "args": []
-  },
-  "interpreter.streamingUnavailable": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/services/ClientAudioRecorder.kt"
-    ],
-    "description": "Separate Live tab: original-language streaming transcription, not ordinary dictation. This client does not support continuous microphone capture.",
-    "args": []
-  },
-  "interpreter.audioBacklog": {
-    "source": [
-      "presentation/src/wasmJsMain/kotlin/com/gromozeka/presentation/services/BrowserClientAudioRecorder.kt"
-    ],
-    "description": "Separate Live tab: original-language streaming transcription, not ordinary dictation. Microphone processing fell behind; capture was interrupted.",
-    "args": []
-  },
-  "interpreter.partial": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/LiveInterpreterScreen.kt"
-    ],
-    "description": "Separate Live tab: original-language streaming transcription, not ordinary dictation. Recognizing…",
-    "args": []
-  },
-  "ai.capability.realtime_transcription": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/AiTranslationLabels.kt"
-    ],
-    "description": "Separate Live tab: original-language streaming transcription, not ordinary dictation. Realtime transcription",
-    "args": []
-  },
-  "ai.runtime.purpose.realtime_transcription.label": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/AiTranslationLabels.kt"
-    ],
-    "description": "Separate Live tab: original-language streaming transcription, not ordinary dictation. Live transcription",
-    "args": []
-  },
-  "ai.runtime.purpose.realtime_transcription.description": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/AiTranslationLabels.kt"
-    ],
-    "description": "Separate Live tab: original-language streaming transcription, not ordinary dictation. Streaming speech recognition for the separate Live tab.",
-    "args": []
-  },
-  "interpreter.nativeTranslation": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/LiveInterpreterScreen.kt"
-    ],
-    "description": "Separate Live tab: Soniox native speech translation target and column.",
-    "args": []
-  },
-  "interpreter.sonioxEndpointDetection": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/LiveInterpreterScreen.kt"
-    ],
-    "description": "Separate Live tab: optional Soniox semantic endpoint detection. Keep the label concise.",
-    "args": []
-  },
-  "interpreter.sonioxEndpointDetectionHint": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/LiveInterpreterScreen.kt"
-    ],
-    "description": "Explain the Soniox tradeoff: more natural utterance boundaries can reduce realtime speaker-label accuracy.",
-    "args": []
-  },
-  "interpreter.translationLanguages": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/LiveInterpreterScreen.kt"
-    ],
-    "description": "Separate Live tab: contextual translation independent of speech recognition. Translate into",
-    "args": []
-  },
-  "interpreter.translationOff": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/LiveInterpreterScreen.kt"
-    ],
-    "description": "Separate Live tab: contextual translation independent of speech recognition. Off",
-    "args": []
-  },
-  "interpreter.addTranslationLanguage": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/LiveInterpreterScreen.kt"
-    ],
-    "description": "Separate Live tab: contextual translation independent of speech recognition. Other language code, e.g. uk",
-    "args": []
-  },
-  "interpreter.addLanguage": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/LiveInterpreterScreen.kt"
-    ],
-    "description": "Separate Live tab: contextual translation independent of speech recognition. Add language",
-    "args": []
-  },
-  "interpreter.translationProgress": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/LiveInterpreterScreen.kt"
-    ],
-    "description": "Separate Live tab: contextual translation independent of speech recognition. {done}/{total} blocks",
-    "args": [
-      "done",
-      "total"
-    ]
-  },
-  "interpreter.retryTranslation": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/LiveInterpreterScreen.kt"
-    ],
-    "description": "Separate Live tab: contextual translation independent of speech recognition. Retry translation",
-    "args": []
-  },
-  "interpreter.translationWaiting": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/LiveInterpreterScreen.kt"
-    ],
-    "description": "Separate Live tab: contextual translation independent of speech recognition. Catching up…",
-    "args": []
-  },
-  "interpreter.translationFixed": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/LiveInterpreterScreen.kt"
-    ],
-    "description": "Separate Live tab: contextual translation independent of speech recognition. Fixed",
-    "args": []
-  },
-  "interpreter.translationDraft": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/LiveInterpreterScreen.kt"
-    ],
-    "description": "Separate Live tab: contextual translation independent of speech recognition. May be refined",
-    "args": []
-  },
-  "interpreter.translationFailed": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/LiveInterpreterScreen.kt"
-    ],
-    "description": "Separate Live tab: contextual translation independent of speech recognition. Translation paused: {error}. The original is preserved.",
-    "args": [
-      "error"
-    ]
-  },
-  "interpreter.translationInputFailed": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/LiveInterpreterScreen.kt"
-    ],
-    "description": "Separate Live tab: contextual translation independent of speech recognition. Translation input stopped: {error}. Speech recognition continues.",
-    "args": [
-      "error"
-    ]
-  },
+  "voice.streamingUnavailable": {"source": ["presentation/src/commonMain/kotlin/com/gromozeka/presentation/services/ClientAudioRecorder.kt:29", "presentation/src/commonMain/kotlin/com/gromozeka/presentation/services/ClientAudioRecorder.kt:34"], "description": "The current client cannot stream microphone audio incrementally.", "args": []},
+  "voice.audioBacklog": {"source": ["presentation/src/wasmJsMain/kotlin/com/gromozeka/presentation/services/BrowserClientAudioRecorder.kt:670"], "description": "Client audio processing could not keep up with realtime capture.", "args": []},
+  "ai.capability.realtime_transcription": {"source": ["presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/AiTranslationLabels.kt"], "description": "Realtime streaming speech recognition capability.", "args": []},
+  "ai.runtime.purpose.realtime_transcription.label": {"source": ["presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/AiTranslationLabels.kt"], "description": "Realtime transcription runtime purpose.", "args": []},
+  "ai.runtime.purpose.realtime_transcription.description": {"source": ["presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/AiTranslationLabels.kt"], "description": "Streaming speech recognition for realtime dictation and thread voice.", "args": []},
   "ai.provider.soniox": {
     "source": [
       "domain/src/commonMain/kotlin/com/gromozeka/domain/model/AIProvider.kt",
@@ -15815,13 +15147,19 @@
     "description": "AI model capability: separate speakers and attach stable speaker labels to transcript tokens.",
     "args": []
   },
-  "interpreter.speaker": {
-    "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/LiveInterpreterScreen.kt"
-    ],
-    "description": "Live transcript label for an anonymous diarized speaker. {speaker} is a provider-stable identifier such as 1 or 2, not a person name.",
-    "args": [
-      "speaker"
-    ]
-  }
+  "security.audit.action.voiceSpeakerBound": {"source": ["presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/SecurityAuditSettings.kt:198", "domain/src/commonMain/kotlin/com/gromozeka/domain/model/SecurityAuditEvent.kt:37"], "description": "Past-tense security audit event label. A diarized voice speaker identity was linked to an existing Runtime user. This reports a completed change, not a button command.", "args": []},
+  "threadVoice.start": {"source": ["presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/session/ThreadVoiceComposerControl.kt"], "description": "Start voice mode", "args": []},
+  "threadVoice.stop": {"source": ["presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/session/ThreadVoiceComposerControl.kt"], "description": "Stop voice mode", "args": []},
+  "threadVoice.selectAgent": {"source": ["presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/session/ThreadVoiceComposerControl.kt"], "description": "Select voice agent", "args": []},
+  "threadVoice.recording": {"source": ["presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/session/ThreadVoiceComposerControl.kt"], "description": "Active recording target", "args": ["conversation", "agent"]},
+  "threadVoice.globalIndicator": {"source": ["presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/session/ThreadVoiceComposerControl.kt"], "description": "Global voice recording indicator", "args": ["agent"]},
+  "threadVoice.speaker": {"source": ["presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/session/MessageItem.kt"], "description": "Fallback voice speaker label", "args": ["speaker"]},
+  "messageTranslation.title": {"source": ["presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/session/MessageTranslationControl.kt", "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/session/MessageItem.kt"], "description": "Translate", "args": []},
+  "messageTranslation.loading": {"source": ["presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/session/MessageTranslationControl.kt", "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/session/MessageItem.kt"], "description": "Translating…", "args": []},
+  "messageTranslation.mode.side_by_side": {"source": ["presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/session/MessageTranslationControl.kt", "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/session/MessageItem.kt"], "description": "Side by side", "args": []},
+  "messageTranslation.mode.below": {"source": ["presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/session/MessageTranslationControl.kt", "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/session/MessageItem.kt"], "description": "Below", "args": []},
+  "messageTranslation.mode.replace": {"source": ["presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/session/MessageTranslationControl.kt", "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/session/MessageItem.kt"], "description": "Replace", "args": []},
+  "messageTranslation.mode.hover": {"source": ["presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/session/MessageTranslationControl.kt", "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/session/MessageItem.kt"], "description": "On hover", "args": []},
+  "messageTranslation.useThreadOverride": {"source": ["presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/session/MessageTranslationControl.kt", "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/session/MessageItem.kt"], "description": "This thread", "args": []},
+  "messageTranslation.useGlobal": {"source": ["presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/session/MessageTranslationControl.kt", "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/session/MessageItem.kt"], "description": "Use global", "args": []}
 }

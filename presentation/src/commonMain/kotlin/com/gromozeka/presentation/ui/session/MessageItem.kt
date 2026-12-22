@@ -1,5 +1,7 @@
 package com.gromozeka.presentation.ui.session
 
+import com.gromozeka.presentation.services.MessageTranslationState
+import com.gromozeka.presentation.services.translatableText
 import com.gromozeka.presentation.services.translation.data.Translation
 import androidx.compose.foundation.background
 import androidx.compose.foundation.Image
@@ -57,6 +59,7 @@ import com.gromozeka.presentation.ui.GromozekaMarkdownNode
 import com.gromozeka.presentation.ui.visibleMarkdownBlocks
 import com.gromozeka.presentation.ui.displayTitle
 import com.gromozeka.presentation.ui.LocalTranslation
+import com.gromozeka.presentation.ui.OptionalTooltip
 import com.gromozeka.presentation.ui.UiTestTag
 import com.gromozeka.presentation.ui.format
 import com.mikepenz.markdown.model.State
@@ -448,10 +451,26 @@ internal fun MessageItem(
     expandedActivityKeys: Set<String> = emptySet(),
     onToggleActivityExpansion: (String) -> Unit = {},
     isCompactLayout: Boolean = false,
+    translationSettings: com.gromozeka.domain.model.UserDeviceSettings.MessageTranslationSettings.Resolved? = null,
+    translationState: MessageTranslationState? = null,
+    onRequestTranslation: (Conversation.Message.Id, String) -> Unit = { _, _ -> },
     onResumeChatGptPlanUsage: (suspend () -> Unit)? = null,
     loadArtifactContent: suspend (com.gromozeka.domain.model.Artifact.Id) -> ByteArray,
 ) {
     val message = entry.message
+    val voiceDetails = message.threadVoiceDetailsOrNull()
+    val translationSource = message.translatableText()
+    val resolvedTranslation = translationSettings?.takeIf { it.enabled && translationSource.isNotBlank() }
+    LaunchedEffect(message.id, translationSource, resolvedTranslation?.targetLanguage) {
+        resolvedTranslation?.let { onRequestTranslation(message.id, it.targetLanguage) }
+    }
+    val effectiveTranslationState = translationState.takeIf { resolvedTranslation != null }
+    val translatedText = (effectiveTranslationState as? MessageTranslationState.Ready)?.text
+    val translationMode = if (isCompactLayout) {
+        com.gromozeka.domain.model.UserDeviceSettings.MessageTranslationSettings.DisplayMode.BELOW
+    } else {
+        resolvedTranslation?.displayMode
+    }
     val selectionBorderColor = MaterialTheme.colorScheme.primary
     val usesUserTextBubble = message.role == Conversation.Message.Role.USER &&
         message.content.any { it is Conversation.Message.ContentItem.UserMessage }
@@ -531,34 +550,102 @@ internal fun MessageItem(
                 )
             ) {
                 if (entry.isFirstInMessage) {
-                    message.author?.displayName?.takeIf(String::isNotBlank)?.let { displayName ->
+                    val displayName = message.author?.displayName?.takeIf(String::isNotBlank)
+                        ?: voiceDetails?.let { LocalTranslation.current.text("threadVoice.speaker", "speaker" to it.speakerId) }
+                    displayName?.let { authorName ->
+                        val details = voiceDetails?.let { voice -> buildList {
+                            voice.language?.let { add(it.uppercase()) }
+                            voice.timelineLabel()?.let(::add)
+                        }.joinToString(" · ").takeIf(String::isNotBlank) }
                         Text(
-                            text = displayName,
+                            text = listOfNotNull(authorName, details).joinToString(" · "),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(top = 4.dp, bottom = 2.dp),
                         )
                     }
                 }
-                SelectionContainer {
-                    MessageSegmentContent(
-                        entry = entry,
-                        workspaceRootPath = workspaceRootPath,
-                        onToggleContentItemCollapse = onToggleContentItemCollapse,
-                        onManualContentResize = onManualContentResize,
-                        onModelRequestClick = onModelRequestClick,
-                        expandedActivityKeys = expandedActivityKeys,
-                        onToggleActivityExpansion = onToggleActivityExpansion,
-                        isCompactLayout = isCompactLayout,
-                        onResumeChatGptPlanUsage = onResumeChatGptPlanUsage,
-                        loadArtifactContent = loadArtifactContent,
-                    )
+                MessageTranslationLayout(
+                    mode = translationMode,
+                    state = effectiveTranslationState,
+                    translatedText = translatedText,
+                    singleSegmentMessage = entry.isFirstInMessage && entry.isLastInMessage,
+                    showFallbackTranslation = entry.isLastInMessage,
+                ) {
+                    SelectionContainer {
+                        MessageSegmentContent(
+                            entry = entry,
+                            workspaceRootPath = workspaceRootPath,
+                            onToggleContentItemCollapse = onToggleContentItemCollapse,
+                            onManualContentResize = onManualContentResize,
+                            onModelRequestClick = onModelRequestClick,
+                            expandedActivityKeys = expandedActivityKeys,
+                            onToggleActivityExpansion = onToggleActivityExpansion,
+                            isCompactLayout = isCompactLayout,
+                            onResumeChatGptPlanUsage = onResumeChatGptPlanUsage,
+                            loadArtifactContent = loadArtifactContent,
+                        )
+                    }
                 }
             }
         }
 
         if (entry.isLastInMessage) {
             Spacer(modifier = Modifier.height(4.dp))
+        }
+    }
+}
+
+@Composable
+private fun MessageTranslationLayout(
+    mode: com.gromozeka.domain.model.UserDeviceSettings.MessageTranslationSettings.DisplayMode?,
+    state: MessageTranslationState?,
+    translatedText: String?,
+    singleSegmentMessage: Boolean,
+    showFallbackTranslation: Boolean,
+    original: @Composable () -> Unit,
+) {
+    val translation = LocalTranslation.current
+    val translated: @Composable () -> Unit = {
+        if (translatedText != null) {
+            Text(
+                translatedText,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(vertical = 4.dp),
+            )
+        }
+    }
+    if (translatedText != null && singleSegmentMessage) {
+        when (mode) {
+            com.gromozeka.domain.model.UserDeviceSettings.MessageTranslationSettings.DisplayMode.REPLACE -> translated()
+            com.gromozeka.domain.model.UserDeviceSettings.MessageTranslationSettings.DisplayMode.SIDE_BY_SIDE -> Row(
+                Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Top,
+            ) {
+                Box(Modifier.weight(1f)) { original() }
+                Box(Modifier.weight(1f)) { translated() }
+            }
+            com.gromozeka.domain.model.UserDeviceSettings.MessageTranslationSettings.DisplayMode.HOVER ->
+                OptionalTooltip(translatedText) { original() }
+            else -> Column { original(); translated() }
+        }
+        return
+    }
+    original()
+    if (showFallbackTranslation) {
+        when (state) {
+            is MessageTranslationState.Ready -> translated()
+            MessageTranslationState.Loading -> Text(
+                translation.text("threadVoice.translationLoading"),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            is MessageTranslationState.Failed -> Text(
+                state.message,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+            null -> Unit
         }
     }
 }

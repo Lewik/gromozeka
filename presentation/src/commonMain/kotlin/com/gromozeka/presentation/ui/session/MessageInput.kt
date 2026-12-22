@@ -32,8 +32,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.graphics.RectangleShape
 import com.gromozeka.presentation.services.PttEventHandler
 import com.gromozeka.presentation.services.PttState
-import com.gromozeka.presentation.services.LiveVoiceInputService
-import com.gromozeka.presentation.services.LiveVoiceInputState
 import com.gromozeka.domain.model.Artifact
 import com.gromozeka.domain.model.Conversation
 import com.gromozeka.domain.model.EnterKeyAction
@@ -72,10 +70,6 @@ internal fun MessageInput(
     pttEventHandler: PttEventHandler,
     pttState: PttState,
     pttUnavailableReason: String?,
-    liveVoiceInputService: LiveVoiceInputService,
-    liveVoiceInputState: LiveVoiceInputState,
-    liveVoiceInputUnavailableReason: String?,
-    showLiveVoiceButton: Boolean,
     showPttButton: Boolean,
     clientPlatform: ClientPlatform,
     instructionGroups: List<MessageInstructionGroup>,
@@ -146,10 +140,8 @@ internal fun MessageInput(
     }
 
     val hideKeyboard: () -> Unit = { keyboardController?.hide(); focusManager.clearFocus(force = true) }
-    val liveActive = liveVoiceInputState != LiveVoiceInputState.IDLE
-    val showLiveControl = liveActive || (showLiveVoiceButton && liveVoiceInputUnavailableReason == null)
     val pttAvailable = showPttButton && pttUnavailableReason == null
-    val showVoiceMode = pttAvailable || liveActive || pttState != PttState.IDLE
+    val showVoiceMode = pttAvailable || pttState != PttState.IDLE
     val mentionError = (resolveAgentMention(userInput, agentMentionCandidates) as? AgentMentionResolution.Invalid)
         ?.message?.resolve(localization)
     val inputError = messageSubmissionError?.takeIf(String::isNotBlank) ?: mentionError
@@ -299,9 +291,6 @@ internal fun MessageInput(
                     ?.let { receiver -> { receiver.paste() } },
                 onCaptureScreenshot = onCaptureScreenshot,
                 onRegenerateSuggestedReplies = onRegenerateSuggestedReplies,
-                onToggleLiveVoice = if (compactControls && showLiveControl && !liveActive) {
-                    { coroutineScope.launch { liveVoiceInputService.toggle() } }
-                } else null,
                 onInsertCurrentLocation = onInsertCurrentLocation.takeIf { compactControls },
                 onHideKeyboard = hideKeyboard.takeIf { compactControls && clientPlatform.showSoftwareKeyboardControls },
             )
@@ -370,16 +359,6 @@ internal fun MessageInput(
                         testTag = "voice-send-mode",
                     )
                 }
-            }
-            // On a narrow pane Live starts from the menu; an active session retains its visible stop control.
-            if (showLiveControl && (!compactControls || liveActive)) {
-                LiveVoiceControlButton(
-                    liveVoiceInputService = liveVoiceInputService,
-                    liveVoiceInputState = liveVoiceInputState,
-                    liveVoiceInputUnavailableReason = liveVoiceInputUnavailableReason,
-                    coroutineScope = coroutineScope,
-                    testTag = UiTestTag.LiveVoiceButton.value,
-                )
             }
             val quickInstructions = instructionGroups.filter { it.showInComposer }
             if (quickInstructions.isNotEmpty()) {
@@ -458,13 +437,12 @@ internal fun ComposerActionsMenu(
     onPickAttachments: () -> Unit,
     onCaptureScreenshot: () -> Unit,
     onRegenerateSuggestedReplies: (Conversation.Message.Id) -> Unit,
-    onToggleLiveVoice: (() -> Unit)? = null,
     onInsertCurrentLocation: (() -> Unit)? = null,
     onHideKeyboard: (() -> Unit)? = null,
     onPasteAttachments: (() -> Unit)? = null,
 ) {
     if (!canPickAttachments && !canCaptureScreenshot && onPasteAttachments == null && suggestedReplies == null &&
-        onToggleLiveVoice == null && onInsertCurrentLocation == null && onHideKeyboard == null) return
+        onInsertCurrentLocation == null && onHideKeyboard == null) return
     val translation = LocalTranslation.current
     var expanded by remember { mutableStateOf(false) }
     Box {
@@ -504,14 +482,6 @@ internal fun ComposerActionsMenu(
                 onClick = { expanded = false; onCaptureScreenshot() },
                 modifier = Modifier.testTag("composer-capture-screenshot"),
             )
-            onToggleLiveVoice?.let { toggle ->
-                DropdownMenuItem(
-                    text = { Text(translation.text("chat.voice.continuous.start")) },
-                    leadingIcon = { Icon(Icons.Default.VoiceWave, null) },
-                    onClick = { expanded = false; toggle() },
-                    modifier = Modifier.testTag(UiTestTag.LiveVoiceButton.value),
-                )
-            }
             onInsertCurrentLocation?.let { insert ->
                 DropdownMenuItem(
                     text = { Text(translation.text("chat.input.insertLocation")) },

@@ -104,6 +104,23 @@ class ConversationMessageProjectionTest {
         assertFalse(assistant.message.providerMetadata.containsKey("collaborationReceipt"))
     }
 
+    @Test
+    fun modelOnlyAuthorMetadataStaysOnTheServer() {
+        val original = message(listOf(Conversation.Message.ContentItem.UserMessage("Hello"))).copy(
+            role = Conversation.Message.Role.USER,
+            instructions = listOf(Conversation.Message.Instruction.MessageAuthorRuntimeContext(
+                userId = com.gromozeka.domain.model.User.Id("user"),
+                displayName = "User",
+                identityKey = "voice:identity",
+            )),
+        )
+
+        val view = ConversationMessageProjection.project(PositionedConversationMessage(10, original))
+
+        assertTrue(view.message.instructions.isEmpty())
+        assertTrue(original.instructions.isNotEmpty())
+    }
+
     private fun message(content: List<Conversation.Message.ContentItem>) = Conversation.Message(
         id = Conversation.Message.Id("message"), conversationId = Conversation.Id("conversation"),
         role = Conversation.Message.Role.ASSISTANT, content = content,

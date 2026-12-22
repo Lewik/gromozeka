@@ -6,22 +6,22 @@ import com.gromozeka.domain.model.Conversation
 import com.gromozeka.domain.model.User
 import com.gromozeka.domain.model.UserSession
 import com.gromozeka.domain.service.AuthenticationService
-import com.gromozeka.remote.protocol.CancelLiveInterpreterCommand
+import com.gromozeka.remote.protocol.CancelRealtimeTranscriptionCommand
 import com.gromozeka.remote.protocol.ClientInstanceId
 import com.gromozeka.remote.protocol.ClientSessionId
 import com.gromozeka.remote.protocol.GromozekaClientEnvelope
 import com.gromozeka.remote.protocol.GromozekaServerEnvelope
 import com.gromozeka.remote.protocol.ListConversationPinsRequest
-import com.gromozeka.remote.protocol.LiveInterpreterAudioChunkCommand
-import com.gromozeka.remote.protocol.LiveTextTranslatedResponse
-import com.gromozeka.remote.protocol.LiveTranslationSourceBlock
+import com.gromozeka.remote.protocol.RealtimeTranscriptionAudioChunkCommand
+import com.gromozeka.remote.protocol.TextTranslatedResponse
+import com.gromozeka.remote.protocol.TranslationSourceBlock
 import com.gromozeka.remote.protocol.RegisterClientSessionCommand
 import com.gromozeka.remote.protocol.RemoteClientPlatform
 import com.gromozeka.domain.model.PcmAudioChunk
 import com.gromozeka.remote.protocol.RemoteProtocolCodec
-import com.gromozeka.remote.protocol.StopLiveInterpreterCommand
-import com.gromozeka.remote.protocol.TranslateLiveTextRequest
-import com.gromozeka.remote.protocol.TranslatedLiveBlock
+import com.gromozeka.remote.protocol.StopRealtimeTranscriptionCommand
+import com.gromozeka.remote.protocol.TranslateTextRequest
+import com.gromozeka.remote.protocol.TranslatedTextBlock
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.intrinsics.COROUTINE_SUSPENDED
 import kotlin.coroutines.resume
@@ -98,9 +98,9 @@ class SpringWebSocketTransportTest {
                 requestJob.complete(checkNotNull(continuation.context[Job]))
                 emptyList<Any>()
             }
-            val interpreter = mock(LiveInterpreterApplicationService::class.java)
+            val interpreter = mock(RealtimeTranscriptionApplicationService::class.java)
             val liveInterpreterStopped = CompletableDeferred<Unit>()
-            `when`(interpreter.stopOwnedBy(any() ?: LiveInterpreterSessionOwner(user.id, "unused"))).thenAnswer {
+            `when`(interpreter.stopOwnedBy(any() ?: RealtimeTranscriptionSessionOwner(user.id, "unused"))).thenAnswer {
                 liveInterpreterStopped.complete(Unit)
                 if (failedCleanup) throw IllegalStateException("CLEANUP_FAILURE")
                 0
@@ -115,7 +115,7 @@ class SpringWebSocketTransportTest {
                 ClientPresentationRegistry::class.java to registry,
                 AuthenticationService::class.java to authentication,
                 ConversationPinApplicationService::class.java to pins,
-                LiveInterpreterApplicationService::class.java to interpreter,
+                RealtimeTranscriptionApplicationService::class.java to interpreter,
                 SpeechCaptureApplicationService::class.java to speechCapture,
             )
             val constructor = GromozekaRemoteServer::class.java.constructors.single()
@@ -154,7 +154,7 @@ class SpringWebSocketTransportTest {
     }
 
     @Test
-    fun `suspended Live translation does not block later audio and Stop frames`() = runBlocking<Unit> {
+    fun `suspended Text translation does not block later audio and Stop frames`() = runBlocking<Unit> {
         val user = User(
             id = User.Id("live-concurrency-user"),
             displayName = "Live concurrency user",
@@ -168,24 +168,24 @@ class SpringWebSocketTransportTest {
         val authentication = mock(AuthenticationService::class.java)
         `when`(authentication.authenticate(authenticated.token)).thenReturn(principal)
         val registry = ClientPresentationRegistry()
-        val translation = mock(LiveTranslationApplicationService::class.java)
-        val translateRequest = TranslateLiveTextRequest(
+        val translation = mock(TextTranslationApplicationService::class.java)
+        val translateRequest = TranslateTextRequest(
             sessionId = "live-concurrency-translation",
             revision = 1,
             targetLanguage = "ru",
             context = emptyList(),
-            blocks = listOf(LiveTranslationSourceBlock("one", "Original text.")),
+            blocks = listOf(TranslationSourceBlock("one", "Original text.")),
         )
-        val expectedTranslation = LiveTextTranslatedResponse(
+        val expectedTranslation = TextTranslatedResponse(
             revision = 1,
             targetLanguage = "ru",
-            blocks = listOf(TranslatedLiveBlock("one", "Перевод.")),
+            blocks = listOf(TranslatedTextBlock("one", "Перевод.")),
         )
         val translationStarted = CompletableDeferred<Unit>()
         val releaseTranslation = CompletableDeferred<Unit>()
         `when`(translation.translate(any() ?: user, any() ?: translateRequest)).thenAnswer { invocation ->
             @Suppress("UNCHECKED_CAST")
-            val continuation = invocation.rawArguments.last() as Continuation<LiveTextTranslatedResponse>
+            val continuation = invocation.rawArguments.last() as Continuation<TextTranslatedResponse>
             translationStarted.complete(Unit)
             releaseTranslation.invokeOnCompletion { error ->
                 if (error == null) continuation.resume(expectedTranslation)
@@ -194,14 +194,14 @@ class SpringWebSocketTransportTest {
             COROUTINE_SUSPENDED
         }
 
-        val interpreter = mock(LiveInterpreterApplicationService::class.java)
-        val fallbackOwner = LiveInterpreterSessionOwner(user.id, "fallback")
-        val audioCommand = LiveInterpreterAudioChunkCommand(
+        val interpreter = mock(RealtimeTranscriptionApplicationService::class.java)
+        val fallbackOwner = RealtimeTranscriptionSessionOwner(user.id, "fallback")
+        val audioCommand = RealtimeTranscriptionAudioChunkCommand(
             "live-concurrency-asr",
             PcmAudioChunk(0, byteArrayOf(0, 1)),
         )
-        val stopCommand = StopLiveInterpreterCommand("live-concurrency-asr")
-        val cancelCommand = CancelLiveInterpreterCommand("live-concurrency-asr")
+        val stopCommand = StopRealtimeTranscriptionCommand("live-concurrency-asr")
+        val cancelCommand = CancelRealtimeTranscriptionCommand("live-concurrency-asr")
         val audioProcessed = CompletableDeferred<Unit>()
         val stopProcessed = CompletableDeferred<Unit>()
         val cancelProcessed = CompletableDeferred<Unit>()
@@ -222,8 +222,8 @@ class SpringWebSocketTransportTest {
         val dependencies = mapOf<Class<*>, Any>(
             ClientPresentationRegistry::class.java to registry,
             AuthenticationService::class.java to authentication,
-            LiveTranslationApplicationService::class.java to translation,
-            LiveInterpreterApplicationService::class.java to interpreter,
+            TextTranslationApplicationService::class.java to translation,
+            RealtimeTranscriptionApplicationService::class.java to interpreter,
         )
         val constructor = GromozekaRemoteServer::class.java.constructors.single()
         val server = constructor.newInstance(

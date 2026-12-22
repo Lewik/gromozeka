@@ -8,6 +8,7 @@ import com.gromozeka.domain.model.SecurityAuditEvent
 import com.gromozeka.domain.model.User
 import com.gromozeka.domain.model.UserIdentity
 import com.gromozeka.domain.model.UserSession
+import com.gromozeka.domain.model.VoiceSpeakerBindingResult
 import com.gromozeka.domain.repository.IdentityRepository
 import com.gromozeka.domain.repository.ProjectMembershipRepository
 import com.gromozeka.domain.service.FirstUserBootstrapToken
@@ -197,6 +198,52 @@ internal class FakeIdentityRepository : IdentityRepository {
         if (existing != null) return existing
         return createUser(User(User.Id(identity.key), listOf(identity), identity.displayName, User.Status.ACTIVE,
             createdAt = now, updatedAt = now, loginAllowed = false, aiAllowed = false))
+    }
+
+    override suspend fun observeVoiceSpeakerIdentity(
+        identity: UserIdentity.VoiceSpeaker,
+        now: kotlin.time.Instant,
+    ): User {
+        val existing = findUserByIdentityKey(identity.key)
+        if (existing != null) return existing
+        return createUser(User(User.Id(identity.key), listOf(identity), "Speaker ${identity.speakerId}", User.Status.ACTIVE,
+            createdAt = now, updatedAt = now, loginAllowed = false, aiAllowed = false))
+    }
+
+    override suspend fun bindVoiceSpeakerIdentity(
+        identity: UserIdentity.VoiceSpeaker,
+        expectedOwnerId: User.Id,
+        targetUserId: User.Id,
+        now: kotlin.time.Instant,
+    ): VoiceSpeakerBindingResult {
+        val currentOwner = findUserByIdentityKey(identity.key)
+            ?: return VoiceSpeakerBindingResult.IdentityNotFound
+        val targetUser = findUserById(targetUserId)
+            ?: return VoiceSpeakerBindingResult.TargetUserNotFound
+        if (currentOwner.id == targetUserId) {
+            return VoiceSpeakerBindingResult.Bound(currentOwner, currentOwner.id, changed = false)
+        }
+        if (currentOwner.id != expectedOwnerId) {
+            return VoiceSpeakerBindingResult.Conflict(currentOwner)
+        }
+        if (targetUser.status != User.Status.ACTIVE) {
+            return VoiceSpeakerBindingResult.TargetUserInactive(targetUser)
+        }
+
+        val disablePreviousOwner = currentOwner.role == User.Role.MEMBER &&
+            !currentOwner.loginAllowed && !currentOwner.aiAllowed &&
+            currentOwner.identities.singleOrNull()?.key == identity.key
+        users[users.indexOf(currentOwner)] = currentOwner.copy(
+            identities = currentOwner.identities.filterNot { it.key == identity.key },
+            status = if (disablePreviousOwner) User.Status.DISABLED else currentOwner.status,
+            updatedAt = now,
+        )
+        val boundUser = targetUser.copy(
+            identities = targetUser.identities + identity,
+            updatedAt = now,
+        )
+        users[users.indexOf(targetUser)] = boundUser
+        return VoiceSpeakerBindingResult.Bound(boundUser, currentOwner.id, changed = true)
     }
 
     override suspend fun createUser(

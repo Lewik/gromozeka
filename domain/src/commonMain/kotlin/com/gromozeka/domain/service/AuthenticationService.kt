@@ -6,6 +6,9 @@ import com.gromozeka.domain.model.IssuedUserSession
 import com.gromozeka.domain.model.IssuedPersonalAccessToken
 import com.gromozeka.domain.model.PersonalAccessToken
 import com.gromozeka.domain.model.User
+import com.gromozeka.domain.model.UserIdentity
+import com.gromozeka.domain.model.VoiceSpeakerBinding
+import com.gromozeka.domain.model.VoiceSpeakerBindingResult
 import kotlin.time.Instant
 import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.minutes
@@ -52,6 +55,15 @@ object AuthenticationSessionPolicy {
 
 interface UserAdministrationService {
     suspend fun list(actor: User): List<User>
+
+    suspend fun listVoiceSpeakers(actor: User): List<VoiceSpeakerBinding>
+
+    suspend fun bindVoiceSpeaker(
+        actor: User,
+        identity: UserIdentity.VoiceSpeaker,
+        expectedOwnerId: User.Id,
+        targetUserId: User.Id,
+    ): VoiceSpeakerBindingResult
 
     suspend fun create(
         actor: User,

@@ -71,7 +71,8 @@ object ConversationMessageProjection {
         var projected = entry.message.copy(
             content = content,
             instructions = entry.message.instructions.filterNot {
-                it is Conversation.Message.Instruction.RuntimeObservation
+                it is Conversation.Message.Instruction.RuntimeObservation ||
+                    it is Conversation.Message.Instruction.MessageAuthorRuntimeContext
             },
             providerMetadata = JsonObject(entry.message.providerMetadata.filterKeys { it == "compactionBoundary" } + presentationMetadata),
         )

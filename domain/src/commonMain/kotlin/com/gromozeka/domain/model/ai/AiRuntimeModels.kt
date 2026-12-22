@@ -181,8 +181,25 @@ fun AiRuntimeRequest.projectedMessages(
             message.withoutProviderReplay()
         } else message
     }
-    return projected
+    return projected.withMessageAuthorRuntimeContexts()
 }
+
+fun List<Conversation.Message>.withMessageAuthorRuntimeContexts(): List<Conversation.Message> =
+    map { message ->
+        val remaining = message.instructions.filterNot {
+            it is Conversation.Message.Instruction.MessageAuthorRuntimeContext
+        }
+        val author = message.author as? Conversation.Message.Author.User
+        val authorContext = if (message.role == Conversation.Message.Role.USER && author != null) {
+            Conversation.Message.Instruction.MessageAuthorRuntimeContext(
+                userId = author.userId,
+                displayName = author.displayName,
+                identityKey = author.identityKey,
+            )
+        } else null
+        val instructions = listOfNotNull(authorContext) + remaining
+        if (instructions == message.instructions) message else message.copy(instructions = instructions)
+    }
 
 fun AiRuntimeRequest.projectedMessages(connectionKind: AiConnection.Kind): List<Conversation.Message> =
     projectedMessages(connectionKind.nativeCompactionProvider(), connectionKind.name)

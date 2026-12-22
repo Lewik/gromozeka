@@ -25,7 +25,6 @@ fun KeyboardShortcutScope.localizedText(): LocalizedText = localizedText(when (t
 
 fun KeyboardShortcutAction.localizedText(): LocalizedText = localizedText(when (this) {
     KeyboardShortcutAction.PUSH_TO_TALK -> "settingsUi.pushToTalk"
-    KeyboardShortcutAction.TOGGLE_LIVE_VOICE -> "settingsUi.toggleContinuousVoice"
     KeyboardShortcutAction.FIX_CLIPBOARD_TEXT -> "settingsUi.fixClipboardText"
     KeyboardShortcutAction.TRANSLATE_CLIPBOARD_TEXT -> "settingsUi.translateClipboardText"
     KeyboardShortcutAction.EDIT_LAST_USER_MESSAGE -> "settingsUi.editPreviousMessage"

@@ -17,6 +17,7 @@ import com.gromozeka.domain.model.AgentDefinition
 import com.gromozeka.domain.model.PcmAudioChunk
 import com.gromozeka.domain.model.PcmByteOrder
 import com.gromozeka.domain.model.SpeechAudioFormat
+import com.gromozeka.domain.model.ThreadVoiceSession
 import com.gromozeka.domain.model.User
 import com.gromozeka.domain.model.Workspace
 import com.gromozeka.domain.model.WorkspaceMount
@@ -622,7 +623,95 @@ class RemoteProtocolCodecTest {
     }
 
     @Test
-    fun cborRoundTripSupportsLiveInterpreterPayloads() {
+    fun threadVoiceSessionPayloadsRoundTripWithTheirBoundTargetAndLifecycle() {
+        val sessionId = ThreadVoiceSession.Id("thread-voice-1")
+        val conversationId = Conversation.Id("conversation-1")
+        val threadId = Conversation.Thread.Id("thread-1")
+        val agentId = AgentDefinition.Id("agent-1")
+        val start = StartThreadVoiceSessionRequest(sessionId, conversationId, threadId, agentId)
+        val decodedStart = RemoteProtocolCodec.decodeClientBinary(
+            RemoteProtocolCodec.encodeClientBinary(GromozekaClientEnvelope("start", start)),
+        ).payload
+        assertEquals(start, decodedStart)
+        assertEquals(listOf("he", "en", "ru"), (decodedStart as StartThreadVoiceSessionRequest).languages)
+        assertTrue(decodedStart.sonioxEndpointDetectionEnabled)
+        assertFailsWith<IllegalArgumentException> {
+            start.copy(languages = listOf("EN", "en"))
+        }
+        assertFailsWith<IllegalArgumentException> {
+            start.copy(languages = listOf("english"))
+        }
+        assertFailsWith<IllegalArgumentException> {
+            start.copy(languages = listOf(" en "))
+        }
+
+        val audio = ThreadVoiceSessionAudioChunkCommand(
+            sessionId,
+            PcmAudioChunk(0, byteArrayOf(1, 2, 3, 4), byteOrder = PcmByteOrder.LITTLE_ENDIAN),
+        )
+        val decodedAudio = RemoteProtocolCodec.decodeClientBinary(
+            RemoteProtocolCodec.encodeClientBinary(GromozekaClientEnvelope("audio", audio)),
+        ).payload as ThreadVoiceSessionAudioChunkCommand
+        assertEquals(sessionId, decodedAudio.sessionId)
+        assertContentEquals(audio.chunk.data, decodedAudio.chunk.data)
+        assertEquals(PcmByteOrder.LITTLE_ENDIAN, decodedAudio.chunk.byteOrder)
+
+        listOf<ClientPayload>(
+            StopThreadVoiceSessionCommand(sessionId),
+            CancelThreadVoiceSessionCommand(sessionId),
+        ).forEach { command ->
+            assertEquals(
+                command,
+                RemoteProtocolCodec.decodeClientText(
+                    RemoteProtocolCodec.encodeClientText(GromozekaClientEnvelope("terminal", command)),
+                ).payload,
+            )
+        }
+
+        val at = Instant.parse("2026-12-20T16:00:00Z")
+        val snapshot = ThreadVoiceSession(
+            id = sessionId,
+            conversationId = conversationId,
+            threadId = threadId,
+            agentDefinitionId = agentId,
+            ownerUserId = User.Id("user-1"),
+            status = ThreadVoiceSession.Status.ACTIVE,
+            revision = 1,
+            createdAt = at,
+            updatedAt = at,
+        )
+        val started = RemoteProtocolCodec.decodeServerBinary(
+            RemoteProtocolCodec.encodeServerBinary(
+                GromozekaServerEnvelope("started", ThreadVoiceSessionStartedResponse(snapshot)),
+            ),
+        ).payload as ThreadVoiceSessionStartedResponse
+        assertEquals(snapshot, started.session)
+        val state = RemoteProtocolCodec.decodeServerText(
+            RemoteProtocolCodec.encodeServerText(
+                GromozekaServerEnvelope("state", ThreadVoiceSessionStateEvent(snapshot)),
+            ),
+        ).payload as ThreadVoiceSessionStateEvent
+        assertEquals(snapshot, state.session)
+        val segment = ThreadVoiceSession.Segment(
+            sessionId = sessionId,
+            segmentId = "soniox-1",
+            sequenceNumber = 0,
+            speakerId = "2",
+            text = "שלום world",
+            language = "he",
+            startMillis = 100,
+            endMillis = 900,
+        )
+        val finalized = RemoteProtocolCodec.decodeServerBinary(
+            RemoteProtocolCodec.encodeServerBinary(
+                GromozekaServerEnvelope("segment", ThreadVoiceSegmentFinalizedEvent(segment)),
+            ),
+        ).payload as ThreadVoiceSegmentFinalizedEvent
+        assertEquals(segment, finalized.segment)
+    }
+
+    @Test
+    fun cborRoundTripSupportsRealtimeTranscriptionPayloads() {
         val availabilityRequest = GromozekaClientEnvelope(
             "live-availability",
             GetRealtimeTranscriptionAvailabilityRequest,
@@ -645,32 +734,30 @@ class RemoteProtocolCodecTest {
                 as RealtimeTranscriptionAvailabilityResponse).unavailableReason,
         )
 
-        val startEnvelope = GromozekaClientEnvelope("live-start-1", StartLiveInterpreterRequest(
+        val startEnvelope = GromozekaClientEnvelope("live-start-1", StartRealtimeTranscriptionRequest(
             sessionId = "live-session-1",
             languages = listOf("he", "en", "ru"),
-            nativeTranslationLanguage = "ru",
             sonioxEndpointDetectionEnabled = true,
         ))
         val start = RemoteProtocolCodec.decodeClientBinary(RemoteProtocolCodec.encodeClientBinary(startEnvelope))
-            .payload as StartLiveInterpreterRequest
+            .payload as StartRealtimeTranscriptionRequest
         assertEquals("live-session-1", start.sessionId)
         assertEquals(listOf("he", "en", "ru"), start.languages)
-        assertEquals("ru", start.nativeTranslationLanguage)
         assertTrue(start.sonioxEndpointDetectionEnabled)
         assertEquals(RealtimeTranscriptionResultMode.SEGMENTS, start.resultMode)
         val bytes = ByteArray(128) { it.toByte() }
-        val audioEnvelope = GromozekaClientEnvelope("live-audio-1", LiveInterpreterAudioChunkCommand(
+        val audioEnvelope = GromozekaClientEnvelope("live-audio-1", RealtimeTranscriptionAudioChunkCommand(
             "live-session-1", PcmAudioChunk(7, bytes),
         ))
         val audio = RemoteProtocolCodec.decodeClientBinary(RemoteProtocolCodec.encodeClientBinary(audioEnvelope))
-            .payload as LiveInterpreterAudioChunkCommand
+            .payload as RealtimeTranscriptionAudioChunkCommand
         assertContentEquals(bytes, audio.chunk.data)
         assertEquals(7, audio.chunk.sequenceNumber)
         assertEquals(16_000, audio.chunk.sampleRate)
         assertEquals(PcmByteOrder.BIG_ENDIAN, audio.chunk.byteOrder)
         listOf<ClientPayload>(
-            StopLiveInterpreterCommand("live-session-1"),
-            CancelLiveInterpreterCommand("live-session-1"),
+            StopRealtimeTranscriptionCommand("live-session-1"),
+            CancelRealtimeTranscriptionCommand("live-session-1"),
         ).forEach { terminalCommand ->
             val envelope = GromozekaClientEnvelope("live-terminal", terminalCommand)
             assertEquals(
@@ -678,20 +765,20 @@ class RemoteProtocolCodecTest {
                 RemoteProtocolCodec.decodeClientBinary(RemoteProtocolCodec.encodeClientBinary(envelope)).payload,
             )
         }
-        val partialEnvelope = GromozekaServerEnvelope("partial", LiveInterpreterTranscriptEvent(
+        val partialEnvelope = GromozekaServerEnvelope("partial", RealtimeTranscriptionTranscriptEvent(
             "live-session-1", "segment-1", null, "שלום", false,
         ))
         val partial = RemoteProtocolCodec.decodeServerBinary(RemoteProtocolCodec.encodeServerBinary(partialEnvelope))
-            .payload as LiveInterpreterTranscriptEvent
+            .payload as RealtimeTranscriptionTranscriptEvent
         assertEquals(null, partial.sequenceNumber)
         assertEquals("שלום", partial.text)
         assertFalse(partial.isFinal)
-        val finalEnvelope = GromozekaServerEnvelope("final", LiveInterpreterTranscriptEvent(
+        val finalEnvelope = GromozekaServerEnvelope("final", RealtimeTranscriptionTranscriptEvent(
             "live-session-1", "segment-1", 0, "שלום world", true,
             speakerId = "2", language = "he", startMillis = 100, endMillis = 900,
         ))
         val final = RemoteProtocolCodec.decodeServerBinary(RemoteProtocolCodec.encodeServerBinary(finalEnvelope))
-            .payload as LiveInterpreterTranscriptEvent
+            .payload as RealtimeTranscriptionTranscriptEvent
         assertEquals(0, final.sequenceNumber)
         assertTrue(final.isFinal)
         assertEquals("2", final.speakerId)
@@ -706,34 +793,17 @@ class RemoteProtocolCodecTest {
             RemoteProtocolCodec.encodeServerBinary(completedEnvelope),
         ).payload as RealtimeTranscriptionCompletedEvent
         assertEquals("Complete phrase", completed.text)
-        val nativeEnvelope = GromozekaServerEnvelope("native", LiveInterpreterNativeTranslationEvent(
-            "live-session-1", "segment-1", 0, "Привет, мир", true,
-            targetLanguage = "ru", sourceLanguage = "he", speakerId = "2",
-        ))
-        val native = RemoteProtocolCodec.decodeServerBinary(RemoteProtocolCodec.encodeServerBinary(nativeEnvelope))
-            .payload as LiveInterpreterNativeTranslationEvent
-        assertEquals("Привет, мир", native.text)
-        assertEquals("ru", native.targetLanguage)
-        assertEquals("he", native.sourceLanguage)
-        assertEquals("2", native.speakerId)
-        val failureEnvelope = GromozekaServerEnvelope("failure", LiveInterpreterFailedEvent(
+        val failureEnvelope = GromozekaServerEnvelope("failure", RealtimeTranscriptionFailedEvent(
             "live-session-1", "synthetic failure", retryable = true,
         ))
         val failure = RemoteProtocolCodec.decodeServerBinary(RemoteProtocolCodec.encodeServerBinary(failureEnvelope))
-            .payload as LiveInterpreterFailedEvent
+            .payload as RealtimeTranscriptionFailedEvent
         assertTrue(failure.retryable)
-        val autoEnvelope = GromozekaClientEnvelope("auto", StartLiveInterpreterRequest("auto-session", languages = emptyList()))
+        val autoEnvelope = GromozekaClientEnvelope("auto", StartRealtimeTranscriptionRequest("auto-session", languages = emptyList()))
         val auto = RemoteProtocolCodec.decodeClientText(RemoteProtocolCodec.encodeClientText(autoEnvelope))
-            .payload as StartLiveInterpreterRequest
+            .payload as StartRealtimeTranscriptionRequest
         assertEquals(emptyList(), auto.languages)
         assertFalse(auto.sonioxEndpointDetectionEnabled)
-    }
-
-    @Test
-    fun liveNativeTranslationTargetRequiresAnIso6391Code() {
-        assertFailsWith<IllegalArgumentException> {
-            StartLiveInterpreterRequest("regional-target", nativeTranslationLanguage = "pt-br")
-        }
     }
 
     @Test

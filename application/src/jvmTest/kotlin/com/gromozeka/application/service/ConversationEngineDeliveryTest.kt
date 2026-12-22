@@ -42,6 +42,95 @@ class ConversationEngineDeliveryTest {
     private fun answer(outcome: AiStepOutcome = AiStepOutcome.COMPLETE) = AiRuntimeResponse(
         listOf(AiAssistantMessage(listOf(ContentItem.AssistantMessage(Conversation.Message.StructuredText("Answer"))))), outcome = outcome)
 
+    @Test fun `thread-bound agent input fails before append when the conversation branch changed`() = runBlocking {
+        val f = Fixture()
+        val original = input("voice-bound")
+        val invocation = assertIs<ConversationRuntimeTask.Payload.AgentInvocation>(original.payload)
+        val task = original.copy(payload = invocation.copy(expectedThreadId = conversation.currentThread))
+        assertTrue(f.coordinator.submit(task))
+        f.currentConversation = f.currentConversation.copy(currentThread = Conversation.Thread.Id("other-thread"))
+        f.claim(task)
+
+        assertFailsWith<IllegalArgumentException> {
+            f.engine.runRuntimeTask(task, executor) {}
+        }
+
+        assertEquals(listOf("root"), f.messages.map { it.id.value })
+        assertTrue(f.requests.isEmpty())
+    }
+
+    @Test fun `thread-bound attributed input appends as its speaker while the owner authorizes the turn`() = runBlocking {
+        val f = Fixture()
+        val speaker = User.Id("speaker")
+        val message = Conversation.Message(
+            id = Conversation.Message.Id("voice-message"),
+            conversationId = conversation.id,
+            role = Conversation.Message.Role.USER,
+            author = Conversation.Message.Author.User(speaker, "Speaker 1", "voice:1:s:1"),
+            content = listOf(ContentItem.UserMessage("spoken text")),
+            createdAt = now,
+        )
+        val task = ConversationRuntimeTask(
+            id = ConversationRuntimeTask.Id(message.id.value),
+            conversationId = conversation.id,
+            actorUserId = user,
+            payload = ConversationRuntimeTask.Payload.AgentInvocation(
+                message,
+                agentId,
+                expectedThreadId = conversation.currentThread,
+            ),
+            placement = QueuedMessagePlacement.END_OF_TURN,
+            idempotencyKey = "voice-message",
+            requirements = requirements,
+            createdAt = now,
+        )
+        assertTrue(f.coordinator.submit(task))
+        f.claim(task)
+
+        val outcome = assertIs<ConversationRuntimeTaskOutcome.Continue>(f.engine.runRuntimeTask(task, executor) {})
+
+        assertEquals(task.id, outcome.nextTask.parentTaskId)
+        val appended = f.messages.single { it.id == message.id }
+        assertEquals(speaker, assertIs<Conversation.Message.Author.User>(appended.author).userId)
+        assertEquals("voice:1:s:1", assertIs<Conversation.Message.Author.User>(appended.author).identityKey)
+    }
+
+    @Test fun `thread-bound steer fails at the active-turn safe point when the branch changed`() = runBlocking {
+        val f = Fixture()
+        val active = f.begin()
+        val voiceMessage = Conversation.Message(
+            id = Conversation.Message.Id("voice-steer"),
+            conversationId = conversation.id,
+            role = Conversation.Message.Role.USER,
+            author = Conversation.Message.Author.User(User.Id("speaker"), "Speaker 1", "voice:1:s:1"),
+            content = listOf(ContentItem.UserMessage("voice")),
+            createdAt = now,
+        )
+        val steer = ConversationRuntimeTask(
+            id = ConversationRuntimeTask.Id(voiceMessage.id.value),
+            conversationId = conversation.id,
+            actorUserId = user,
+            payload = ConversationRuntimeTask.Payload.AgentInvocation(
+                voiceMessage,
+                agentId,
+                expectedThreadId = conversation.currentThread,
+            ),
+            placement = QueuedMessagePlacement.END_OF_TURN,
+            idempotencyKey = "voice-steer",
+            requirements = requirements,
+            createdAt = now,
+        )
+        assertTrue(f.coordinator.submitMessage(steer, MessageDelivery.STEER))
+        f.currentConversation = f.currentConversation.copy(currentThread = Conversation.Thread.Id("other-thread"))
+
+        assertFailsWith<IllegalArgumentException> {
+            f.engine.runRuntimeTask(active, executor) {}
+        }
+
+        assertEquals(listOf("root"), f.messages.map { it.id.value })
+        assertTrue(f.requests.isEmpty())
+    }
+
     @Test fun `handled provider failure records a failed completion instead of success`() = runBlocking {
         val f = Fixture(); val task = f.begin()
         f.onCall = { throw IllegalStateException("PRIVATE_PROVIDER_ERROR_BODY") }

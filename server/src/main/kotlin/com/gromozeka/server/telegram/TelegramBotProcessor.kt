@@ -161,7 +161,7 @@ class TelegramBotProcessor(
         val active = snapshot.activeTask?.takeIf { it.turnId.value == id }
         val key = when {
             incident || completed && invocation.failed -> "runtime.failedTaskLabel"
-            completed && invocation.stopRequested -> "interpreter.stopped"
+            completed && invocation.stopRequested -> "voice.stopped"
             completed -> "runtime.memoryCompletedStatus"
             invocation.stopRequested -> "runtime.stoppingStatus"
             active == null -> "runtime.queuedStatus"

@@ -5,6 +5,7 @@ import com.gromozeka.domain.model.PersonalAccessToken
 import com.gromozeka.domain.model.User
 import com.gromozeka.domain.model.UserIdentity
 import com.gromozeka.domain.model.UserSession
+import com.gromozeka.domain.model.VoiceSpeakerBindingResult
 import com.gromozeka.domain.repository.IdentityRepository
 import com.gromozeka.infrastructure.db.persistence.tables.LocalPasswordCredentials
 import com.gromozeka.infrastructure.db.persistence.tables.PersonalAccessTokenScopes
@@ -30,6 +31,8 @@ import org.jetbrains.exposed.v1.jdbc.selectAll
 import org.jetbrains.exposed.v1.jdbc.batchInsert
 import org.jetbrains.exposed.v1.jdbc.update
 import org.springframework.stereotype.Service
+
+private const val VOICE_IDENTITY_LOCK_NAMESPACE = 0x564F4943
 
 @Service
 class ExposedIdentityRepository : IdentityRepository {
@@ -98,6 +101,103 @@ class ExposedIdentityRepository : IdentityRepository {
                 null,
             )
         }
+    }
+
+    override suspend fun observeVoiceSpeakerIdentity(
+        identity: UserIdentity.VoiceSpeaker,
+        now: Instant,
+    ): User = dbQuery {
+        lockVoiceSpeakerIdentity(identity)
+        findIdentityOwner(identity.key) ?: insertUser(
+            User(
+                id = User.Id(uuid7()),
+                identities = listOf(identity),
+                displayName = "Speaker ${identity.speakerId}",
+                status = User.Status.ACTIVE,
+                createdAt = now,
+                updatedAt = now,
+                loginAllowed = false,
+                aiAllowed = false,
+            ),
+            null,
+        )
+    }
+
+    override suspend fun bindVoiceSpeakerIdentity(
+        identity: UserIdentity.VoiceSpeaker,
+        expectedOwnerId: User.Id,
+        targetUserId: User.Id,
+        now: Instant,
+    ): VoiceSpeakerBindingResult = dbQuery {
+        lockVoiceSpeakerIdentity(identity)
+        val identityRow = UserIdentities.selectAll()
+            .where { UserIdentities.key eq identity.key }
+            .forUpdate()
+            .singleOrNull()
+            ?: return@dbQuery VoiceSpeakerBindingResult.IdentityNotFound
+        val storedIdentity = identityJson.decodeFromString<UserIdentity>(identityRow[UserIdentities.identityJson])
+        check(storedIdentity == identity) { "Voice speaker identity payload does not match its key" }
+        val currentOwnerId = User.Id(identityRow[UserIdentities.userId])
+
+        val lockedUsers = listOf(currentOwnerId, targetUserId)
+            .distinct()
+            .sortedBy { it.value }
+            .associateWith { userId ->
+                Users.selectAll().where { Users.id eq userId.value }.forUpdate().singleOrNull()
+            }
+        val currentOwner = checkNotNull(lockedUsers[currentOwnerId]) {
+            "Voice speaker identity owner does not exist: ${currentOwnerId.value}"
+        }.toUser()
+        val targetUser = lockedUsers[targetUserId]?.toUser()
+            ?: return@dbQuery VoiceSpeakerBindingResult.TargetUserNotFound
+        if (currentOwnerId == targetUserId) {
+            return@dbQuery VoiceSpeakerBindingResult.Bound(
+                user = currentOwner,
+                previousOwnerId = currentOwnerId,
+                changed = false,
+            )
+        }
+        if (currentOwnerId != expectedOwnerId) {
+            return@dbQuery VoiceSpeakerBindingResult.Conflict(currentOwner)
+        }
+        if (targetUser.status != User.Status.ACTIVE) {
+            return@dbQuery VoiceSpeakerBindingResult.TargetUserInactive(targetUser)
+        }
+
+        val moved = UserIdentities.update(
+            where = {
+                (UserIdentities.key eq identity.key) and
+                    (UserIdentities.userId eq currentOwnerId.value)
+            },
+        ) {
+            it[UserIdentities.userId] = targetUserId.value
+        }
+        check(moved == 1) { "Voice speaker identity owner changed while holding its lock" }
+
+        val disablePreviousOwner = currentOwner.role == User.Role.MEMBER &&
+            !currentOwner.loginAllowed && !currentOwner.aiAllowed &&
+            currentOwner.identities.singleOrNull()?.key == identity.key
+        val previousOwnerUpdated = Users.update({ Users.id eq currentOwnerId.value }) {
+            it[updatedAt] = now
+            if (disablePreviousOwner) it[status] = User.Status.DISABLED.name
+        }
+        check(previousOwnerUpdated == 1) { "Voice speaker identity owner disappeared during binding" }
+        val targetUpdated = Users.update({ Users.id eq targetUserId.value }) {
+            it[updatedAt] = now
+        }
+        check(targetUpdated == 1) { "Voice speaker identity target disappeared during binding" }
+
+        VoiceSpeakerBindingResult.Bound(
+            user = checkNotNull(findIdentityOwner(identity.key)),
+            previousOwnerId = currentOwnerId,
+            changed = true,
+        )
+    }
+
+    private fun lockVoiceSpeakerIdentity(identity: UserIdentity.VoiceSpeaker) {
+        TransactionManager.current().exec(
+            "SELECT pg_advisory_xact_lock($VOICE_IDENTITY_LOCK_NAMESPACE, ${identity.key.hashCode()})",
+        )
     }
 
     private fun findIdentityOwner(key: String): User? {

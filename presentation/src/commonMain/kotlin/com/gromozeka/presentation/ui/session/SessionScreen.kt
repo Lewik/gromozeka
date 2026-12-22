@@ -21,9 +21,6 @@ import com.gromozeka.domain.model.KeyboardShortcutScope
 import com.gromozeka.domain.model.Settings
 import com.gromozeka.domain.model.UserProfile
 import com.gromozeka.domain.service.AiConfigurationProvider
-import com.gromozeka.presentation.services.LiveVoiceInputService
-import com.gromozeka.presentation.services.LiveVoiceInputState
-import com.gromozeka.presentation.services.NoOpLiveVoiceInputService
 import com.gromozeka.presentation.services.OpenAiSiwcSignInService
 import com.gromozeka.presentation.services.PttEventHandler
 import com.gromozeka.presentation.services.PttState
@@ -62,13 +59,16 @@ internal fun SessionScreen(
     pttState: PttState = PttState.IDLE,
     pttStatusMessage: String? = null,
     pttUnavailableReason: String? = null,
-    liveVoiceInputService: LiveVoiceInputService = NoOpLiveVoiceInputService(),
-    liveVoiceInputState: LiveVoiceInputState = LiveVoiceInputState.IDLE,
-    liveVoiceInputStatusMessage: String? = null,
-    liveVoiceInputUnavailableReason: String? = null,
     pttTarget: VoiceInputTarget? = null,
-    liveVoiceTarget: VoiceInputTarget? = null,
     voiceTranscriptions: List<VoiceTranscriptionActivity> = emptyList(),
+    threadVoiceState: com.gromozeka.presentation.services.ThreadVoiceControllerState = com.gromozeka.presentation.services.ThreadVoiceControllerState(),
+    selectedAudioInputId: com.gromozeka.domain.model.AudioInput.Id = com.gromozeka.domain.model.AudioInput.SystemDefault.id,
+    onSelectThreadVoiceAudioInput: (com.gromozeka.domain.model.AudioInput.Id) -> Unit = {},
+    onStartThreadVoice: (com.gromozeka.presentation.services.ThreadVoiceTarget) -> Unit = {},
+    onStopThreadVoice: () -> Unit = {},
+    messageTranslations: Map<Conversation.Message.Id, com.gromozeka.presentation.services.MessageTranslationState> = emptyMap(),
+    onRequestMessageTranslation: (List<Conversation.Message>, Conversation.Message.Id, String) -> Unit = { _, _, _ -> },
+    onMessageTranslationSettingsChange: (com.gromozeka.domain.model.UserDeviceSettings.MessageTranslationSettings) -> Unit = {},
     remoteConnectionState: RemoteConnectionState = RemoteConnectionState(RemoteConnectionState.Status.CONNECTED),
 
     // Settings - moved to ChatApplication level, but we still need settings for UI
@@ -98,6 +98,7 @@ internal fun SessionScreen(
     val historyActivityRevision by viewModel.historyActivityRevision.collectAsState()
     val historyError by viewModel.historyError.collectAsState()
     val deferredHistory by viewModel.deferredHistoryMessages.collectAsState()
+    val conversation by viewModel.conversation.collectAsState()
     val externalChannel by viewModel.externalChannel.collectAsState()
     val toolResultsMap by viewModel.toolResultsMap.collectAsState()
     val isWaitingForResponse by viewModel.isWaitingForResponse.collectAsState()
@@ -162,7 +163,6 @@ internal fun SessionScreen(
     }
     val voiceError = listOfNotNull(
         pttStatusMessage?.takeIf { pttState == PttState.IDLE && pttTarget?.tabId?.value == uiState.tabId },
-        liveVoiceInputStatusMessage?.takeIf { liveVoiceInputState == LiveVoiceInputState.IDLE && liveVoiceTarget?.tabId?.value == uiState.tabId },
         voiceTranscriptions.firstOrNull { it.target.tabId.value == uiState.tabId && it.error != null }?.error?.resolve(localization),
     ).firstOrNull()
     val jsonToShow = viewModel.jsonToShow
@@ -174,6 +174,9 @@ internal fun SessionScreen(
         expandedActivityKeys = uiState.expandedActivityKeys,
         modelRequest = modelActivity,
     )
+    val resolvedTranslationSettings = conversation?.currentThread?.let { threadId ->
+        settings.userDeviceSettings.messageTranslationSettings.resolve(threadId.value, localization.languageCode)
+    }
     val runtimeStrings = LocalTranslation.current.runtime
     val editLastMessageShortcut = remember(settings.userProfile.keyboardShortcuts) {
         settings.userProfile.keyboardShortcuts
@@ -271,6 +274,11 @@ internal fun SessionScreen(
                                         entry = entry,
                                         workspaceRootPath = null,
                                         isCompactLayout = isCompactLayout,
+                                        translationSettings = resolvedTranslationSettings,
+                                        translationState = messageTranslations[entry.message.id],
+                                        onRequestTranslation = { messageId, targetLanguage ->
+                                            onRequestMessageTranslation(filteredHistory, messageId, targetLanguage)
+                                        },
                                         messageSelectionEnabled = messageSelectionEnabled,
                                         isSelected = messageSelectionEnabled && entry.message.id in uiState.selectedMessageIds,
                                         onToggleSelection = { messageId, isShiftPressed ->
@@ -324,6 +332,24 @@ internal fun SessionScreen(
                             }
                         }
                         if (externalChannel == null) {
+                            conversation?.let { currentConversation ->
+                                MessageTranslationControl(
+                                    settings = settings.userDeviceSettings.messageTranslationSettings,
+                                    threadId = currentConversation.currentThread.value,
+                                    interfaceLanguage = localization.languageCode,
+                                    onChange = onMessageTranslationSettingsChange,
+                                )
+                            }
+                            ThreadVoiceComposerControl(
+                                conversation = conversation,
+                                conversationTitle = viewModel.conversationDisplayName,
+                                candidates = agentMentionCandidates,
+                                state = threadVoiceState,
+                                selectedAudioInputId = selectedAudioInputId,
+                                onSelectAudioInput = onSelectThreadVoiceAudioInput,
+                                onStart = onStartThreadVoice,
+                                onStop = onStopThreadVoice,
+                            )
                             if (showChatGptPlanUsage) {
                                 ChatGptPlanUsageIndicator(
                                     Modifier.padding(horizontal = spacing.panelPadding),
@@ -351,10 +377,6 @@ internal fun SessionScreen(
                                 voiceAutoSend = uiState.voiceAutoSend ?: settings.userDeviceSettings.voiceInputSettings.autoSend,
                                 onVoiceAutoSendChange = viewModel::setVoiceAutoSend,
                                 pttUnavailableReason = pttUnavailableReason,
-                                liveVoiceInputService = liveVoiceInputService,
-                                liveVoiceInputState = liveVoiceInputState,
-                                liveVoiceInputUnavailableReason = liveVoiceInputUnavailableReason,
-                                showLiveVoiceButton = settings.userDeviceSettings.voiceInputSettings.liveVoiceInputEnabled,
                                 showPttButton = settings.userProfile.speechSettings.speechToText.enabled,
                                 clientPlatform = clientPlatform,
                                 instructionGroups = viewModel.messageInstructionGroups,

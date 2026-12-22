@@ -6,10 +6,10 @@ import com.gromozeka.domain.model.SpeechAvailabilityFailure.Code
 fun SpeechAvailabilityFailure.localizedText(): LocalizedText {
     val key = when (code) {
         Code.UNAVAILABLE -> "voice.captureUnavailable"
-        Code.PROVIDER_VAD_UNAVAILABLE -> "voice.providerUnavailable"
+        Code.REALTIME_UNAVAILABLE -> "voice.realtimeUnavailable"
         Code.SPEECH_TO_TEXT_DISABLED -> "voice.sttDisabled"
-        Code.PROVIDER_VAD_REQUIRES_OPENAI -> "voice.providerRequiresOpenAi"
-        Code.PROVIDER_VAD_REQUIRES_CLIENT_MICROPHONE -> "voice.liveNeedsClientMicrophone"
+        Code.REALTIME_REQUIRES_OPENAI -> "voice.realtimeRequiresOpenAi"
+        Code.REALTIME_REQUIRES_CLIENT_MICROPHONE -> "voice.realtimeRequiresClientMicrophone"
         Code.REALTIME_REQUIRES_SERVER -> "voice.realtimeRequiresServer"
         Code.CONNECTION_DISABLED -> "voice.connectionDisabled"
         Code.WORKER_AUDIO_SOURCE_REQUIRED -> "voice.workerAudioRequired"
