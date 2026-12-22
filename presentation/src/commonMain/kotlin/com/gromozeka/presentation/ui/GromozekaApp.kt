@@ -148,7 +148,11 @@ fun GromozekaAppContent(
     val log = KLoggers.logger("ChatWindow")
     val coroutineScope = rememberCoroutineScope()
     val threadVoiceController = remember(appComponents, coroutineScope) {
-        ThreadVoiceController(appComponents.threadVoiceService, appComponents.pcmAudioStreamer, coroutineScope)
+        ThreadVoiceController(
+            appComponents.threadVoiceService,
+            appComponents.pcmAudioStreamer,
+            coroutineScope,
+        ) { appComponents.ttsQueueService.isPlaying.value }
     }
     val messageTranslationController = remember(appComponents, coroutineScope) {
         MessageTranslationController(appComponents.textTranslationService, coroutineScope)

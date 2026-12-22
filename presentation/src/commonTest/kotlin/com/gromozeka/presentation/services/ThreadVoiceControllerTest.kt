@@ -55,6 +55,30 @@ class ThreadVoiceControllerTest {
     }
 
     @Test
+    fun `assistant TTS is replaced with silence without breaking PCM sequence`() = runTest {
+        val client = FakeClient(mutableListOf())
+        val audio = FakeAudioStreamer(mutableListOf())
+        var ttsPlaying = false
+        val controller = ThreadVoiceController(client, audio, this) { ttsPlaying }
+        controller.start(
+            ThreadVoiceTarget(CONVERSATION_ID, THREAD_ID, AGENT_ID, "Planning", "Luna"),
+            listOf("en"),
+        )
+
+        audio.emit(byteArrayOf(1, 2))
+        ttsPlaying = true
+        audio.emit(byteArrayOf(3, 4, 5, 6))
+        ttsPlaying = false
+        audio.emit(byteArrayOf(7, 8))
+
+        assertEquals(listOf(0, 1, 2), client.session.sent.map { it.sequenceNumber })
+        assertContentEquals(byteArrayOf(1, 2), client.session.sent[0].data)
+        assertContentEquals(ByteArray(4), client.session.sent[1].data)
+        assertContentEquals(byteArrayOf(7, 8), client.session.sent[2].data)
+        controller.stop()
+    }
+
+    @Test
     fun `connection close without terminal state fails visibly`() = runTest {
         val client = FakeClient(mutableListOf())
         val controller = ThreadVoiceController(client, FakeAudioStreamer(mutableListOf()), this)
@@ -101,6 +125,7 @@ class ThreadVoiceControllerTest {
     private class FakeAudioStreamer(private val actions: MutableList<String>) : ClientPcmAudioStreamer {
         override val unavailableReason = null
         private lateinit var onChunk: suspend (PcmAudioChunk) -> Unit
+        private var sequenceNumber = 0
         override suspend fun availableAudioInputs() = listOf(AudioInput.SystemDefault)
         override suspend fun start(scope: kotlinx.coroutines.CoroutineScope, onChunk: suspend (PcmAudioChunk) -> Unit): ClientPcmAudioStreamingSession {
             this.onChunk = onChunk
@@ -110,7 +135,7 @@ class ThreadVoiceControllerTest {
                 override suspend fun cancel() { actions += "capture.cancel" }
             }
         }
-        suspend fun emit(bytes: ByteArray) = onChunk(PcmAudioChunk(0, bytes))
+        suspend fun emit(bytes: ByteArray) = onChunk(PcmAudioChunk(sequenceNumber++, bytes))
     }
 
     private companion object {

@@ -5,6 +5,7 @@ import com.gromozeka.client.ThreadVoiceClientSession
 import com.gromozeka.domain.model.AgentDefinition
 import com.gromozeka.domain.model.AudioInput
 import com.gromozeka.domain.model.Conversation
+import com.gromozeka.domain.model.PcmAudioChunk
 import com.gromozeka.domain.model.ThreadVoiceSession
 import com.gromozeka.presentation.services.translation.LocalizedText
 import com.gromozeka.presentation.services.translation.LocalizedTextException
@@ -55,6 +56,7 @@ class ThreadVoiceController(
     private val client: ThreadVoiceClient,
     private val audioStreamer: ClientPcmAudioStreamer,
     private val scope: CoroutineScope,
+    private val isTtsPlaying: () -> Boolean = { false },
 ) {
     private val lifecycle = Mutex()
     private val mutableState = MutableStateFlow(ThreadVoiceControllerState())
@@ -93,7 +95,9 @@ class ThreadVoiceController(
                 ),
             )
             remote = started
-            val capture = audioStreamer.start(scope, started::send)
+            val capture = audioStreamer.start(scope) { chunk ->
+                started.send(if (isTtsPlaying()) chunk.silenced() else chunk)
+            }
             val handle = Active(started, capture)
             active = handle
             mutableState.value = mutableState.value.copy(session = started.initialState)
@@ -247,6 +251,8 @@ class ThreadVoiceController(
         var failureJob: Job? = null,
     )
 }
+
+private fun PcmAudioChunk.silenced(): PcmAudioChunk = copy(data = ByteArray(data.size))
 
 private fun ThreadVoiceSession.Status.toControllerPhase(): ThreadVoicePhase = when (this) {
     ThreadVoiceSession.Status.PREPARING -> ThreadVoicePhase.STARTING

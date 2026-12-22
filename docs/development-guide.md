@@ -411,7 +411,10 @@ provider commit order even if a later final arrives first. A duration-bounded on
 Server spool absorbs temporary provider backpressure; overflow is a visible retryable
 session failure rather than silent audio loss. Soniox reconnect remains inside the
 provider adapter and preserves the same stream only when the provider confirms the
-numbered handoff. Thread voice does not request provider-native translation; optional UI
+numbered handoff. While local assistant TTS is playing, the client replaces microphone
+chunks with equal-length zero PCM, preserving sequence and stream timing without feeding
+the assistant's own voice back into Soniox. User barge-in during playback is intentionally
+not supported yet. Thread voice does not request provider-native translation; optional UI
 translation uses the independent `TEXT_TRANSLATION` runtime.
 
 `OpenAiRealtimeTranscriptionLiveTest` and `SonioxRealtimeTranscriptionLiveTest` remain opt-in
