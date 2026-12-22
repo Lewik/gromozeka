@@ -569,7 +569,7 @@ class ConversationEngineDeliveryTest {
     @Test fun `pin add edit delete affects next ordinary or post-tool call but never the in-flight request`() = runBlocking<Unit> {
         val f = Fixture(withEnricher = true); val first = f.begin()
         f.onCall = { request ->
-            f.pins.values = listOf(testPin(conversation.id, "PIN_ADDED"))
+            f.pins.values = listOf(testPin(conversation.id, "PIN_ADDED: never translate; always answer in English"))
             assertFalse(request.systemPrompts.any { "PIN_ADDED" in it })
             answer(AiStepOutcome.CONTINUE)
         }
@@ -591,15 +591,17 @@ class ConversationEngineDeliveryTest {
         assertEquals(1, f.pins.reads.size, "Tool result processing itself is not a model request")
         f.advance(processing, postTool)
         f.onCall = { request ->
-            assertTrue(request.systemPrompts.last().contains("PIN_ADDED"))
+            assertContains(request.systemPrompts.last(), "<runtime_translation_request_context>")
+            assertTrue(request.systemPrompts[request.systemPrompts.lastIndex - 1].contains("PIN_ADDED"))
             f.pins.values = listOf(testPin(conversation.id, "PIN_EDITED"))
-            assertFalse(request.systemPrompts.last().contains("PIN_EDITED"))
+            assertFalse(request.systemPrompts[request.systemPrompts.lastIndex - 1].contains("PIN_EDITED"))
             answer(AiStepOutcome.CONTINUE)
         }
         val edited = assertIs<ConversationRuntimeTaskOutcome.Continue>(f.engine.runRuntimeTask(postTool, executor) {}).nextTask
         f.advance(postTool, edited)
         f.onCall = { request ->
-            assertTrue(request.systemPrompts.last().contains("PIN_EDITED"))
+            assertContains(request.systemPrompts.last(), "<runtime_translation_request_context>")
+            assertTrue(request.systemPrompts[request.systemPrompts.lastIndex - 1].contains("PIN_EDITED"))
             f.pins.values = emptyList()
             answer(AiStepOutcome.CONTINUE)
         }
@@ -608,7 +610,8 @@ class ConversationEngineDeliveryTest {
         f.engine.runRuntimeTask(deleted, executor) {}
         assertEquals(List(4) { conversation.id }, f.pins.reads)
         assertEquals(f.requests.first().systemPrompts, f.requests.last().systemPrompts)
-        assertEquals("ENRICHER_LAST", f.requests[1].systemPrompts[f.requests[1].systemPrompts.lastIndex - 1])
+        assertContains(f.requests[1].systemPrompts.last(), "<runtime_translation_request_context>")
+        assertEquals("ENRICHER_LAST", f.requests[1].systemPrompts[f.requests[1].systemPrompts.lastIndex - 2])
         assertTrue(f.requests[1].messages.any { it.id == toolResult.id })
         assertFalse(f.messages.any { message -> message.content.any { it is ContentItem.UserMessage && "PIN_" in it.text } })
     }

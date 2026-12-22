@@ -1441,8 +1441,9 @@ class ConversationEngineService(
         } else {
             artifactService.materialize(conversation.id, request.messages)
         })
-        val unpinnedPrompts = request.systemPrompts
+        val unpinnedPrompts = request.withFinalRuntimeTranslationControl().systemPrompts
         request = conversationPins.append(conversation.id, request)
+            .withFinalRuntimeTranslationControl()
         context.modelSpec.requireSupportsInputs(request.messages)
         return RuntimeRequestAssembly(request, unpinnedPrompts, runtimeMessages.size, currentMessages)
     }

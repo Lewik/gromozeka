@@ -231,6 +231,7 @@ class ConversationContextSnapshotService(
         catch (_: ConversationPinReadFailedException) {
             throw ContextSnapshotUnavailableException("Conversation pins are unavailable")
         }
+        request = request.withFinalRuntimeTranslationControl()
         requestRuntime.modelSpec.requireSupportsInputs(request.messages)
         check(request.options.toolChoice == AiToolChoice.None) {
             "A snapshot enricher enabled tool calls"
