@@ -38,9 +38,15 @@ import com.gromozeka.domain.tool.AiToolExecutionScope
 import com.gromozeka.domain.tool.AiToolMetadata
 import com.gromozeka.domain.tool.ToolAccessPolicy
 import com.gromozeka.remote.protocol.TranslateConversationMessageRequest
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.mockito.Mockito
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -52,7 +58,7 @@ import kotlin.time.Instant
 class TextTranslationApplicationServiceTest {
     @Test
     fun `translation reuses the normal agent snapshot and appends only a final command`() = runBlocking {
-        val fixture = Fixture()
+        val fixture = Fixture(this)
 
         val response = fixture.service.translate(fixture.user, fixture.request)
 
@@ -81,7 +87,7 @@ class TextTranslationApplicationServiceTest {
 
     @Test
     fun `exact server context fingerprint caches results and changes with the agent snapshot`() = runBlocking {
-        val fixture = Fixture()
+        val fixture = Fixture(this)
         val first = fixture.service.translate(fixture.user, fixture.request)
         val cached = fixture.service.translate(fixture.user, fixture.request)
 
@@ -111,9 +117,36 @@ class TextTranslationApplicationServiceTest {
     }
 
     @Test
+    fun `the remaining request receives the same translation after the first caller disconnects`() = runBlocking {
+        val fixture = Fixture(this)
+        val modelStarted = CompletableDeferred<Unit>()
+        val releaseModel = CompletableDeferred<Unit>()
+        fixture.runtime.beforeResponse = {
+            modelStarted.complete(Unit)
+            releaseModel.await()
+        }
+
+        withTimeout(5_000) {
+            val first = async { fixture.service.translate(fixture.user, fixture.request) }
+            modelStarted.await()
+            val second = async(start = CoroutineStart.UNDISPATCHED) {
+                fixture.service.translate(fixture.user, fixture.request)
+            }
+            first.cancelAndJoin()
+            releaseModel.complete(Unit)
+
+            val response = second.await()
+            assertEquals("Перевод", response.text)
+            val cached = fixture.service.translate(fixture.user, fixture.request)
+            assertEquals(response.text, cached.text)
+            assertEquals(1, fixture.runtime.requests.size)
+        }
+    }
+
+    @Test
     fun `subscription translation isolates transport while retaining the conversation prompt cache key`() = runBlocking {
         val configuration = TextTranslationTestConfiguration().apply { targetSubscription() }
-        val fixture = Fixture(configuration)
+        val fixture = Fixture(this, configuration)
 
         fixture.service.translate(fixture.user, fixture.request)
 
@@ -123,8 +156,8 @@ class TextTranslationApplicationServiceTest {
     }
 
     @Test
-    fun `translation requires the current authorized conversation branch`() = runBlocking {
-        val fixture = Fixture()
+    fun `translation requires the current authorized conversation branch`() = runBlocking<Unit> {
+        val fixture = Fixture(this)
 
         assertFailsWith<IllegalArgumentException> {
             fixture.service.translate(fixture.user, fixture.request.copy(threadId = Conversation.Thread.Id("other")))
@@ -138,6 +171,7 @@ class TextTranslationApplicationServiceTest {
     }
 
     private class Fixture(
+        applicationScope: CoroutineScope,
         val configuration: TextTranslationTestConfiguration = TextTranslationTestConfiguration(),
     ) {
         val now = Instant.fromEpochSeconds(0)
@@ -232,6 +266,7 @@ class TextTranslationApplicationServiceTest {
                     }
                 },
                 workers,
+                applicationScope,
             )
         }
 
@@ -258,8 +293,10 @@ class TextTranslationApplicationServiceTest {
 
     private class FakeRuntime : AiRuntime {
         val requests = mutableListOf<AiRuntimeRequest>()
+        var beforeResponse: suspend () -> Unit = {}
         override suspend fun call(request: AiRuntimeRequest): AiRuntimeResponse {
             requests += request
+            beforeResponse()
             return AiRuntimeResponse(
                 messages = listOf(AiAssistantMessage(listOf(
                     Conversation.Message.ContentItem.AssistantMessage(

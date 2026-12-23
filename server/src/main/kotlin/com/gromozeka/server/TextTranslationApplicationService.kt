@@ -19,7 +19,6 @@ import com.gromozeka.domain.model.ai.AiRuntimeOptions
 import com.gromozeka.domain.model.ai.AiRuntimeRequest
 import com.gromozeka.domain.model.ai.AiStepOutcome
 import com.gromozeka.domain.model.ai.AiToolChoice
-import com.gromozeka.domain.model.ai.AiUsage
 import com.gromozeka.domain.model.ai.requireSupportsInputs
 import com.gromozeka.domain.repository.ConversationRepository
 import com.gromozeka.domain.service.AgentDomainService
@@ -39,9 +38,11 @@ import com.gromozeka.domain.tool.ToolAccessPolicy
 import com.gromozeka.remote.protocol.ConversationMessageTranslatedResponse
 import com.gromozeka.remote.protocol.TranslateConversationMessageRequest
 import com.gromozeka.shared.utils.sha256
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import org.springframework.beans.factory.annotation.Qualifier
 import org.springframework.stereotype.Service
 
 @Service
@@ -53,8 +54,9 @@ class TextTranslationApplicationService(
     private val configuration: AiConfigurationProvider,
     private val runtimes: AiRuntimeProvider,
     private val workers: WorkerAccessService,
+    @Qualifier("applicationScope") applicationScope: CoroutineScope,
 ) {
-    private val cache = TextTranslationCache()
+    private val cache = TextTranslationCache(applicationScope)
 
     suspend fun translate(
         user: User,
@@ -150,8 +152,7 @@ class TextTranslationApplicationService(
             )
         }
 
-        var usage: AiUsage? = null
-        val text = cache.getOrLoad(fingerprint) {
+        val translation = cache.getOrLoad(fingerprint) {
             val response = withTimeout(180_000) {
                 check(configuration.snapshot == catalogSnapshot) {
                     "AI catalog changed while preparing text translation; retry"
@@ -162,22 +163,18 @@ class TextTranslationApplicationService(
             check(response.outcome == AiStepOutcome.COMPLETE && response.toolCalls.isEmpty()) {
                 "Text translation did not complete: ${response.outcome}"
             }
-            AiConversationMessageMapper.extractAssistantText(response).trim().also { translated ->
-                require(
-                    translated.isNotBlank() &&
-                        translated.length <= ConversationMessageTranslatedResponse.MAX_TRANSLATION_CHARACTERS
-                ) {
-                    "Text translation returned invalid output"
-                }
-                usage = response.usage
+            val text = AiConversationMessageMapper.extractAssistantText(response).trim()
+            require(text.isNotBlank() && text.length <= ConversationMessageTranslatedResponse.MAX_TRANSLATION_CHARACTERS) {
+                "Text translation returned invalid output"
             }
+            TextTranslationCache.Translation(text, response.usage)
         }
         return ConversationMessageTranslatedResponse(
             messageId = request.messageId,
             targetLanguage = request.targetLanguage,
-            text = text,
+            text = translation.text,
             validator = fingerprint,
-            usage = usage,
+            usage = translation.usage,
         )
     }
 
