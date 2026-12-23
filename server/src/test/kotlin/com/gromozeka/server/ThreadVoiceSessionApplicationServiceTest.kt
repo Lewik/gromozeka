@@ -2,6 +2,7 @@ package com.gromozeka.server
 
 import com.gromozeka.domain.model.AgentDefinition
 import com.gromozeka.domain.model.Conversation
+import com.gromozeka.domain.model.ExternalConversationChannel
 import com.gromozeka.domain.model.PcmAudioChunk
 import com.gromozeka.domain.model.PcmByteOrder
 import com.gromozeka.domain.model.Project
@@ -246,6 +247,21 @@ class ThreadVoiceSessionApplicationServiceTest {
         assertFailsWith<IllegalArgumentException> {
             service.start(owner, fixture.user, fixture.request.copy(threadId = foreignThread.id)) {}
         }
+
+        val staleThread = fixture.thread.copy(id = Conversation.Thread.Id("stale-thread"))
+        Mockito.`when`(threads.findById(staleThread.id)).thenReturn(staleThread)
+        assertFailsWith<IllegalArgumentException> {
+            service.start(owner, fixture.user, fixture.request.copy(threadId = staleThread.id)) {}
+        }
+
+        Mockito.`when`(conversations.findById(fixture.conversation.id)).thenReturn(
+            fixture.conversation.copy(
+                externalChannel = ExternalConversationChannel("telegram", "connection", "chat"),
+            ),
+        )
+        assertFailsWith<IllegalArgumentException> {
+            service.start(owner, fixture.user, fixture.request) {}
+        }
         assertTrue(factory.opened.tryReceive().isFailure)
     }
 
@@ -345,6 +361,7 @@ class ThreadVoiceSessionApplicationServiceTest {
     private suspend fun prepareTarget(): Fixture {
         val user = user("user-1")
         val agentId = AgentDefinition.Id("agent-1")
+        val threadId = Conversation.Thread.Id("thread-current")
         val conversation = Conversation(
             id = Conversation.Id("conversation-1"),
             projectId = Project.Id("project-1"),
@@ -352,12 +369,12 @@ class ThreadVoiceSessionApplicationServiceTest {
                 Conversation.Participant.User(user.id),
                 Conversation.Participant.Agent(agentId),
             ),
-            currentThread = Conversation.Thread.Id("thread-current"),
+            currentThread = threadId,
             createdAt = NOW,
             updatedAt = NOW,
         )
         val thread = Conversation.Thread(
-            id = Conversation.Thread.Id("thread-original"),
+            id = threadId,
             conversationId = conversation.id,
             createdAt = NOW,
             updatedAt = NOW,

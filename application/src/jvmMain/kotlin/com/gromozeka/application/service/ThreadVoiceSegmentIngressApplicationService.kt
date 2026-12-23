@@ -6,6 +6,7 @@ import com.gromozeka.domain.model.ProjectPermission
 import com.gromozeka.domain.model.ThreadVoiceSession
 import com.gromozeka.domain.model.User
 import com.gromozeka.domain.model.UserIdentity
+import com.gromozeka.domain.model.requireThreadVoiceTarget
 import com.gromozeka.domain.repository.ConversationRepository
 import com.gromozeka.domain.repository.IdentityRepository
 import com.gromozeka.domain.repository.ThreadRepository
@@ -38,19 +39,13 @@ class ThreadVoiceSegmentIngressApplicationService(
             "Thread voice conversation is unavailable"
         }
         projectAccess.requirePermission(owner.id, conversation.projectId, ProjectPermission.WRITE)
-        require(conversation.externalChannel == null) {
-            "Thread voice cannot write through an externally managed conversation"
-        }
-        require(Conversation.Participant.User(owner.id) in conversation.participants) {
-            "Thread voice session owner is no longer connected to the conversation"
-        }
-        require(Conversation.Participant.Agent(session.agentDefinitionId) in conversation.participants) {
-            "Thread voice agent is no longer connected to the conversation"
-        }
         val thread = requireNotNull(threads.findById(session.threadId)) { "Thread voice thread is unavailable" }
-        require(thread.conversationId == conversation.id && conversation.currentThread == thread.id) {
-            "Thread voice conversation thread changed"
-        }
+        requireThreadVoiceTarget(
+            conversation = conversation,
+            thread = thread,
+            userId = owner.id,
+            agentDefinitionId = session.agentDefinitionId,
+        )
 
         val now = Clock.System.now()
         val identity = UserIdentity.VoiceSpeaker(session.id.value, segment.speakerId)

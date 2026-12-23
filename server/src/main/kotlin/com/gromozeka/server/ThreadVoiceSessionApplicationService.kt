@@ -1,12 +1,12 @@
 package com.gromozeka.server
 
-import com.gromozeka.domain.model.Conversation
 import com.gromozeka.domain.model.PcmAudioChunk
 import com.gromozeka.domain.model.PcmByteOrder
 import com.gromozeka.domain.model.SpeechAvailabilityException
 import com.gromozeka.domain.model.SpeechAvailabilityFailure
 import com.gromozeka.domain.model.ThreadVoiceSession
 import com.gromozeka.domain.model.User
+import com.gromozeka.domain.model.requireThreadVoiceTarget
 import com.gromozeka.domain.repository.ConversationRepository
 import com.gromozeka.domain.repository.ThreadRepository
 import com.gromozeka.domain.service.ThreadVoiceSegmentIngressService
@@ -203,14 +203,13 @@ class ThreadVoiceSessionApplicationService internal constructor(
         val conversation = requireNotNull(conversations.findById(request.conversationId)) {
             "Thread voice conversation is unavailable"
         }
-        require(Conversation.Participant.User(user.id) in conversation.participants) {
-            "Thread voice conversation is unavailable"
-        }
-        require(Conversation.Participant.Agent(request.agentDefinitionId) in conversation.participants) {
-            "Thread voice agent is not connected to the conversation"
-        }
         val thread = requireNotNull(threads.findById(request.threadId)) { "Thread voice thread is unavailable" }
-        require(thread.conversationId == conversation.id) { "Thread voice thread belongs to another conversation" }
+        requireThreadVoiceTarget(
+            conversation = conversation,
+            thread = thread,
+            userId = user.id,
+            agentDefinitionId = request.agentDefinitionId,
+        )
     }
 
     private fun recordCanceledStart(owner: ThreadVoiceSessionOwner, sessionId: ThreadVoiceSession.Id) {
