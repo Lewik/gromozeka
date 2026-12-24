@@ -1,14 +1,14 @@
 CREATE TABLE semantic_memory_revisions (
     namespace TEXT NOT NULL CHECK (namespace <> ''),
     number BIGINT NOT NULL CHECK (number > 0),
-    published_at TIMESTAMPTZ NOT NULL,
+    recorded_at TIMESTAMPTZ NOT NULL,
     actor_user_id TEXT NOT NULL CHECK (actor_user_id <> ''),
     agent_definition_id TEXT CHECK (agent_definition_id <> ''),
     PRIMARY KEY (namespace, number)
 );
 
-CREATE INDEX idx_semantic_memory_revisions_published_at
-    ON semantic_memory_revisions (namespace, published_at DESC, number DESC);
+CREATE INDEX idx_semantic_memory_revisions_recorded_at
+    ON semantic_memory_revisions (namespace, recorded_at DESC, number DESC);
 
 CREATE TABLE semantic_memory_entities (
     namespace TEXT NOT NULL,
@@ -46,7 +46,7 @@ RETURNS TABLE (
 )
 LANGUAGE SQL STABLE
 AS $$
-    SELECT e.namespace, e.entity_id, e.created_in_revision, created.published_at,
+    SELECT e.namespace, e.entity_id, e.created_in_revision, created.recorded_at,
            v.canonical_name, v.aliases, v.from_revision
     FROM semantic_memory_entities e
     JOIN semantic_memory_entity_versions v USING (namespace, entity_id)

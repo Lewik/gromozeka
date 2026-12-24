@@ -14,14 +14,22 @@ import java.sql.Connection
 import java.sql.ResultSet
 import java.sql.Timestamp
 import javax.sql.DataSource
+import kotlin.time.Clock
 import kotlin.time.Instant
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.stereotype.Service
 
 @Service
-class PostgresSemanticMemoryStore(private val dataSource: DataSource) : EntityRepository, MemoryRevisionRepository {
+class PostgresSemanticMemoryStore internal constructor(
+    private val dataSource: DataSource,
+    private val clock: Clock,
+) : EntityRepository, MemoryRevisionRepository {
+    @Autowired
+    constructor(dataSource: DataSource) : this(dataSource, Clock.System)
+
     override suspend fun create(
         namespace: MemoryNamespace,
         id: Entity.Id,
@@ -31,7 +39,7 @@ class PostgresSemanticMemoryStore(private val dataSource: DataSource) : EntityRe
     ): EntityRepository.WriteResult = write(namespace) { head ->
         val number = nextRevision(head)
         val version = Entity.Version(namespace, id, canonicalName, aliases, fromRevision = number)
-        publishRevision(namespace, number, head?.publishedAt, actor)
+        publishRevision(namespace, number, head?.recordedAt, actor)
         prepareStatement("""
             INSERT INTO semantic_memory_entities (namespace, entity_id, created_in_revision) VALUES (?, ?, ?)
         """.trimIndent()).use { statement ->
@@ -60,7 +68,7 @@ class PostgresSemanticMemoryStore(private val dataSource: DataSource) : EntityRe
         val aliases = current.aliases.filterNot { it.entityNameKey() == newNameKey }.toSet()
         val version = Entity.Version(namespace, id, canonicalName, aliases, fromRevision = number)
 
-        publishRevision(namespace, number, head?.publishedAt, actor)
+        publishRevision(namespace, number, head?.recordedAt, actor)
         prepareStatement("""
             UPDATE semantic_memory_entity_versions SET to_revision = ?
             WHERE namespace = ? AND entity_id = ? AND from_revision = ? AND to_revision IS NULL
@@ -126,12 +134,12 @@ class PostgresSemanticMemoryStore(private val dataSource: DataSource) : EntityRe
     private fun Connection.selectRevision(namespace: MemoryNamespace, selection: MemorySnapshot.Selection): MemoryRevision? {
         val condition = when {
             selection.revision != null -> "AND number = ?"
-            selection.knownAt != null -> "AND published_at <= ?"
+            selection.knownAt != null -> "AND recorded_at <= ?"
             else -> ""
         }
-        val order = if (selection.knownAt == null) "number DESC" else "published_at DESC, number DESC"
+        val order = if (selection.knownAt == null) "number DESC" else "recorded_at DESC, number DESC"
         return prepareStatement("""
-            SELECT namespace, number, published_at, actor_user_id, agent_definition_id
+            SELECT namespace, number, recorded_at, actor_user_id, agent_definition_id
             FROM semantic_memory_revisions WHERE namespace = ? $condition
             ORDER BY $order LIMIT 1
         """.trimIndent()).use { statement ->
@@ -145,16 +153,19 @@ class PostgresSemanticMemoryStore(private val dataSource: DataSource) : EntityRe
     private fun Connection.publishRevision(
         namespace: MemoryNamespace,
         number: Long,
-        previousPublishedAt: Instant?,
+        previousRecordedAt: Instant?,
         actor: MemoryRevision.Actor,
     ) {
+        val now = clock.now()
+        // Keep the revision timeline nondecreasing if the server clock moves backward.
+        val recordedAt = previousRecordedAt?.let { maxOf(it, now) } ?: now
         prepareStatement("""
-            INSERT INTO semantic_memory_revisions (namespace, number, published_at, actor_user_id, agent_definition_id)
-            VALUES (?, ?, greatest(clock_timestamp(), ?::timestamptz), ?, ?)
+            INSERT INTO semantic_memory_revisions (namespace, number, recorded_at, actor_user_id, agent_definition_id)
+            VALUES (?, ?, ?, ?, ?)
         """.trimIndent()).use { statement ->
             statement.setString(1, namespace.value)
             statement.setLong(2, number)
-            statement.setTimestamp(3, previousPublishedAt?.floorToSqlTimestamp())
+            statement.setTimestamp(3, recordedAt.floorToSqlTimestamp())
             statement.setString(4, actor.userId.value)
             statement.setString(5, actor.agentDefinitionId?.value)
             check(statement.executeUpdate() == 1) { "Memory publication must insert one revision" }
@@ -198,7 +209,7 @@ class PostgresSemanticMemoryStore(private val dataSource: DataSource) : EntityRe
     private fun ResultSet.toRevision() = MemoryRevision(
         namespace = MemoryNamespace(getString("namespace")),
         number = getLong("number"),
-        publishedAt = getTimestamp("published_at").toKotlinInstant(),
+        recordedAt = getTimestamp("recorded_at").toKotlinInstant(),
         actorUserId = User.Id(getString("actor_user_id")),
         agentDefinitionId = getString("agent_definition_id")?.let(AgentDefinition::Id),
     )

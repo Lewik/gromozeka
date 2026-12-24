@@ -24,8 +24,8 @@ class MemoryEntityToolCallbacksTest {
     private val project = Project.Id("atlas")
     private val namespace = MemoryNamespace.forProject(project)
     private val id = Entity.Id("entity:atlas")
-    private val publishedAt = Instant.parse("2026-12-24T10:11:12Z")
-    private val version = MemoryRevision(namespace, 2, publishedAt, user, agent)
+    private val recordedAt = Instant.parse("2026-12-24T10:11:12Z")
+    private val version = MemoryRevision(namespace, 2, recordedAt, user, agent)
     private val requestedRevisions = mutableListOf<MemorySnapshot.Selection>()
     private val projects = Mockito.mock(ProjectAccessService::class.java)
     private val repository = RecordingRepository()
@@ -34,7 +34,7 @@ class MemoryEntityToolCallbacksTest {
             assertEquals(namespace, bank)
             requestedRevisions += selection
             version.takeIf { (selection.revision == null || selection.revision == it.number) &&
-                (selection.knownAt == null || it.publishedAt <= checkNotNull(selection.knownAt)) }
+                (selection.knownAt == null || it.recordedAt <= checkNotNull(selection.knownAt)) }
         },
     )
     private val context = ToolExecutionContext(mapOf(
@@ -68,16 +68,16 @@ class MemoryEntityToolCallbacksTest {
             MemoryEntityCreateToolCallback(service).callResult("""{"canonical_name":"Atlas"}""", context)
         }
         assertFailsWith<IllegalArgumentException> {
-            MemoryEntitySearchToolCallback(service).callResult("""{"query":"Atlas","revision":2,"known_at":"$publishedAt"}""", context)
+            MemoryEntitySearchToolCallback(service).callResult("""{"query":"Atlas","revision":2,"known_at":"$recordedAt"}""", context)
         }
         assertTrue(repository.writes.isEmpty() && repository.reads.isEmpty() && requestedRevisions.isEmpty())
     }
 
     @Test
     fun `historical get and lexical search return the selected bank revision`() = runBlocking<Unit> {
-        val get = MemoryEntityGetToolCallback(service).callResult("""{"entity_id":"${id.value}","known_at":"$publishedAt"}""", context).json()
+        val get = MemoryEntityGetToolCallback(service).callResult("""{"entity_id":"${id.value}","known_at":"$recordedAt"}""", context).json()
         val search = MemoryEntitySearchToolCallback(service).callResult("""{"query":"  Atlas   Lab ","revision":2}""", context).json()
-        assertEquals(listOf(MemorySnapshot.Selection(knownAt = publishedAt), MemorySnapshot.Selection(revision = 2)), requestedRevisions)
+        assertEquals(listOf(MemorySnapshot.Selection(knownAt = recordedAt), MemorySnapshot.Selection(revision = 2)), requestedRevisions)
         assertEquals(listOf(MemorySnapshot(namespace, 2) to id.value, MemorySnapshot(namespace, 2) to "Atlas Lab"), repository.reads)
         assertEquals(JsonPrimitive(2), get["revision"])
         assertEquals(JsonPrimitive(2), search["revision"])
@@ -120,14 +120,14 @@ class MemoryEntityToolCallbacksTest {
             actor: MemoryRevision.Actor): EntityRepository.WriteResult {
             writes += namespace to actor
             return EntityRepository.WriteResult(MemorySnapshot(namespace, 1),
-                Entity.State(Entity(namespace, id, 1), canonicalName, aliases, 1, publishedAt), changed = true)
+                Entity.State(Entity(namespace, id, 1), canonicalName, aliases, 1, recordedAt), changed = true)
         }
 
         override suspend fun rename(namespace: MemoryNamespace, id: Entity.Id, canonicalName: String,
             actor: MemoryRevision.Actor): EntityRepository.WriteResult {
             writes += namespace to actor
             return EntityRepository.WriteResult(MemorySnapshot(namespace, 3),
-                Entity.State(Entity(namespace, id, 1), canonicalName, emptySet(), 3, publishedAt), changed = true)
+                Entity.State(Entity(namespace, id, 1), canonicalName, emptySet(), 3, recordedAt), changed = true)
         }
 
         override suspend fun find(snapshot: MemorySnapshot, id: Entity.Id): Entity.State? {
@@ -140,6 +140,6 @@ class MemoryEntityToolCallbacksTest {
             return listOf(EntitySearchHit(state, EntitySearchHit.Match.EXACT_ALIAS))
         }
 
-        private val state get() = Entity.State(Entity(namespace, id, 1), "Atlas", setOf("Atlas Lab"), 1, publishedAt)
+        private val state get() = Entity.State(Entity(namespace, id, 1), "Atlas", setOf("Atlas Lab"), 1, recordedAt)
     }
 }

@@ -211,7 +211,7 @@ private fun entitySchema(required: List<String>, snapshot: Boolean = false, fiel
                 putJsonObject("known_at") {
                     put("type", "string")
                     put("format", "date-time")
-                    put("description", "Read the latest bank revision published at or before this instant, with an explicit UTC offset. Do not combine with revision.")
+                    put("description", "Select the last revision whose server-assigned recording time is at or before this instant. Include a UTC offset. This is not commit time. Do not combine with revision.")
                 }
             }
         }

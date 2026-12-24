@@ -4,10 +4,15 @@ import com.gromozeka.domain.model.AgentDefinition
 import com.gromozeka.domain.model.User
 import com.gromozeka.domain.model.memory.MemoryNamespace
 import com.gromozeka.domain.model.memory.semantic.*
+import java.sql.Connection
 import java.sql.SQLException
 import java.util.UUID
+import javax.sql.DataSource
 import kotlin.test.*
+import kotlin.time.Clock
 import kotlin.time.Duration.Companion.nanoseconds
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.Instant
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -25,11 +30,11 @@ class PostgresSemanticMemoryStoreTest {
     fun `rename changes visible names and not identity across a gap in bank revisions`() = database { store ->
         val first = store.create(project, atlas, "Atlas", setOf("Atlas Team"), actor)
         val recorded = assertNotNull(store.findRevision(project, MemorySnapshot.Selection()))
-        assertEquals(first.entity.createdAt, recorded.publishedAt)
+        assertEquals(first.entity.createdAt, recorded.recordedAt)
         assertEquals(actor.userId, recorded.actorUserId)
         assertNull(recorded.agentDefinitionId)
-        assertNull(store.findRevision(project, MemorySnapshot.Selection(knownAt = recorded.publishedAt - 1.nanoseconds)))
-        assertEquals(recorded, store.findRevision(project, MemorySnapshot.Selection(knownAt = recorded.publishedAt)))
+        assertNull(store.findRevision(project, MemorySnapshot.Selection(knownAt = recorded.recordedAt - 1.nanoseconds)))
+        assertEquals(recorded, store.findRevision(project, MemorySnapshot.Selection(knownAt = recorded.recordedAt)))
 
         val vega = Entity.Id("entity:vega")
         val beforeRename = store.create(project, vega, "Vega", emptySet(), actor).snapshot
@@ -38,8 +43,8 @@ class PostgresSemanticMemoryStoreTest {
 
         assertEquals(3L, renamed.snapshot.revision)
         assertEquals(agent.agentDefinitionId, published.agentDefinitionId)
-        assertEquals(published, store.findRevision(project, MemorySnapshot.Selection(knownAt = published.publishedAt)))
-        assertTrue((store.findRevision(project, MemorySnapshot.Selection(knownAt = published.publishedAt - 1.nanoseconds))?.number ?: 0) < 3)
+        assertEquals(published, store.findRevision(project, MemorySnapshot.Selection(knownAt = published.recordedAt)))
+        assertTrue((store.findRevision(project, MemorySnapshot.Selection(knownAt = published.recordedAt - 1.nanoseconds))?.number ?: 0) < 3)
         assertNull(store.find(MemorySnapshot(project, 0), atlas))
         assertEquals(first.entity, store.find(beforeRename, atlas))
         assertNotNull(store.find(beforeRename, vega))
@@ -119,7 +124,55 @@ class PostgresSemanticMemoryStoreTest {
         }
     }
 
-    private fun database(block: suspend (PostgresSemanticMemoryStore) -> Unit) = runBlocking<Unit> {
+    @Test
+    fun `known at uses the assigned timestamp and reads only committed revisions`() = withDatabase { source ->
+        val firstTime = Instant.parse("2000-01-01T09:00:00Z")
+        val renameTime = Instant.parse("2000-01-01T10:00:00Z")
+        val reader = PostgresSemanticMemoryStore(source, fixedClock(firstTime))
+        val first = reader.create(project, atlas, "Atlas", emptySet(), actor)
+        val byTime = MemorySnapshot.Selection(knownAt = renameTime + 1.seconds)
+        val byNumber = MemorySnapshot.Selection(revision = 2)
+        val writer = PostgresSemanticMemoryStore(source.beforeCommit {
+            runBlocking {
+                assertEquals(first.snapshot.revision, reader.findRevision(project, byTime)?.number)
+                assertNull(reader.findRevision(project, byNumber))
+                assertEquals(first.entity, reader.find(first.snapshot, atlas))
+            }
+        }, fixedClock(renameTime))
+
+        val renamed = writer.rename(project, atlas, "Orion", actor)
+
+        val revisionAtTime = assertNotNull(reader.findRevision(project, byTime))
+        assertEquals(renameTime, revisionAtTime.recordedAt)
+        assertEquals(reader.findRevision(project, byNumber), revisionAtTime)
+        val snapshotAtTime = MemorySnapshot(project, revisionAtTime.number)
+        assertEquals(renamed.snapshot, snapshotAtTime)
+        assertEquals(renamed.entity, reader.find(snapshotAtTime, atlas))
+        assertEquals(renamed.entity, reader.search(snapshotAtTime, "orion", 10).single().entity)
+        assertTrue(reader.search(snapshotAtTime, "atlas", 10).isEmpty())
+        assertEquals(first.entity, reader.find(first.snapshot, atlas))
+    }
+
+    @Test
+    fun `clock moving backward never puts a new revision before its predecessor`() = withDatabase { source ->
+        val firstTime = Instant.parse("2000-01-01T10:00:00Z")
+        val first = PostgresSemanticMemoryStore(source, fixedClock(firstTime))
+            .create(project, atlas, "Atlas", emptySet(), actor)
+        val store = PostgresSemanticMemoryStore(source, fixedClock(firstTime - 1.seconds))
+        val renamed = store.rename(project, atlas, "Orion", actor)
+
+        assertNull(store.findRevision(project, MemorySnapshot.Selection(knownAt = firstTime - 1.nanoseconds)))
+        val selected = assertNotNull(store.findRevision(project, MemorySnapshot.Selection(knownAt = firstTime)))
+        assertEquals(firstTime, selected.recordedAt)
+        assertEquals(renamed.snapshot.revision, selected.number)
+        assertEquals(first.entity, store.find(first.snapshot, atlas))
+    }
+
+    private fun database(block: suspend (PostgresSemanticMemoryStore) -> Unit) = withDatabase { source ->
+        block(PostgresSemanticMemoryStore(source))
+    }
+
+    private fun withDatabase(block: suspend (PGSimpleDataSource) -> Unit) = runBlocking<Unit> {
         if (System.getenv("GROMOZEKA_POSTGRES_RUNTIME_TEST") != "true") return@runBlocking
         val schema = "semantic_memory_${UUID.randomUUID().toString().replace("-", "")}"
         val admin = dataSource()
@@ -128,9 +181,25 @@ class PostgresSemanticMemoryStoreTest {
             val source = dataSource(schema)
             val migration = checkNotNull(javaClass.getResource("/db/migration/postgres/V114__semantic_memory_entities.sql"))
             source.connection.use { connection -> connection.createStatement().use { it.execute(migration.readText()) } }
-            block(PostgresSemanticMemoryStore(source))
+            block(source)
         } finally {
             admin.connection.use { connection -> connection.createStatement().use { it.execute("DROP SCHEMA $schema CASCADE") } }
+        }
+    }
+
+    private fun fixedClock(at: Instant): Clock = object : Clock {
+        override fun now(): Instant = at
+    }
+
+    private fun DataSource.beforeCommit(assertions: () -> Unit): DataSource = object : DataSource by this {
+        override fun getConnection(): Connection {
+            val delegate = this@beforeCommit.connection
+            return object : Connection by delegate {
+                override fun commit() {
+                    assertions()
+                    delegate.commit()
+                }
+            }
         }
     }
 

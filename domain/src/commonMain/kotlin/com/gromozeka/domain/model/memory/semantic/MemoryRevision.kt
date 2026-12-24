@@ -6,11 +6,12 @@ import com.gromozeka.domain.model.memory.MemoryNamespace
 import kotlin.time.Instant
 import kotlinx.serialization.Serializable
 
+/** [recordedAt] is the server-assigned recording timestamp, not the database commit time. */
 @Serializable
 data class MemoryRevision(
     val namespace: MemoryNamespace,
     val number: Long,
-    val publishedAt: Instant,
+    val recordedAt: Instant,
     val actorUserId: User.Id,
     val agentDefinitionId: AgentDefinition.Id? = null,
 ) {

@@ -1745,9 +1745,12 @@ trusted runtime context, not tool arguments.
 These tools do not run an AI pipeline and do not depend on automatic remember
 or recall. Reads return the bank `revision`; pass it to another read to reuse
 that snapshot. Reads can instead take `known_at`, an instant with an explicit
-UTC offset. Use at most one of them. Revision `0` is the empty bank, and an
-unknown positive revision is an error. Without either selector, a new read uses
-the latest published revision.
+UTC offset. It selects the last revision with a recording timestamp at or before
+that instant. The server assigns this timestamp once in the write transaction;
+it does not represent the database commit time. For equal timestamps, the
+higher revision number wins. Use at most one selector. Revision `0` is the empty
+bank, and an unknown positive revision is an error. Without either selector, a
+new read uses the latest published revision.
 
 A rename keeps the Entity ID, closes the previous name version, and publishes
 the new version atomically. The old canonical name is not added as an alias. If
