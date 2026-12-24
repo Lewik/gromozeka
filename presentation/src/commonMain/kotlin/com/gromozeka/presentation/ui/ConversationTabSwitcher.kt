@@ -77,6 +77,8 @@ internal class ConversationTabSwitcher(private val modifier: KeyboardShortcutMod
         return selection.copy(order = selection.order.filter { it in open })
     }
 
+    val isOpen: Boolean get() = selecting != null
+
     fun cancel() { selecting = null }
 
     fun reset() {

@@ -1,8 +1,10 @@
 package com.gromozeka.e2e
 
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
@@ -23,6 +25,7 @@ import com.gromozeka.presentation.ui.UiTestTag
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 class ConversationTabSwitcherE2eTest {
     @Test
@@ -40,7 +43,7 @@ class ConversationTabSwitcherE2eTest {
 
             keys.performKeyInput { keyDown(switchModifier); pressKey(Key.Tab) }
             row(previous).assertIsSelected().assertTextContains(previous.displayName)
-            composer().assertIsFocused()
+            composer(useUnmergedTree = true).assertIsFocused()
             assertEquals(first.id, app.tabState.value.currentTab?.conversationId)
             saveScreenshot("conversation-tab-switcher-held")
 
@@ -106,7 +109,7 @@ class ConversationTabSwitcherE2eTest {
 
             keys.performKeyInput { keyDown(switchModifier); pressKey(Key.Tab) }
             onNodeWithTag("conversation-tab-switcher").assertExists()
-            composer().assertIsFocused()
+            composer(useUnmergedTree = true).assertIsFocused()
             keys.performKeyInput { pressKey(Key.Backspace); pressKey(Key.Escape); keyUp(switchModifier) }
 
             onNodeWithTag("conversation-tab-switcher").assertDoesNotExist()
@@ -141,6 +144,68 @@ class ConversationTabSwitcherE2eTest {
             assertEquals(app.tabState.value.tabs.last().conversationId, app.tabState.value.currentTab?.conversationId)
         }
 
+    @Test
+    fun sendBeforeTheNextFrameDoesNotSubmitFromThePreviousTab() =
+        runGromozekaUiTest("conversation-tab-switcher-stale-send", isolatedServer = true) { client ->
+            val (from, to) = client.openConversations(count = 2)
+            val app = client.components.appViewModel
+            val previousDraft = "Draft in the previous tab"
+            val currentDraft = "Draft in the newly selected tab"
+            composer().performClick().performTextInput(currentDraft)
+            onNodeWithTag(UiTestTag.SessionTab(0).value).performClick()
+            waitUntil { app.tabState.value.currentTab?.conversationId == from.id }
+            val previousTab = checkNotNull(app.tabState.value.currentTab)
+            composer().performClick().performTextInput(previousDraft)
+            val keys = onNodeWithTag(UiTestTag.AppRoot.value)
+
+            keys.performKeyInput { keyDown(switchModifier); pressKey(Key.Tab) }
+            row(to).assertIsSelected()
+            mainClock.autoAdvance = false
+            try {
+                keys.performKeyInput { keyUp(switchModifier) }
+                assertEquals(to.id, app.tabState.value.currentTab?.conversationId)
+                composer(useUnmergedTree = true).assertTextContains(previousDraft)
+                keys.performKeyInput { keyDown(Key.ShiftLeft); pressKey(Key.Enter); keyUp(Key.ShiftLeft) }
+                assertEquals(previousDraft, previousTab.uiState.value.userInput)
+            } finally {
+                mainClock.autoAdvance = true
+            }
+
+            composer().assertTextContains(currentDraft).performClick()
+            keys.performKeyInput { keyDown(Key.ShiftLeft); pressKey(Key.Enter); keyUp(Key.ShiftLeft) }
+            waitUntilRemote { client.sentUserTexts(to) == listOf(currentDraft) }
+            assertEquals(emptyList(), runBlocking { client.sentUserTexts(from) })
+        }
+
+    @Test
+    fun modalSwitcherHidesSendAndAnExistingAccessibilityCallbackCannotSend() =
+        runGromozekaUiTest("conversation-tab-switcher-accessibility", isolatedServer = true) { client ->
+            val tabs = client.openConversations(count = 2)
+            val active = tabs.last()
+            val draft = "Draft behind the switcher"
+            composer().performClick().performTextInput(draft)
+            val send = onNodeWithTag(UiTestTag.SendButton.value)
+            val clickSend = checkNotNull(send.assertIsEnabled().fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+            val keys = onNodeWithTag(UiTestTag.AppRoot.value)
+
+            keys.performKeyInput { keyDown(switchModifier); pressKey(Key.Tab) }
+            row(tabs.first()).assertIsSelected()
+            send.assertDoesNotExist()
+            // An accessibility client can still hold a callback fetched before the list appeared.
+            runOnIdle { clickSend() }
+            keys.performKeyInput { pressKey(Key.Escape); keyUp(switchModifier) }
+            composer().assertTextContains(draft)
+            assertTrue(runBlocking { client.sentUserTexts(active).isEmpty() })
+
+            send.assertIsEnabled().performClick()
+            waitUntilRemote { client.sentUserTexts(active) == listOf(draft) }
+        }
+
+    private suspend fun E2eClient.sentUserTexts(conversation: Conversation): List<String> =
+        components.loadRecentHistoryMessages(conversation.id).flatMap { message ->
+            message.content.filterIsInstance<Conversation.Message.ContentItem.UserMessage>().map { it.text }
+        }
+
     private fun E2eClient.bindNewConversationToF8() {
         val modifier = if (switchModifier == Key.AltLeft) KeyboardShortcutModifier.ALT else KeyboardShortcutModifier.CONTROL
         components.settingsService.saveSettings {
@@ -156,7 +221,8 @@ class ConversationTabSwitcherE2eTest {
     private val switchModifier: Key
         get() = if (System.getProperty("os.name").startsWith("Mac", ignoreCase = true)) Key.AltLeft else Key.CtrlLeft
 
-    private fun ComposeUiTest.composer() = onNodeWithTag(UiTestTag.MessageInput.value)
+    private fun ComposeUiTest.composer(useUnmergedTree: Boolean = false) =
+        onNodeWithTag(UiTestTag.MessageInput.value, useUnmergedTree = useUnmergedTree)
 
     private fun ComposeUiTest.row(conversation: Conversation) = onNodeWithTag("conversation-tab-switcher-item:${conversation.id.value}")
 
