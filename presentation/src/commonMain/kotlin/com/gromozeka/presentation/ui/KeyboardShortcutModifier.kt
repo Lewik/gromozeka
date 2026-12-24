@@ -1,12 +1,12 @@
 package com.gromozeka.presentation.ui
 
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.composed
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
@@ -15,8 +15,8 @@ import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalWindowInfo
 import com.gromozeka.domain.model.KeyboardShortcutAction
 import com.gromozeka.domain.model.KeyboardShortcutActivation
 import com.gromozeka.domain.model.KeyboardShortcutBinding
@@ -28,22 +28,32 @@ import com.gromozeka.domain.model.KeyboardShortcutValidationSeverity
 import com.gromozeka.domain.model.KeyboardShortcutValidator
 import com.gromozeka.presentation.services.UnifiedGestureDetector
 
-fun Modifier.focusedKeyboardShortcuts(
+private data class PressedShortcut(val binding: KeyboardShortcutBinding, val captured: Boolean) {
+    val consumesEvent: Boolean get() = captured || binding.consumeEvent
+}
+
+/** Returns null for an unmatched event, or whether the matched shortcut consumes it. */
+@Composable
+internal fun rememberFocusedKeyboardShortcutHandler(
     settings: KeyboardShortcutSettings,
-    globalShortcutsAreLocal: Boolean = false,
-    enabled: Boolean = true,
+    globalShortcutsAreLocal: Boolean,
+    enabled: Boolean,
     pttGestureDetector: UnifiedGestureDetector,
     onActivate: (KeyboardShortcutAction) -> Unit,
-): Modifier = composed {
+    capturePress: () -> Boolean = { false },
+): (KeyEvent) -> Boolean? {
     val normalized = remember(settings) { settings.normalized() }
     val invalidActions = remember(normalized) {
         KeyboardShortcutValidator.validate(normalized)
             .filter { it.severity == KeyboardShortcutValidationSeverity.ERROR }
             .mapTo(mutableSetOf()) { it.action }
     }
-    val pressedActions = remember { mutableMapOf<KeyboardShortcutKey, KeyboardShortcutBinding>() }
+    val pressedActions = remember { mutableMapOf<KeyboardShortcutKey, PressedShortcut>() }
+    var capturedTextKey by remember { mutableStateOf<KeyboardShortcutKey?>(null) }
+
     fun handlePress(key: KeyboardShortcutKey, modifiers: Set<KeyboardShortcutModifier>): Boolean? {
         if (!enabled) return null
+        if (pressedActions[key]?.captured == true) return true
         val binding = normalized.bindings.firstOrNull { candidate ->
             candidate.enabled &&
                 (candidate.scope == KeyboardShortcutScope.FOCUSED || globalShortcutsAreLocal) &&
@@ -51,62 +61,57 @@ fun Modifier.focusedKeyboardShortcuts(
                 candidate.action !in invalidActions &&
                 candidate.key == key && candidate.modifiers == modifiers
         } ?: return null
-        if (pressedActions.put(key, binding) == null) {
+        val pressed = PressedShortcut(binding, captured = capturePress())
+        if (pressedActions.put(key, pressed) == null) {
             when (binding.action.activation) {
                 KeyboardShortcutActivation.HOLD -> pttGestureDetector.onGestureDown()
                 KeyboardShortcutActivation.ACTIVATE -> onActivate(binding.action)
             }
         }
-        return binding.consumeEvent
+        return pressed.consumesEvent
     }
+
+    fun handleRelease(key: KeyboardShortcutKey): Boolean? {
+        if (capturedTextKey == key) capturedTextKey = null
+        val released = pressedActions.remove(key) ?: return null
+        if (released.binding.action.activation == KeyboardShortcutActivation.HOLD) {
+            pttGestureDetector.onGestureUp()
+        }
+        return released.consumesEvent
+    }
+
+    fun reset() {
+        if (pressedActions.values.any { it.binding.action == KeyboardShortcutAction.PUSH_TO_TALK }) {
+            pttGestureDetector.cancelGesture()
+        }
+        pressedActions.clear()
+        capturedTextKey = null
+    }
+
     ObservePlatformShortcutEvents(
         observePresses = globalShortcutsAreLocal,
         onPress = ::handlePress,
-        onRelease = { key ->
-            val released = pressedActions.remove(key)
-            if (released?.action?.activation == KeyboardShortcutActivation.HOLD) {
-                pttGestureDetector.onGestureUp()
-            }
-        },
-        onFocusLost = {
-            if (pressedActions.values.any { it.action == KeyboardShortcutAction.PUSH_TO_TALK }) {
-                pttGestureDetector.cancelGesture()
-            }
-            pressedActions.clear()
-        },
+        onRelease = { handleRelease(it) },
+        onFocusLost = ::reset,
     )
     val windowFocused = LocalWindowInfo.current.isWindowFocused
+    LaunchedEffect(windowFocused) { if (!windowFocused) reset() }
+    DisposableEffect(normalized, enabled) { onDispose { reset() } }
 
-    LaunchedEffect(windowFocused) {
-        if (!windowFocused) {
-            if (pressedActions.values.any { it.action == KeyboardShortcutAction.PUSH_TO_TALK }) {
-                pttGestureDetector.cancelGesture()
+    return handle@{ event ->
+        if (!enabled) return@handle null
+        val key = event.toKeyboardShortcutKey()
+        when (event.type) {
+            KeyEventType.KeyDown -> {
+                val handled = key?.let { handlePress(it, event.keyboardShortcutModifiers()) }
+                capturedTextKey = key?.takeIf { pressedActions[it]?.captured == true }
+                handled
             }
-            pressedActions.clear()
+            KeyEventType.KeyUp -> key?.let(::handleRelease)
+            // Desktop may send the captured press's text in a separate event.
+            KeyEventType.Unknown -> true.takeIf { capturedTextKey != null }
+            else -> null
         }
-    }
-
-    DisposableEffect(normalized, enabled) {
-        onDispose {
-            if (pressedActions.values.any { it.action == KeyboardShortcutAction.PUSH_TO_TALK }) {
-                pttGestureDetector.cancelGesture()
-            }
-            pressedActions.clear()
-        }
-    }
-
-    onPreviewKeyEvent { event ->
-        if (!enabled) return@onPreviewKeyEvent false
-        val key = event.toKeyboardShortcutKey() ?: return@onPreviewKeyEvent false
-        if (event.type == KeyEventType.KeyUp) {
-            val released = pressedActions.remove(key) ?: return@onPreviewKeyEvent false
-            if (released.action.activation == KeyboardShortcutActivation.HOLD) {
-                pttGestureDetector.onGestureUp()
-            }
-            return@onPreviewKeyEvent released.consumeEvent
-        }
-        if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-        handlePress(key, event.keyboardShortcutModifiers()) ?: false
     }
 }
 

@@ -15,6 +15,9 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.pressKey
 import com.gromozeka.domain.model.Conversation
 import com.gromozeka.domain.model.ConversationInitiator
+import com.gromozeka.domain.model.KeyboardShortcutAction
+import com.gromozeka.domain.model.KeyboardShortcutKey
+import com.gromozeka.domain.model.KeyboardShortcutModifier
 import com.gromozeka.presentation.ui.UiTestTag
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
@@ -112,6 +115,61 @@ class ConversationTabSwitcherE2eTest {
             keys.performKeyInput { pressKey(Key.Backspace) }
             composer().assertTextContains(draft.dropLast(1))
         }
+
+    @Test
+    fun configuredNewConversationShortcutClosesTheSwitcherAndRuns() =
+        runGromozekaUiTest("conversation-tab-switcher-shortcut", isolatedServer = true) { client ->
+            client.openConversations(count = 2)
+            client.bindNewConversation(KeyboardShortcutKey.F8)
+            val app = client.components.appViewModel
+            val keys = onNodeWithTag(UiTestTag.AppRoot.value)
+
+            composer().performClick()
+            keys.performKeyInput { keyDown(switchModifier); pressKey(Key.F8); keyUp(switchModifier) }
+            waitUntil(timeoutMillis = 10_000) { app.tabState.value.tabs.size == 3 }
+
+            composer().performClick()
+            keys.performKeyInput { keyDown(switchModifier); pressKey(Key.Tab) }
+            onNodeWithTag("conversation-tab-switcher").assertExists()
+            keys.performKeyInput { pressKey(Key.F8) }
+            onNodeWithTag("conversation-tab-switcher").assertDoesNotExist()
+            keys.performKeyInput { keyUp(switchModifier) }
+            waitUntil(timeoutMillis = 10_000) { app.tabState.value.tabs.size == 4 }
+            assertEquals(app.tabState.value.tabs.last().conversationId, app.tabState.value.currentTab?.conversationId)
+        }
+
+    @Test
+    fun nonConsumingShortcutDoesNotEditTheDraftWhenItClosesTheSwitcher() =
+        runGromozekaUiTest("conversation-tab-switcher-shortcut-draft", isolatedServer = true) { client ->
+            val source = client.openConversations(count = 2).last()
+            client.bindNewConversation(KeyboardShortcutKey.BACKSPACE, consumeEvent = false)
+            val draft = "Keep this WORD"
+            val app = client.components.appViewModel
+            composer().performClick().performTextInput(draft)
+            val keys = onNodeWithTag(UiTestTag.AppRoot.value)
+
+            keys.performKeyInput { keyDown(switchModifier); pressKey(Key.Tab) }
+            onNodeWithTag("conversation-tab-switcher").assertExists()
+            keys.performKeyInput { keyDown(Key.Backspace); keyUp(switchModifier); keyUp(Key.Backspace) }
+            waitUntil(timeoutMillis = 10_000) { app.tabState.value.tabs.size == 3 }
+            onNodeWithTag("conversation-tab-switcher").assertDoesNotExist()
+
+            onNodeWithTag(UiTestTag.SessionTab(1).value).performClick()
+            waitUntil { app.tabState.value.currentTab?.conversationId == source.id }
+            composer().assertTextContains(draft)
+        }
+
+    private fun E2eClient.bindNewConversation(key: KeyboardShortcutKey, consumeEvent: Boolean = true) {
+        val modifier = if (switchModifier == Key.AltLeft) KeyboardShortcutModifier.ALT else KeyboardShortcutModifier.CONTROL
+        components.settingsService.saveSettings {
+            val shortcuts = userProfile.keyboardShortcuts.normalized()
+            copy(userProfile = userProfile.copy(keyboardShortcuts = shortcuts.copy(bindings = shortcuts.bindings.map {
+                if (it.action == KeyboardShortcutAction.NEW_CONVERSATION) {
+                    it.copy(key = key, modifiers = setOf(modifier), consumeEvent = consumeEvent)
+                } else it
+            })))
+        }
+    }
 
     private val switchModifier: Key
         get() = if (System.getProperty("os.name").startsWith("Mac", ignoreCase = true)) Key.AltLeft else Key.CtrlLeft

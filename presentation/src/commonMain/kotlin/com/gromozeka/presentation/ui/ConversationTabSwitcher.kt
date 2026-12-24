@@ -79,6 +79,14 @@ internal class ConversationTabSwitcher(private val modifier: KeyboardShortcutMod
 
     fun cancel() { selecting = null }
 
+    fun cancelForShortcut(): Boolean {
+        if (selecting == null) return false
+        cancel()
+        return true
+    }
+
+    fun ownsKey(key: Key): Boolean = key in capturedKeys
+
     fun reset() {
         cancel()
         capturedKeys.clear()
