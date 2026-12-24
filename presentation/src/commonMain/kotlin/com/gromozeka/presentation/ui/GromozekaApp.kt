@@ -54,7 +54,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
@@ -398,6 +397,14 @@ fun GromozekaAppContent(
         if (tabSwitcher?.selection(appTabsState) == null) tabSwitcher?.cancel()
     }
     val tabSwitcherSelection = if (tabSwitcherEnabled && isWindowFocused) tabSwitcher?.selection(appTabsState) else null
+    fun submitConversationDraft(tab: TabViewModel) {
+        // A key press or accessibility action can reach the composer from the previous frame.
+        if (!confirmingTabSwitch && tabSwitcher?.isOpen != true &&
+            appComponents.appViewModel.tabState.value.currentTab === tab
+        ) {
+            tab.submitUserInputToSession()
+        }
+    }
     val platformDensity = LocalDensity.current
     val effectiveUiScale = currentUiSettings.uiScale.coerceIn(0.5f, 3.0f)
 
@@ -467,11 +474,7 @@ fun GromozekaAppContent(
                 }
 
                 else -> {
-                    BoxWithConstraints(
-                        modifier = Modifier.fillMaxSize().then(
-                            if (tabSwitcherSelection != null) Modifier.clearAndSetSemantics {} else Modifier,
-                        ),
-                    ) {
+                    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                         val scaledDensity = LocalDensity.current
                         val unscaledMaxWidth = with(platformDensity) {
                             with(scaledDensity) { maxWidth.toPx() }.toDp()
@@ -746,7 +749,7 @@ fun GromozekaAppContent(
                                     isSubmittingMessage = cornerSubmitting,
                                     pendingMessagesCount = cornerPendingMessages.size,
                                     messageDeliveryMode = delivery,
-                                    onSendMessage = tab::submitUserInputToSession,
+                                    onSendMessage = { submitConversationDraft(tab) },
                                 )
                             }
                         }
@@ -831,14 +834,7 @@ fun GromozekaAppContent(
                                                     val tabViewModel = currentTab
                                                     SessionScreen(
                                                         viewModel = tabViewModel,
-                                                        onSendMessage = {
-                                                            // A key press or accessibility action can reach the composer from the previous frame.
-                                                            if (!confirmingTabSwitch && tabSwitcher?.isOpen != true &&
-                                                                appComponents.appViewModel.tabState.value.currentTab === tabViewModel
-                                                            ) {
-                                                                tabViewModel.submitUserInputToSession()
-                                                            }
-                                                        },
+                                                        onSendMessage = { submitConversationDraft(tabViewModel) },
                                                         activityPresentation = conversationActivities.getValue(tabViewModel.conversationId),
                                                         conversationSidePanelVisible = !isCompactLayout && sidePanelVisible,
                                                         messageSelectionEnabled = sidePanel.messageSelectionEnabled,
@@ -1037,12 +1033,13 @@ fun GromozekaAppContent(
                 }
             }
             if (tabSwitcher != null && tabSwitcherSelection != null) {
-                ConversationTabSwitcherOverlay(
+                ConversationTabSwitcherDialog(
                     tabSwitcherSelection, conversations, conversationActivities,
                     onSelect = { id ->
                         tabSwitcher.choose(id, appComponents.appViewModel.tabState.value, selectConversation)
                     },
                     onCancel = tabSwitcher::cancel,
+                    onPreviewKey = tabSwitcherKeyHandler,
                 )
             }
         }

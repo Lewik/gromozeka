@@ -21,6 +21,7 @@ import com.gromozeka.domain.model.KeyboardShortcutAction
 import com.gromozeka.domain.model.KeyboardShortcutKey
 import com.gromozeka.domain.model.KeyboardShortcutModifier
 import com.gromozeka.domain.model.KeyboardShortcutSettings
+import com.gromozeka.domain.model.UserDeviceSettings
 import com.gromozeka.presentation.ui.UiTestTag
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
@@ -41,29 +42,35 @@ class ConversationTabSwitcherE2eTest {
             composer().performClick().performTextInput("Draft stays in the original conversation")
             val keys = onNodeWithTag(UiTestTag.AppRoot.value)
 
-            keys.performKeyInput { keyDown(switchModifier); pressKey(Key.Tab) }
+            openSwitcher()
             row(previous).assertIsSelected().assertTextContains(previous.displayName)
-            composer(useUnmergedTree = true).assertIsFocused()
+            switcher().assertIsFocused()
             assertEquals(first.id, app.tabState.value.currentTab?.conversationId)
             saveScreenshot("conversation-tab-switcher-held")
 
-            keys.performKeyInput { pressKey(Key.Tab) }
+            switcher().performKeyInput { pressKey(Key.Tab) }
             row(beforePrevious).assertIsSelected()
-            keys.performKeyInput { keyDown(Key.ShiftLeft); pressKey(Key.Tab); keyUp(Key.ShiftLeft) }
+            switcher().performKeyInput { keyDown(Key.ShiftLeft); pressKey(Key.Tab); keyUp(Key.ShiftLeft) }
             row(previous).assertIsSelected()
-            keys.performKeyInput { keyDown(Key.ShiftLeft); pressKey(Key.Tab); pressKey(Key.Tab); keyUp(Key.ShiftLeft) }
+            switcher().performKeyInput { keyDown(Key.ShiftLeft); pressKey(Key.Tab); pressKey(Key.Tab); keyUp(Key.ShiftLeft) }
             row(tabs[1]).assertIsSelected().assertIsDisplayed()
             saveScreenshot("conversation-tab-switcher-wrapped")
-            keys.performKeyInput { pressKey(Key.Tab); pressKey(Key.Tab) }
+            switcher().performKeyInput { pressKey(Key.Tab); pressKey(Key.Tab) }
             row(previous).assertIsSelected()
             assertEquals(first.id, app.tabState.value.currentTab?.conversationId)
-            keys.performKeyInput { keyUp(switchModifier) }
+            closeSwitcher()
             waitUntil { app.tabState.value.currentTab?.conversationId == previous.id }
             onNodeWithTag("conversation-tab-switcher").assertDoesNotExist()
 
             composer().performClick()
-            keys.performKeyInput { keyDown(switchModifier); pressKey(Key.Tab); keyUp(switchModifier) }
-            waitUntil { app.tabState.value.currentTab?.conversationId == first.id }
+            // A quick tap can finish before Compose creates the dialog layer.
+            mainClock.autoAdvance = false
+            try {
+                keys.performKeyInput { keyDown(switchModifier); pressKey(Key.Tab, 0L); keyUp(switchModifier) }
+                assertEquals(first.id, app.tabState.value.currentTab?.conversationId)
+            } finally {
+                mainClock.autoAdvance = true
+            }
             composer().assertTextContains("Draft stays in the original conversation")
             assertEquals(tabs.map { it.id }, app.tabState.value.tabs.map { it.conversationId })
         }
@@ -75,14 +82,15 @@ class ConversationTabSwitcherE2eTest {
             val current = tabs.last()
             val previous = tabs[1]
             val app = client.components.appViewModel
-            composer().performClick()
             val keys = onNodeWithTag(UiTestTag.AppRoot.value)
 
-            keys.performKeyInput { keyDown(switchModifier); pressKey(Key.Tab); pressKey(Key.Escape); keyUp(switchModifier) }
-            onNodeWithTag("conversation-tab-switcher").assertDoesNotExist()
+            composer().performClick()
+            openSwitcher()
+            closeSwitcher(cancel = true)
+            switcher().assertDoesNotExist()
             assertEquals(current.id, app.tabState.value.currentTab?.conversationId)
 
-            keys.performKeyInput { keyDown(switchModifier); pressKey(Key.Tab) }
+            openSwitcher()
             row(previous).assertIsSelected()
             runBlocking { app.closeConversationTab(previous.id) }
             waitUntil { app.tabState.value.tabs.none { it.conversationId == previous.id } }
@@ -90,7 +98,7 @@ class ConversationTabSwitcherE2eTest {
             onNodeWithTag("conversation-tab-switcher").assertDoesNotExist()
             assertEquals(current.id, app.tabState.value.currentTab?.conversationId)
 
-            keys.performKeyInput { keyDown(switchModifier); pressKey(Key.Tab) }
+            openSwitcher()
             row(tabs.first()).performMouseInput { click(center) }
             keys.performKeyInput { keyUp(switchModifier) }
             waitUntil { app.tabState.value.currentTab?.conversationId == tabs.first().id }
@@ -107,10 +115,11 @@ class ConversationTabSwitcherE2eTest {
             composer().assertTextContains(draft)
             val keys = onNodeWithTag(UiTestTag.AppRoot.value)
 
-            keys.performKeyInput { keyDown(switchModifier); pressKey(Key.Tab) }
+            openSwitcher()
             onNodeWithTag("conversation-tab-switcher").assertExists()
-            composer(useUnmergedTree = true).assertIsFocused()
-            keys.performKeyInput { pressKey(Key.Backspace); pressKey(Key.Escape); keyUp(switchModifier) }
+            switcher().assertIsFocused()
+            switcher().performKeyInput { pressKey(Key.Backspace) }
+            closeSwitcher(cancel = true)
 
             onNodeWithTag("conversation-tab-switcher").assertDoesNotExist()
             assertEquals(current.id, client.components.appViewModel.tabState.value.currentTab?.conversationId)
@@ -130,14 +139,14 @@ class ConversationTabSwitcherE2eTest {
             val switcher = onNodeWithTag("conversation-tab-switcher")
 
             composer().performClick()
-            keys.performKeyInput { keyDown(switchModifier); pressKey(Key.Tab) }
+            openSwitcher()
             switcher.assertExists()
-            keys.performKeyInput { pressKey(Key.F8) }
+            switcher.performKeyInput { pressKey(Key.F8) }
             switcher.assertExists()
             assertEquals(tabs.last().id, app.tabState.value.currentTab?.conversationId)
             assertEquals(tabs.map { it.id }, app.tabState.value.tabs.map { it.conversationId })
 
-            keys.performKeyInput { pressKey(Key.Escape); keyUp(switchModifier) }
+            closeSwitcher(cancel = true)
             switcher.assertDoesNotExist()
             keys.performKeyInput { keyDown(switchModifier); pressKey(Key.F8); keyUp(switchModifier) }
             waitUntil(timeoutMillis = 10_000) { app.tabState.value.tabs.size == 3 }
@@ -156,16 +165,17 @@ class ConversationTabSwitcherE2eTest {
             waitUntil { app.tabState.value.currentTab?.conversationId == from.id }
             val previousTab = checkNotNull(app.tabState.value.currentTab)
             composer().performClick().performTextInput(previousDraft)
+            val previousSend = sendAction(UiTestTag.SendButton.value)
             val keys = onNodeWithTag(UiTestTag.AppRoot.value)
 
-            keys.performKeyInput { keyDown(switchModifier); pressKey(Key.Tab) }
+            openSwitcher()
             row(to).assertIsSelected()
             mainClock.autoAdvance = false
             try {
-                keys.performKeyInput { keyUp(switchModifier) }
+                closeSwitcher()
                 assertEquals(to.id, app.tabState.value.currentTab?.conversationId)
                 composer(useUnmergedTree = true).assertTextContains(previousDraft)
-                keys.performKeyInput { keyDown(Key.ShiftLeft); pressKey(Key.Enter); keyUp(Key.ShiftLeft) }
+                runOnIdle { previousSend() }
                 assertEquals(previousDraft, previousTab.uiState.value.userInput)
             } finally {
                 mainClock.autoAdvance = true
@@ -178,26 +188,33 @@ class ConversationTabSwitcherE2eTest {
         }
 
     @Test
-    fun modalSwitcherHidesSendAndAnExistingAccessibilityCallbackCannotSend() =
+    fun bothSendButtonsKeepTheDraftWhileTheSwitcherIsOpen() =
         runGromozekaUiTest("conversation-tab-switcher-accessibility", isolatedServer = true) { client ->
             val tabs = client.openConversations(count = 2)
             val active = tabs.last()
             val draft = "Draft behind the switcher"
+            client.components.settingsService.saveSettings {
+                val desktop = userDeviceSettings as UserDeviceSettings.Desktop
+                copy(userDeviceSettings = desktop.copy(
+                    uiSettings = desktop.uiSettings.copy(
+                        showTabsAtBottom = false,
+                        cornerControlsPlacement = UserDeviceSettings.CornerControlsPlacement.LEFT,
+                    ),
+                ))
+            }
             composer().performClick().performTextInput(draft)
-            val send = onNodeWithTag(UiTestTag.SendButton.value)
-            val clickSend = checkNotNull(send.assertIsEnabled().fetchSemanticsNode().config[SemanticsActions.OnClick].action)
-            val keys = onNodeWithTag(UiTestTag.AppRoot.value)
+            val cornerSend = "corner-controls-left-send"
+            val sendActions = listOf(UiTestTag.SendButton.value, cornerSend).map { sendAction(it) }
 
-            keys.performKeyInput { keyDown(switchModifier); pressKey(Key.Tab) }
+            openSwitcher()
             row(tabs.first()).assertIsSelected()
-            send.assertDoesNotExist()
-            // An accessibility client can still hold a callback fetched before the list appeared.
-            runOnIdle { clickSend() }
-            keys.performKeyInput { pressKey(Key.Escape); keyUp(switchModifier) }
+            // The desktop accessibility client can retain actions fetched before opening the dialog.
+            runOnIdle { sendActions.forEach { it() } }
+            closeSwitcher(cancel = true)
             composer().assertTextContains(draft)
             assertTrue(runBlocking { client.sentUserTexts(active).isEmpty() })
 
-            send.assertIsEnabled().performClick()
+            onNodeWithTag(cornerSend).assertIsEnabled().performClick()
             waitUntilRemote { client.sentUserTexts(active) == listOf(draft) }
         }
 
@@ -220,6 +237,28 @@ class ConversationTabSwitcherE2eTest {
 
     private val switchModifier: Key
         get() = if (System.getProperty("os.name").startsWith("Mac", ignoreCase = true)) Key.AltLeft else Key.CtrlLeft
+
+    private fun ComposeUiTest.openSwitcher() {
+        val appKeys = onNodeWithTag(UiTestTag.AppRoot.value)
+        appKeys.performKeyInput { keyDown(switchModifier); keyDown(Key.Tab) }
+        // The dialog's test root did not receive the opening press. Transfer the held keys before release.
+        switcher().performKeyInput { keyDown(switchModifier); keyDown(Key.Tab); keyUp(Key.Tab) }
+        appKeys.performKeyInput { keyUp(Key.Tab) }
+    }
+
+    private fun ComposeUiTest.closeSwitcher(cancel: Boolean = false) {
+        switcher().performKeyInput {
+            if (cancel) pressKey(Key.Escape)
+            keyUp(switchModifier)
+        }
+        onNodeWithTag(UiTestTag.AppRoot.value).performKeyInput { keyUp(switchModifier) }
+    }
+
+    private fun ComposeUiTest.switcher() = onNodeWithTag("conversation-tab-switcher")
+
+    private fun ComposeUiTest.sendAction(tag: String) = checkNotNull(
+        onNodeWithTag(tag).assertIsEnabled().fetchSemanticsNode().config[SemanticsActions.OnClick].action,
+    )
 
     private fun ComposeUiTest.composer(useUnmergedTree: Boolean = false) =
         onNodeWithTag(UiTestTag.MessageInput.value, useUnmergedTree = useUnmergedTree)

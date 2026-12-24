@@ -1,13 +1,9 @@
 package com.gromozeka.presentation.ui
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -31,16 +27,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.gromozeka.domain.model.Conversation
 import com.gromozeka.domain.model.KeyboardShortcutModifier
 import com.gromozeka.presentation.ui.session.CompactConversationIndicator
@@ -147,26 +146,26 @@ internal class ConversationTabSwitcher(private val modifier: KeyboardShortcutMod
     }
 }
 
-/** A layer in the current window: a focusable popup could lose the modifier's key-up. */
 @Composable
-internal fun ConversationTabSwitcherOverlay(
+internal fun ConversationTabSwitcherDialog(
     selection: ConversationTabSwitcher.Selection,
     conversations: Map<Conversation.Id, Conversation>,
     activities: Map<Conversation.Id, ConversationActivityPresentation>,
     onSelect: (Conversation.Id) -> Unit,
     onCancel: () -> Unit,
-    modifier: Modifier = Modifier,
+    onPreviewKey: (KeyEvent) -> Boolean,
 ) {
     val translation = LocalTranslation.current
-    Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        Box(
-            Modifier.matchParentSize().background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.32f))
-                .focusProperties { canFocus = false }
-                .clearAndSetSemantics { }
-                .clickable(remember { MutableInteractionSource() }, indication = null, onClick = onCancel)
-        )
+    Dialog(
+        onDismissRequest = onCancel,
+        properties = DialogProperties(dismissOnBackPress = false, usePlatformDefaultWidth = false),
+    ) {
+        val focus = remember { FocusRequester() }
+        LaunchedEffect(focus) { focus.requestFocus() }
         Surface(
-            Modifier.padding(24.dp).widthIn(max = 560.dp).fillMaxWidth().testTag("conversation-tab-switcher"),
+            Modifier.padding(24.dp).widthIn(max = 560.dp).fillMaxWidth()
+                .onPreviewKeyEvent(onPreviewKey).focusRequester(focus).focusable()
+                .testTag("conversation-tab-switcher"),
             shape = MaterialTheme.shapes.large,
             tonalElevation = 6.dp,
             shadowElevation = 12.dp,

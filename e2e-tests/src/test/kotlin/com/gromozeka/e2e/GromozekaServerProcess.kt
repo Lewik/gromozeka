@@ -42,6 +42,7 @@ internal class GromozekaServerProcess private constructor(
                 .redirectErrorStream(true)
                 .apply {
                     environment()["GROMOZEKA_MODE"] = "e2e"
+                    environment()["GROMOZEKA_HOME"] = artifactsDirectory.resolve("home").toString()
                     environment()["GROMOZEKA_REMOTE_HOST"] = "127.0.0.1"
                     environment()["GROMOZEKA_REMOTE_PORT"] = "0"
                     environment()["GROMOZEKA_AUTH_SECURE_COOKIE"] = "false"
