@@ -9,6 +9,7 @@ import com.gromozeka.presentation.ui.icons.Icon
 import com.gromozeka.presentation.ui.icons.Icons
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -46,6 +47,7 @@ import com.gromozeka.presentation.ui.AgentMentionResolution
 import com.gromozeka.presentation.ui.resolveAgentMention
 import com.gromozeka.presentation.ui.GromozekaTheme
 import com.gromozeka.presentation.ui.CompactTextField
+import com.gromozeka.presentation.ui.LocalConversationTabSwitcher
 import com.gromozeka.presentation.ui.LocalTranslation
 import com.gromozeka.presentation.ui.NavigationAction
 import com.gromozeka.presentation.ui.NavigationActionDefaults
@@ -114,6 +116,15 @@ internal fun MessageInput(
     var mentionFocusRequest by remember { mutableIntStateOf(0) }
     var textFieldValue by remember {
         mutableStateOf(TextFieldValue(userInput, selection = TextRange(userInput.length)))
+    }
+
+    val tabSwitcher = LocalConversationTabSwitcher.current
+    DisposableEffect(tabSwitcher) {
+        val composing = { inputFocused && textFieldValue.composition != null }
+        tabSwitcher?.composerIsComposing = composing
+        onDispose {
+            if (tabSwitcher?.composerIsComposing === composing) tabSwitcher.composerIsComposing = null
+        }
     }
 
     LaunchedEffect(userInput) {

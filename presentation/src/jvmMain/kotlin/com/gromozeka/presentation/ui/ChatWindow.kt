@@ -4,6 +4,8 @@ import androidx.compose.desktop.ui.tooling.preview.Preview
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -23,6 +25,8 @@ import com.gromozeka.domain.model.UserDeviceSettings
 import com.gromozeka.presentation.AppComponents
 import com.gromozeka.presentation.services.WindowsWindowAppearance
 import com.gromozeka.presentation.services.WindowStateService
+import java.awt.event.WindowAdapter
+import java.awt.event.WindowEvent
 
 @Composable
 @Preview
@@ -40,9 +44,11 @@ fun ApplicationScope.ChatWindow(
     val windowSettings = (currentSettings.userDeviceSettings as? UserDeviceSettings.Desktop)?.windowSettings
         ?: UserDeviceSettings.DesktopWindowSettings()
     val savedWindowState = remember { windowStateService.loadWindowState() }
+    val tabSwitcher = remember(appComponents) { desktopConversationTabModifier?.let(::ConversationTabSwitcher) }
 
     LaunchedEffect(visible) {
         if (!visible) {
+            tabSwitcher?.reset()
             appComponents.turnCompletionNotificationService.reportWindowFocus(false)
         }
     }
@@ -61,6 +67,8 @@ fun ApplicationScope.ChatWindow(
     Window(
         state = windowState,
         visible = visible,
+        // The window also sees the gesture when no child (such as the composer) has focus.
+        onPreviewKeyEvent = { event -> visible && tabSwitcher?.windowPreview?.invoke(event) == true },
         alwaysOnTop = windowSettings.alwaysOnTop,
         onCloseRequest = {
             windowStateService.saveWindowState(
@@ -88,6 +96,13 @@ fun ApplicationScope.ChatWindow(
         },
         icon = painterResource("logos/logo-256x256.png")
     ) {
+        DisposableEffect(window, tabSwitcher) {
+            val focusListener = object : WindowAdapter() {
+                override fun windowLostFocus(event: WindowEvent) { tabSwitcher?.reset() }
+            }
+            window.addWindowFocusListener(focusListener)
+            onDispose { window.removeWindowFocusListener(focusListener) }
+        }
         LaunchedEffect(window, currentTheme) {
             WindowsWindowAppearance.apply(
                 window = window,
@@ -105,7 +120,9 @@ fun ApplicationScope.ChatWindow(
             modifier = Modifier
                 .fillMaxSize(),
         ) {
-            GromozekaApp(appComponents = appComponents, skipLoadingScreen = skipLoadingScreen)
+            CompositionLocalProvider(LocalConversationTabSwitcher provides tabSwitcher) {
+                GromozekaApp(appComponents = appComponents, skipLoadingScreen = skipLoadingScreen)
+            }
         }
     }
 }
