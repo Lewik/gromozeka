@@ -144,8 +144,7 @@ class ExposedConversationCompactionRepository(
         }
         if (preparedState != null) {
             val prepared = requireNotNull(preparedState.proactiveCompaction)
-            val completed = preparedState.updateProactiveCompaction(prepared,
-                prepared.copy(status = ProactiveCompaction.Status.APPLIED, checkpoint = null, updatedAt = newThread.createdAt)).state.finishIfIdle().state
+            val completed = preparedState.commitPreparedCompaction(prepared, newThread).finishIfIdle().state
             val ready = completed.readyWorkItem()
             val readiness = if (ready == null) "ready_task_id = NULL, ready_at = NULL" else "ready_task_id = ?, ready_at = ?::timestamptz"
             TransactionManager.current().exec(
