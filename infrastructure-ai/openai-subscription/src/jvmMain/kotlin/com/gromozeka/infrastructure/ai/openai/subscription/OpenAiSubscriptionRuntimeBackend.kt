@@ -1,5 +1,7 @@
 package com.gromozeka.infrastructure.ai.openai.subscription
 
+import com.gromozeka.domain.model.ai.AI_TEXT_TRANSLATION_PURPOSE
+import com.gromozeka.domain.model.ai.AI_TEXT_TRANSLATION_REQUEST_CONTEXT_KEY
 import com.gromozeka.domain.model.ai.AiContextInspection
 import com.gromozeka.domain.model.ai.AiConnection
 import com.gromozeka.domain.model.ai.AiModelConfiguration
@@ -193,6 +195,12 @@ internal fun AiRuntimeRequest.subscriptionTransportNamespace(fallbackKey: String
             "$base:isolated-call:$invocation"
         }
         com.gromozeka.domain.model.ai.AI_CONTEXT_QUERY_PURPOSE -> "$base:context-query:$fallbackKey"
+        AI_TEXT_TRANSLATION_PURPOSE -> {
+            val requestId = requireNotNull(options.toolContext[AI_TEXT_TRANSLATION_REQUEST_CONTEXT_KEY] as? String)
+                .takeIf(String::isNotBlank)
+                ?: error("Text translation requires a request identity")
+            "$base:text-translation:$requestId"
+        }
         "MESSAGE_SQUASH", "AGENT_RESPONSE_REVIEW" -> "$base:message-squash:$fallbackKey"
         else -> base
     }

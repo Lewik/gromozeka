@@ -36,7 +36,7 @@ class KeyboardShortcutSettingsTest {
         val settings = KeyboardShortcutSettings(
             bindings = KeyboardShortcutSettings.defaultBindings().map { binding ->
                 when (binding.action) {
-                    KeyboardShortcutAction.TOGGLE_LIVE_VOICE -> binding.copy(
+                    KeyboardShortcutAction.TRANSLATE_CLIPBOARD_TEXT -> binding.copy(
                         enabled = true,
                         key = KeyboardShortcutKey.F,
                         modifiers = binding.modifiers,
@@ -48,7 +48,7 @@ class KeyboardShortcutSettingsTest {
 
         val issues = KeyboardShortcutValidator.validate(settings)
 
-        assertTrue(issues.any { it.action == KeyboardShortcutAction.TOGGLE_LIVE_VOICE })
+        assertTrue(issues.any { it.action == KeyboardShortcutAction.TRANSLATE_CLIPBOARD_TEXT })
         assertTrue(issues.any { it.action == KeyboardShortcutAction.FIX_CLIPBOARD_TEXT })
     }
 
@@ -80,12 +80,12 @@ class KeyboardShortcutSettingsTest {
         val defaults = KeyboardShortcutSettings.defaultBindings()
         val source = defaults.first { it.action == KeyboardShortcutAction.FIX_CLIPBOARD_TEXT }
         val settings = KeyboardShortcutSettings(bindings = defaults.map {
-            if (it.action == KeyboardShortcutAction.TOGGLE_LIVE_VOICE) {
+            if (it.action == KeyboardShortcutAction.TRANSLATE_CLIPBOARD_TEXT) {
                 it.copy(key = source.key, modifiers = source.modifiers, scope = KeyboardShortcutScope.GLOBAL)
             } else it
         })
         val errors = KeyboardShortcutValidator.validate(settings)
-        assertEquals(setOf(source.action, KeyboardShortcutAction.TOGGLE_LIVE_VOICE), errors.map { it.action }.toSet())
+        assertEquals(setOf(source.action, KeyboardShortcutAction.TRANSLATE_CLIPBOARD_TEXT), errors.map { it.action }.toSet())
     }
 
     @Test

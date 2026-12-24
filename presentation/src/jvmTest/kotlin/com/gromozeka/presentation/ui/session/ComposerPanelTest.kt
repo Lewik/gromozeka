@@ -256,33 +256,6 @@ class ComposerPanelTest {
     }
 
     @Test
-    fun narrowComposerMovesIdleLiveAndKeyboardActionToMenuButActiveLiveStaysVisible() = runComposeUiTest {
-        var state by mutableStateOf(LiveVoiceInputState.IDLE)
-        val service = object : LiveVoiceInputService by NoOpLiveVoiceInputService() {
-            override suspend fun toggle() {
-                state = if (state == LiveVoiceInputState.IDLE) LiveVoiceInputState.LISTENING else LiveVoiceInputState.IDLE
-            }
-        }
-        setContent {
-            GromozekaTheme {
-                Box(Modifier.size(390.dp, 350.dp)) {
-                    TestMessageInput("draft", {}, showLive = true, liveState = state, liveService = service, platform = ClientPlatform.WEB_TOUCH)
-                }
-            }
-        }
-        onNodeWithTag(UiTestTag.LiveVoiceButton.value).assertDoesNotExist()
-        onNodeWithTag(UiTestTag.MessageInput.value).performClick()
-        onNodeWithTag("composer-more-actions").performClick()
-        onNodeWithTag("composer-hide-keyboard").assertIsDisplayed()
-        onNodeWithTag(UiTestTag.LiveVoiceButton.value).performClick()
-        onNodeWithTag(UiTestTag.LiveVoiceButton.value).assertIsDisplayed().assertIsEnabled()
-        onNodeWithTag("composer-hide-keyboard").assertDoesNotExist()
-        onNodeWithTag(UiTestTag.LiveVoiceButton.value).performClick()
-        runOnIdle { assertEquals(LiveVoiceInputState.IDLE, state) }
-        onNodeWithTag(UiTestTag.LiveVoiceButton.value).assertDoesNotExist()
-    }
-
-    @Test
     fun runtimeButtonTogglesOpenPanelAndReflectsItsVisibility() = runComposeUiTest {
         var visible by mutableStateOf(true)
         setContent {
@@ -394,7 +367,7 @@ class ComposerPanelTest {
         setContent {
             GromozekaTheme(density = density) {
                 Box(Modifier.width(width.dp)) {
-                    TestMessageInput("draft", {}, voiceAvailable = voiceAvailable, showLive = true,
+                    TestMessageInput("draft", {}, voiceAvailable = voiceAvailable,
                         instructions = MessageInstructionGroup.defaults(), onInsertLocation = {},
                         platform = if (density == UiDensity.TOUCH) ClientPlatform.WEB_TOUCH else ClientPlatform.WEB_DESKTOP)
                 }
@@ -410,7 +383,7 @@ class ComposerPanelTest {
         if (width < 600) assertTrue(sendFrame.top >= editorBottom, "Narrow controls belong below the editor")
         val controlBottom = if (width < 600) sendFrame.bottom else editorBottom
         val tags = mutableListOf("composer-more-actions", UiTestTag.PttButton.value, UiTestTag.SendButton.value, "composer-instruction:write_access")
-        if (width >= 600) tags += listOf(UiTestTag.LiveVoiceButton.value, "composer-location")
+        if (width >= 600) tags += "composer-location"
         if (width >= 600 && density == UiDensity.TOUCH) tags += "composer-hide-keyboard"
         for (tag in tags) {
             val button = onNodeWithTag(tag)
@@ -422,29 +395,6 @@ class ComposerPanelTest {
             onNodeWithTag("voice-send-mode").assertWidthIsEqualTo(controlSize)
                 .assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.Text))
         }
-    }
-
-    @Test
-    fun unavailableLiveIsHiddenOnDesktopButActiveSessionCanStillBeStopped() = verifyUnavailableLive(880)
-
-    @Test
-    fun unavailableLiveIsAbsentFromMobileMenuButActiveSessionCanStillBeStopped() = verifyUnavailableLive(390)
-
-    private fun verifyUnavailableLive(width: Int) = runComposeUiTest {
-        var state by mutableStateOf(LiveVoiceInputState.IDLE)
-        setContent {
-            GromozekaTheme {
-                Box(Modifier.width(width.dp)) {
-                    TestMessageInput("", {}, showLive = true, liveState = state, liveUnavailableReason = "No transcription provider")
-                }
-            }
-        }
-        onNodeWithTag(UiTestTag.LiveVoiceButton.value).assertDoesNotExist()
-        onNodeWithTag("composer-more-actions").performClick()
-        onNodeWithTag(UiTestTag.LiveVoiceButton.value).assertDoesNotExist()
-        onNodeWithTag("composer-attach-file").performClick() // fake callback, also dismisses the menu
-        runOnIdle { state = LiveVoiceInputState.LISTENING }
-        onNodeWithTag(UiTestTag.LiveVoiceButton.value).assertIsDisplayed().assertIsEnabled()
     }
 
     @Test

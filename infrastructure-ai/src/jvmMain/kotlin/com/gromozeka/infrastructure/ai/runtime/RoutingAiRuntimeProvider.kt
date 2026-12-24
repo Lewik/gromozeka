@@ -13,6 +13,7 @@ import com.gromozeka.domain.model.ai.AI_REPLAY_THREAD_METADATA_KEY
 import com.gromozeka.domain.model.ai.nativeCompactionProvider
 import com.gromozeka.domain.model.ai.projectedMessages
 import com.gromozeka.domain.model.ai.originalCollaborationMessages
+import com.gromozeka.domain.model.ai.withMessageAuthorRuntimeContexts
 import kotlinx.coroutines.flow.map
 import com.gromozeka.domain.service.AiRuntime
 import com.gromozeka.domain.service.DirectAiRuntimeProvider
@@ -90,8 +91,9 @@ class AiInputValidatingRuntime(
     private fun validatedRequest(request: AiRuntimeRequest): AiRuntimeRequest {
         val prepared = prepare(request)
         AiRuntimeInputValidator.requireSupported(runtime, prepared.messages)
-        return if (runtime.connection.kind == AiConnection.Kind.CLAUDE_CODE)
-            request.copy(messages = request.originalCollaborationMessages()) else prepared
+        return if (runtime.connection.kind == AiConnection.Kind.CLAUDE_CODE) {
+            request.copy(messages = request.originalCollaborationMessages().withMessageAuthorRuntimeContexts())
+        } else prepared
     }
 
     private fun prepare(request: AiRuntimeRequest): AiRuntimeRequest = request.copy(

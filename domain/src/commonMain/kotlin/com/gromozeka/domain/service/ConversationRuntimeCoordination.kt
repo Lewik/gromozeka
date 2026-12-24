@@ -84,6 +84,7 @@ data class ConversationRuntimeTask(
         data class AgentInvocation(
             val userMessage: Conversation.Message,
             val agentDefinitionId: AgentDefinition.Id,
+            val expectedThreadId: Conversation.Thread.Id? = null,
         ) : Payload
 
         @Serializable

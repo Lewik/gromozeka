@@ -5,6 +5,7 @@ import com.gromozeka.domain.model.PersonalAccessToken
 import com.gromozeka.domain.model.User
 import com.gromozeka.domain.model.UserIdentity
 import com.gromozeka.domain.model.UserSession
+import com.gromozeka.domain.model.VoiceSpeakerBindingResult
 import kotlin.time.Instant
 
 interface IdentityRepository {
@@ -16,6 +17,13 @@ interface IdentityRepository {
     suspend fun createUser(user: User, credential: LocalPasswordCredential? = null): User
     suspend fun findUserByIdentityKey(key: String): User?
     suspend fun observeTelegramIdentity(identity: UserIdentity.Telegram, now: Instant): User
+    suspend fun observeVoiceSpeakerIdentity(identity: UserIdentity.VoiceSpeaker, now: Instant): User
+    suspend fun bindVoiceSpeakerIdentity(
+        identity: UserIdentity.VoiceSpeaker,
+        expectedOwnerId: User.Id,
+        targetUserId: User.Id,
+        now: Instant,
+    ): VoiceSpeakerBindingResult
     suspend fun updateUser(user: User): User
     suspend fun findPasswordCredential(userId: User.Id): LocalPasswordCredential?
     suspend fun updatePasswordCredential(credential: LocalPasswordCredential)

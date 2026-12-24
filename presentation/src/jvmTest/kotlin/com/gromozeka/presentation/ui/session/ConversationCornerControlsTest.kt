@@ -9,8 +9,6 @@ import androidx.compose.ui.unit.dp
 import com.gromozeka.domain.model.MessageDelivery
 import com.gromozeka.domain.model.MessageInstructionGroup
 import com.gromozeka.domain.model.UserDeviceSettings
-import com.gromozeka.presentation.services.LiveVoiceInputState
-import com.gromozeka.presentation.services.NoOpLiveVoiceInputService
 import com.gromozeka.presentation.services.NoOpPttEventHandler
 import com.gromozeka.presentation.services.PttState
 import com.gromozeka.presentation.ui.GromozekaTheme
@@ -64,10 +62,6 @@ class ConversationCornerControlsTest {
                         pendingMessagesCount = 0,
                         messageDeliveryMode = MessageDelivery.STEER,
                         onSendMessage = {},
-                        showLiveControl = true,
-                        liveVoiceInputService = NoOpLiveVoiceInputService(),
-                        liveVoiceInputState = LiveVoiceInputState.IDLE,
-                        liveVoiceInputUnavailableReason = "Unavailable in test",
                     )
                 }
             }
@@ -80,9 +74,9 @@ class ConversationCornerControlsTest {
         assertEquals(previous.right, next.left)
 
         onNodeWithTag("corner-controls-left-rail").assertWidthIsEqualTo(NavigationControlDefaults.size)
-            .assertHeightIsEqualTo(240.dp)
+            .assertHeightIsEqualTo(NavigationControlDefaults.size * 4)
         onNodeWithTag("corner-controls-left-recording-indicator", useUnmergedTree = true).assertExists()
-        val rail = listOf("ptt", "voice-mode", "permission", "send", "live")
+        val rail = listOf("ptt", "voice-mode", "permission", "send")
             .map { cellBounds("corner-controls-left-$it") }
         rail.zipWithNext().forEach { (upper, lower) -> assertEquals(upper.bottom, lower.top) }
     }

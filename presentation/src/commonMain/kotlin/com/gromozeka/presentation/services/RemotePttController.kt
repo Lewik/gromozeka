@@ -17,10 +17,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -46,28 +44,29 @@ class RemotePttController(
     override val target: StateFlow<VoiceInputTarget?> = _target
     private val _state = MutableStateFlow(PttState.IDLE)
     private val _statusMessage = MutableStateFlow<LocalizedText?>(null)
-    private val _unavailableReason = MutableStateFlow<LocalizedText?>(localizedText("voice.checkingAvailability"))
     private val _microphonePermissionRequired = MutableStateFlow(false)
+    private val availability = FeatureAvailabilityMonitor(
+        initialValue = Unit,
+        initialUnavailableReason = localizedText("voice.checkingAvailability"),
+        failureText = { error -> localizedText("voice.availabilityFailed", "error" to error.localizedText()) },
+    ) {
+        FeatureAvailability(Unit, currentUnavailableReason())
+    }
     private var speculativeCaptureLifecycle: SpeculativeCaptureLifecycle? = null
     private var captureLifecycle: CaptureLifecycle? = null
 
     override val state: StateFlow<PttState> = _state
     override val statusMessage: StateFlow<LocalizedText?> = _statusMessage
-    override val unavailableReason: StateFlow<LocalizedText?> = _unavailableReason
+    override val unavailableReason: StateFlow<LocalizedText?> = availability.unavailableReason
 
     init {
         scope.launch {
-            while (isActive) {
-                if (_state.value == PttState.IDLE) {
-                    refreshAvailability()
-                }
-                delay(AVAILABILITY_REFRESH_MILLIS)
-            }
+            availability.observe(shouldRefresh = { _state.value == PttState.IDLE })
         }
     }
 
     override val canRecord: Boolean
-        get() = _state.value == PttState.IDLE && _unavailableReason.value == null &&
+        get() = _state.value == PttState.IDLE && availability.unavailableReason.value == null &&
             settingsService.userProfile.speechSettings.speechToText.enabled
 
     override val microphonePermissionRequired: Boolean
@@ -85,12 +84,15 @@ class RemotePttController(
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Throwable) {
-                reportError(localizedText("voice.availabilityFailed", "error" to error.localizedText()))
+                val message = localizedText("voice.availabilityFailed", "error" to error.localizedText())
+                availability.markUnavailable(message)
+                reportError(message)
                 return
             }
             if (!granted) {
-                _unavailableReason.value = localizedText("client.voice.microphoneDenied")
-                reportError(localizedText("client.voice.microphoneDenied"))
+                val message = localizedText("client.voice.microphoneDenied")
+                availability.markUnavailable(message)
+                reportError(message)
                 return
             }
             refreshAvailability()
@@ -822,22 +824,14 @@ class RemotePttController(
         uiFeedbackController.notifyError()
     }
 
-    private suspend fun refreshAvailability(source: SpeechAudioSource): LocalizedText? {
-        val reason = when (source) {
+    private suspend fun currentUnavailableReason(): LocalizedText? =
+        when (settingsService.userProfile.speechSettings.speechToText.audioSource) {
             SpeechAudioSource.CurrentClient -> currentClientUnavailableReason()
             is SpeechAudioSource.WorkerInput -> {
                 _microphonePermissionRequired.value = false
-                runCatching {
-                    audioTranscriptionService.captureUnavailableReason()?.localizedText()
-                }.getOrElse { error ->
-                    if (error is CancellationException) throw error
-                    localizedText("voice.availabilityFailed", "error" to error.localizedText())
-                }
+                audioTranscriptionService.captureUnavailableReason()?.localizedText()
             }
         }
-        _unavailableReason.value = reason
-        return reason
-    }
 
     private suspend fun currentClientUnavailableReason(): LocalizedText? {
         streamingDictationService.unavailableReason?.let {
@@ -869,7 +863,7 @@ class RemotePttController(
     }
 
     private suspend fun refreshAvailability(): LocalizedText? =
-        refreshAvailability(settingsService.userProfile.speechSettings.speechToText.audioSource)
+        availability.refreshNow().unavailableReason
 
     private class PttAudioSuppression(val muteSystemAudio: Boolean) {
         val mutex = Mutex()
@@ -1007,7 +1001,6 @@ class RemotePttController(
     )
 
     private companion object {
-        const val AVAILABILITY_REFRESH_MILLIS = 5_000L
         const val SUPPRESSION_OPERATION_TIMEOUT_MILLIS = 5_000L
         const val SPECULATIVE_SETUP_TIMEOUT_MILLIS = 15_000L
         const val PREPARATION_TIMEOUT_MILLIS = 15_000L

@@ -195,6 +195,7 @@ private fun SecurityAuditEvent.Action.displayName(translation: Translation): Str
             SecurityAuditEvent.Action.USER_CREATED -> "security.audit.action.userCreated"
             SecurityAuditEvent.Action.USER_PASSWORD_RESET -> "security.audit.action.userPasswordReset"
             SecurityAuditEvent.Action.USER_UPDATED -> "security.audit.action.userUpdated"
+            SecurityAuditEvent.Action.VOICE_SPEAKER_BOUND -> "security.audit.action.voiceSpeakerBound"
             SecurityAuditEvent.Action.WORKER_ENROLLED -> "security.audit.action.workerEnrolled"
             SecurityAuditEvent.Action.WORKER_ENROLLMENT_CREATED -> "security.audit.action.workerEnrollmentCreated"
             SecurityAuditEvent.Action.WORKER_PROJECT_GRANT_REMOVED -> "security.audit.action.workerProjectGrantRemoved"

@@ -5,7 +5,7 @@ import com.gromozeka.client.RemoteConnectionState
 import com.gromozeka.client.RemoteClientPresentationService
 import com.gromozeka.client.RemoteDistributionService
 import com.gromozeka.client.RemoteDeviceConnectionClient
-import com.gromozeka.client.RemoteLiveTranslationService
+import com.gromozeka.client.RemoteTextTranslationService
 import com.gromozeka.client.RemoteRealtimeTranscriptionService
 import com.gromozeka.client.RemoteMemoryActionItemService
 import com.gromozeka.client.RemoteMcpServerService
@@ -32,7 +32,6 @@ import com.gromozeka.domain.service.WorkerCatalogService
 import com.gromozeka.presentation.services.GlobalHotkeyController
 import com.gromozeka.presentation.services.ClientPcmAudioStreamer
 import com.gromozeka.presentation.services.ClientSideSpeechToTextService
-import com.gromozeka.presentation.services.LiveVoiceInputService
 import com.gromozeka.presentation.services.OllamaModelService
 import com.gromozeka.presentation.services.OpenAiSiwcSignInService
 import com.gromozeka.presentation.services.PttEventHandler
@@ -79,14 +78,14 @@ data class AppComponents(
     val userDirectoryService: RemoteUserDirectoryService,
     val projectMembershipService: RemoteProjectMembershipService,
     val realtimeTranscriptionService: RemoteRealtimeTranscriptionService,
-    val liveTranslationService: RemoteLiveTranslationService,
+    val textTranslationService: RemoteTextTranslationService,
+    val threadVoiceService: com.gromozeka.client.ThreadVoiceClient,
     val clientSideSpeechToTextService: ClientSideSpeechToTextService,
     val pcmAudioStreamer: ClientPcmAudioStreamer,
     val globalHotkeyController: GlobalHotkeyController,
     val pttEventRouter: PttEventHandler,
     val pttService: PttRecordingService,
     val voiceInputDelivery: com.gromozeka.presentation.services.VoiceInputDelivery,
-    val liveVoiceInputService: LiveVoiceInputService,
     val uiFeedbackController: UiFeedbackController,
     val uiStateService: UIStateService,
     val translationService: TranslationService,

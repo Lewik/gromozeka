@@ -14,7 +14,6 @@ import com.gromozeka.presentation.services.ClientSideSpeechToTextService
 import com.gromozeka.presentation.services.ClientStreamingDictationService
 import com.gromozeka.presentation.services.ClientFeedbackService
 import com.gromozeka.presentation.services.GlobalHotkeyController
-import com.gromozeka.presentation.services.LiveVoiceInputController
 import com.gromozeka.presentation.services.NoOpGlobalHotkeyController
 import com.gromozeka.presentation.services.NoOpClientAudioPlayer
 import com.gromozeka.presentation.services.NoOpClientAudioRecorder
@@ -178,16 +177,6 @@ suspend fun createRemoteAppComponents(
         voiceInputDelivery = voiceInputDelivery,
         scope = scope
     )
-    val liveVoiceInputController = LiveVoiceInputController(
-        voiceInputDelivery = voiceInputDelivery,
-        audioRecorder = audioRecorder,
-        audioTranscriptionService = remoteServices.audioTranscriptionService,
-        liveVoiceProviderVadService = remoteServices.liveVoiceProviderVadService,
-        clientSideSpeechToTextService = clientSideSpeechToTextService,
-        ttsQueue = ttsQueue,
-        settingsService = remoteServices.settingsService,
-        scope = scope,
-    )
     val assistantAudioPresentationService = AssistantAudioPresentationService(
         clientPresentationService = remoteServices.clientPresentationService,
         ttsQueueService = ttsQueue,
@@ -235,14 +224,14 @@ suspend fun createRemoteAppComponents(
             userDirectoryService = remoteServices.userDirectoryService,
             projectMembershipService = remoteServices.projectMembershipService,
             realtimeTranscriptionService = remoteServices.realtimeTranscriptionService,
-            liveTranslationService = remoteServices.liveTranslationService,
+            textTranslationService = remoteServices.textTranslationService,
+            threadVoiceService = remoteServices.threadVoiceService,
             clientSideSpeechToTextService = clientSideSpeechToTextService,
             pcmAudioStreamer = pcmAudioStreamer,
             globalHotkeyController = globalHotkeyController,
             pttEventRouter = pttController,
             pttService = pttController,
             voiceInputDelivery = voiceInputDelivery,
-            liveVoiceInputService = liveVoiceInputController,
             uiFeedbackController = uiFeedbackController,
             uiStateService = uiStateService,
             translationService = translationService,
@@ -308,7 +297,6 @@ class RemoteAppComponents(
         runCatching { components.uiStateService.forceSave() }
         runCatching { components.uiStateService.disableAutoSave() }
         runCatching { components.globalHotkeyController.cleanup() }
-        runCatching { components.liveVoiceInputService.shutdown() }
         runCatching { assistantAudioPresentationService.shutdown() }
         runCatching { clientFeedbackService.shutdown() }
         runCatching { components.ttsQueueService.shutdown() }

@@ -5,6 +5,9 @@ import com.gromozeka.domain.tool.AiToolCallbackContributor
 import com.gromozeka.domain.tool.AiToolAccessPolicy
 
 import com.gromozeka.domain.model.User
+import com.gromozeka.domain.model.UserIdentity
+import com.gromozeka.domain.model.VoiceSpeakerBinding
+import com.gromozeka.domain.model.VoiceSpeakerBindingResult
 import com.gromozeka.domain.model.SecurityAuditEvent
 import com.gromozeka.domain.service.SecurityAuditService
 import com.gromozeka.domain.service.UserAdministrationService
@@ -37,6 +40,70 @@ internal class IdentityToolContributor(
                         userDirectoryService.listActive(),
                     )
                 )
+            }
+        },
+        toolFactory.create(CONTROL_TOOL_SOURCE,
+            name = "grz_voice_speaker_list",
+            description = "List diarized voice speaker identities and their current Runtime users. This is stored identity state, not a live voice-session status check.",
+            readOnly = true,
+            idempotent = true,
+            accessPolicy = AiToolAccessPolicy.SERVER_OWNER,
+        ) {
+            buildJsonObject {
+                put(
+                    "speakers",
+                    serverToolJson.encodeToJsonElement(
+                        ListSerializer(VoiceSpeakerBinding.serializer()),
+                        userAdministrationService.listVoiceSpeakers(user),
+                    ),
+                )
+            }
+        },
+        toolFactory.create(CONTROL_TOOL_SOURCE,
+            name = "grz_voice_speaker_bind",
+            description = "Bind one diarized voice speaker identity to an existing active Runtime user. expectedOwnerUserId fences concurrent or stale decisions. A repeated successful binding is idempotent.",
+            inputSchema = ServerToolSchemas.objectSchema(
+                properties = mapOf(
+                    "voiceSessionId" to ServerToolSchemas.string("Voice session id from grz_voice_speaker_list."),
+                    "speakerId" to ServerToolSchemas.string("Provider speaker id from grz_voice_speaker_list."),
+                    "expectedOwnerUserId" to ServerToolSchemas.string("Current owner user id observed in grz_voice_speaker_list."),
+                    "targetUserId" to ServerToolSchemas.string("Existing active Runtime user id from grz_user_directory."),
+                ),
+                required = listOf("voiceSessionId", "speakerId", "expectedOwnerUserId", "targetUserId"),
+            ),
+            readOnly = false,
+            idempotent = true,
+            accessPolicy = AiToolAccessPolicy.SERVER_OWNER,
+        ) { input ->
+            when (val result = userAdministrationService.bindVoiceSpeaker(
+                actor = user,
+                identity = UserIdentity.VoiceSpeaker(
+                    voiceSessionId = input.requiredString("voiceSessionId"),
+                    speakerId = input.requiredString("speakerId"),
+                ),
+                expectedOwnerId = User.Id(input.requiredString("expectedOwnerUserId")),
+                targetUserId = User.Id(input.requiredString("targetUserId")),
+            )) {
+                is VoiceSpeakerBindingResult.Bound -> buildJsonObject {
+                    put("status", "BOUND")
+                    put("changed", result.changed)
+                    put("previousOwnerUserId", result.previousOwnerId.value)
+                    put("user", serverToolJson.encodeToJsonElement(User.serializer(), result.user))
+                }
+                is VoiceSpeakerBindingResult.Conflict -> buildJsonObject {
+                    put("status", "CONFLICT")
+                    put("currentOwner", serverToolJson.encodeToJsonElement(User.serializer(), result.currentOwner))
+                }
+                VoiceSpeakerBindingResult.IdentityNotFound -> buildJsonObject {
+                    put("status", "IDENTITY_NOT_FOUND")
+                }
+                VoiceSpeakerBindingResult.TargetUserNotFound -> buildJsonObject {
+                    put("status", "TARGET_USER_NOT_FOUND")
+                }
+                is VoiceSpeakerBindingResult.TargetUserInactive -> buildJsonObject {
+                    put("status", "TARGET_USER_INACTIVE")
+                    put("targetUser", serverToolJson.encodeToJsonElement(User.serializer(), result.targetUser))
+                }
             }
         },
         toolFactory.create(CONTROL_TOOL_SOURCE,

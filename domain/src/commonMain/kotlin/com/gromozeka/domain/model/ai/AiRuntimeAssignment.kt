@@ -155,12 +155,12 @@ data class AiRuntimeAssignment(
         REALTIME_TRANSCRIPTION(
             requiredCapabilities = setOf(AiModelCapability.REALTIME_TRANSCRIPTION),
             displayName = "Realtime transcription",
-            description = "Streaming speech recognition used by dictation and the Live tab.",
+            description = "Streaming speech recognition used by realtime dictation and thread voice.",
         ),
-        LIVE_TRANSLATION(
+        TEXT_TRANSLATION(
             requiredCapabilities = setOf(AiModelCapability.TEXT_GENERATION, AiModelCapability.STRUCTURED_OUTPUT),
-            displayName = "Live translation",
-            description = "Contextual text translation for the separate Live tab.",
+            displayName = "Text translation",
+            description = "On-demand contextual translation for conversation messages.",
             assignmentOptional = true,
         ),
         SPEECH_TO_TEXT(

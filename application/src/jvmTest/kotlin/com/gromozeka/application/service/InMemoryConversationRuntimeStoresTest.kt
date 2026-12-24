@@ -3,6 +3,9 @@ package com.gromozeka.application.service
 import com.gromozeka.domain.model.BinaryContent
 import com.gromozeka.domain.model.AgentDefinition
 import com.gromozeka.domain.model.Conversation
+import com.gromozeka.domain.model.MessageDelivery
+import com.gromozeka.domain.model.ThreadVoiceSession
+import com.gromozeka.domain.model.User
 import com.gromozeka.domain.model.WorkspaceMount
 import com.gromozeka.domain.model.memory.MemoryRun
 import com.gromozeka.domain.service.ConversationExecutionState
@@ -33,6 +36,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlin.time.Clock
 import kotlin.time.Instant
 import kotlin.test.Test
@@ -210,6 +215,47 @@ class InMemoryConversationRuntimeStoresTest {
             ).map { it.id },
         )
         assertNull(coordinator.claimAsEligibleWorker(steering, worker("worker-2")))
+    }
+
+    @Test
+    fun `voice finals remain separate active insertions even when the speaker is the session owner`() = runBlocking {
+        val coordinator = InMemoryConversationRuntimeCoordinator()
+        val active = task("active-message", QueuedMessagePlacement.END_OF_TURN)
+        val owner = User.Id("owner")
+        fun voice(id: String): ConversationRuntimeTask {
+            val base = task(id, QueuedMessagePlacement.END_OF_TURN)
+            val invocation = base.requireAgentInvocation()
+            return base.copy(
+                actorUserId = owner,
+                payload = invocation.copy(
+                    userMessage = invocation.userMessage.copy(
+                        author = Conversation.Message.Author.User(owner, "Owner", "voice:7:voice-1:1"),
+                        providerMetadata = JsonObject(mapOf(
+                            ThreadVoiceSession.METADATA_SESSION_ID to JsonPrimitive("voice-1"),
+                        )),
+                    ),
+                ),
+            )
+        }
+        val first = voice("voice-1")
+        val second = voice("voice-2")
+        val worker = worker("worker-1")
+
+        assertTrue(coordinator.submit(active))
+        assertEquals(active, coordinator.claimAsEligibleWorker(active, worker))
+        assertTrue(coordinator.submitMessage(first, MessageDelivery.STEER))
+        assertTrue(coordinator.submitMessage(second, MessageDelivery.STEER))
+
+        assertEquals(
+            listOf(first.id),
+            coordinator.claimActiveInsertions(
+                conversationId,
+                active.id,
+                executor(worker),
+                QueuedMessagePlacement.AFTER_TOOL_RESULT,
+            ).map { it.id },
+        )
+        assertEquals(listOf(second.id), coordinator.listPending(conversationId).map { it.id })
     }
 
     @Test
