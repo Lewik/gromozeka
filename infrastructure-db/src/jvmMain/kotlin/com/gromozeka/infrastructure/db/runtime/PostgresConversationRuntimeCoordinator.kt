@@ -165,7 +165,7 @@ class PostgresConversationRuntimeCoordinator(
 
     private fun Connection.requireCurrentSubmissionThread(task: ConversationRuntimeTask) {
         val expected = (task.payload as? ConversationRuntimeTask.Payload.AgentInvocation)?.expectedThreadId ?: return
-        // A prepared compaction takes the same Runtime row lock before switching the conversation thread.
+        // Automatic compaction takes the same Runtime row lock before switching the conversation thread.
         val current = prepareStatement("SELECT current_thread_id FROM conversations WHERE id = ?").use { statement ->
             statement.setString(1, task.conversationId.value)
             statement.executeQuery().use { rows ->

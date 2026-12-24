@@ -3,6 +3,7 @@ package com.gromozeka.infrastructure.db.persistence
 import com.gromozeka.domain.model.CompactionMessageHeader
 import com.gromozeka.domain.model.ToolSequenceFacts
 import com.gromozeka.domain.model.Conversation
+import com.gromozeka.domain.model.Conversation.Message.ContentItem.ContextCompactionResult
 import com.gromozeka.domain.repository.ConversationCompactionRepository
 import com.gromozeka.infrastructure.db.persistence.tables.Conversations
 import com.gromozeka.infrastructure.db.persistence.tables.Messages
@@ -48,27 +49,39 @@ class ExposedConversationCompactionRepository(
         require(compactionMessages.drop(1).all { it.role == Conversation.Message.Role.RUNTIME }) {
             "Only Runtime continuation messages may follow a compaction checkpoint"
         }
-        // Lock Runtime before Conversation, matching collaboration's admission order.
-        // Stop and COW publication have one linearization point, not a check-then-write race.
-        val preparedState = if (preparedCompactionId != null) {
-            require(preparedCompactionId == compactionMessage.id.value)
-            val state = TransactionManager.current().exec(
+        val checkpoint = compactionMessage.content.singleOrNull() as? ContextCompactionResult
+            ?: error("Compaction commit requires exactly one checkpoint in the first message")
+        val automatic = when (checkpoint.origin) {
+            ContextCompactionResult.Origin.GROMOZEKA_POLICY,
+            ContextCompactionResult.Origin.PROVIDER_AUTO,
+            -> true
+            ContextCompactionResult.Origin.USER_REQUESTED,
+            ContextCompactionResult.Origin.RUNTIME_MIGRATION,
+            -> false
+        }
+        // Voice admission locks Runtime before reading the thread. Keep the same lock
+        // through publication of both the automatic branch switch and its rebound tasks.
+        val scheduling = if (automatic) {
+            TransactionManager.current().exec(
                 "SELECT scheduling::text FROM conversation_runtime_records WHERE conversation_id = ? FOR UPDATE",
                 listOf(TextColumnType() to compactionMessage.conversationId.value),
             ) { rows -> if (rows.next()) json.decodeFromString<ConversationRuntimeSchedulingState>(rows.getString(1)) else null }
                 ?: return@dbQuery false
-            val prepared = state.proactiveCompaction
-            if (prepared?.id != preparedCompactionId || prepared.status != ProactiveCompaction.Status.READY) return@dbQuery false
+        } else null
+        val preparation = preparedCompactionId?.let { id ->
+            require(id == compactionMessage.id.value)
+            val state = checkNotNull(scheduling) { "Prepared compaction must be automatic" }
+            val prepared = state.proactiveCompaction?.takeIf { it.id == id && it.status == ProactiveCompaction.Status.READY }
+                ?: return@dbQuery false
             val captured = requireNotNull(prepared.checkpoint).compactions().single()
-            val actual = compactionMessage.compactions().single()
-            check(captured.payload == actual.payload && captured.sourceMessageIds == actual.sourceMessageIds &&
-                captured.sourceBoundaryMessageId == actual.sourceBoundaryMessageId && captured.coverage == actual.coverage &&
-                captured.strategy == actual.strategy && captured.origin == actual.origin && captured.providerScope == actual.providerScope &&
-                captured.continuationState == actual.continuationState) {
+            check(captured.payload == checkpoint.payload && captured.sourceMessageIds == checkpoint.sourceMessageIds &&
+                captured.sourceBoundaryMessageId == checkpoint.sourceBoundaryMessageId && captured.coverage == checkpoint.coverage &&
+                captured.strategy == checkpoint.strategy && captured.origin == checkpoint.origin && captured.providerScope == checkpoint.providerScope &&
+                captured.continuationState == checkpoint.continuationState) {
                 "Prepared checkpoint does not match the committed compaction"
             }
-            state
-        } else null
+            prepared
+        }
         require(newThread.conversationId == compactionMessage.conversationId && newThread.originalThread == expectedThreadId) {
             "Compaction thread must derive from the captured conversation history"
         }
@@ -142,9 +155,11 @@ class ExposedConversationCompactionRepository(
             this[ThreadMessages.messageId] = indexed.value.id.value
             this[ThreadMessages.position] = anchor + indexed.index + 1
         }
-        if (preparedState != null) {
-            val prepared = requireNotNull(preparedState.proactiveCompaction)
-            val completed = preparedState.commitPreparedCompaction(prepared, newThread).finishIfIdle().state
+        val completed = scheduling?.let { state ->
+            if (preparation == null) state.rebindVoiceInputsAfterAutomaticCompaction(expectedThreadId, newThread)
+            else state.commitPreparedCompaction(preparation, newThread).finishIfIdle().state
+        }
+        if (completed != null && completed != scheduling) {
             val ready = completed.readyWorkItem()
             val readiness = if (ready == null) "ready_task_id = NULL, ready_at = NULL" else "ready_task_id = ?, ready_at = ?::timestamptz"
             TransactionManager.current().exec(

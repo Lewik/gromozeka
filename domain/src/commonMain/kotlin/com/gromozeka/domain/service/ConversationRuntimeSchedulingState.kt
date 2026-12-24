@@ -118,27 +118,33 @@ data class ConversationRuntimeSchedulingState(
         targetThread: Conversation.Thread,
     ): ConversationRuntimeSchedulingState {
         check(expected.status == ProactiveCompaction.Status.READY) { "Only a ready preparation may be committed" }
-        check(targetThread.conversationId == conversationId && targetThread.originalThread == expected.threadId &&
-            targetThread.id != expected.threadId) {
-            "Prepared compaction must replace its captured thread"
-        }
         val completion = updateProactiveCompaction(expected, expected.copy(
             status = ProactiveCompaction.Status.APPLIED,
             checkpoint = null,
             updatedAt = targetThread.createdAt,
         ))
         check(completion.result) { "Prepared compaction is no longer current" }
+        return completion.state.rebindVoiceInputsAfterAutomaticCompaction(expected.threadId, targetThread)
+    }
+
+    fun rebindVoiceInputsAfterAutomaticCompaction(
+        sourceThreadId: Conversation.Thread.Id,
+        targetThread: Conversation.Thread,
+    ): ConversationRuntimeSchedulingState {
+        check(targetThread.conversationId == conversationId && targetThread.originalThread == sourceThreadId &&
+            targetThread.id != sourceThreadId) {
+            "Automatic compaction must replace its source thread"
+        }
 
         fun rebindVoiceInput(task: ConversationRuntimeTask): ConversationRuntimeTask {
             val invocation = task.payload as? ConversationRuntimeTask.Payload.AgentInvocation ?: return task
-            if (invocation.expectedThreadId != expected.threadId || !task.isThreadVoiceMessage()) return task
+            if (invocation.expectedThreadId != sourceThreadId || !task.isThreadVoiceMessage()) return task
             return task.copy(payload = invocation.copy(expectedThreadId = targetThread.id))
         }
 
-        val applied = completion.state
-        return applied.copy(
-            pendingTasks = applied.pendingTasks.map(::rebindVoiceInput),
-            activeInsertions = applied.activeInsertions.map(::rebindVoiceInput),
+        return copy(
+            pendingTasks = pendingTasks.map(::rebindVoiceInput),
+            activeInsertions = activeInsertions.map(::rebindVoiceInput),
         )
     }
 

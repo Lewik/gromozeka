@@ -103,6 +103,11 @@ prevent stale application. No synthetic user continuation is written or emitted.
 Credentials are not stored in preparation receipts; scope fingerprints are hashes, and public
 Runtime snapshots expose status, not prepared content.
 
+An automatic compaction moves accepted Thread Voice tasks to the replacement thread
+in the same transaction, whether the checkpoint was prepared, generated at the threshold,
+or returned by the provider during a response. Manual branch changes do not move these tasks.
+New voice segments still have to match the original thread of their session.
+
 At the threshold, a running preparation is awaited rather than duplicated. A
 confirmed preparation failure allows one ordinary compact of the current history.
 After an applied compact, only an exact target-provider `PROVIDER_COUNT` may stop a
