@@ -53,6 +53,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
@@ -211,6 +212,51 @@ class RemoteRealtimeServicesTransportTest {
                 assertEquals(segment, (session.channel.receive() as ThreadVoiceSegmentFinalizedEvent).segment)
                 client.cancelThreadVoiceSession(sessionId)
                 canceled.await()
+            }
+        } finally {
+            client.close()
+            owner.cancelAndJoin()
+        }
+    }
+
+    @Test
+    fun `canceling thread voice start before the response cancels only that session`() = testApplication {
+        val started = CompletableDeferred<ThreadVoiceSession.Id>()
+        val canceled = CompletableDeferred<ThreadVoiceSession.Id>()
+        val sessionId = ThreadVoiceSession.Id("thread-voice-pending")
+        application {
+            install(WebSockets)
+            routing { webSocket("/ws") {
+                incoming.receive()
+                val start = incoming.receive().envelope().payload as StartThreadVoiceSessionRequest
+                started.complete(start.sessionId)
+                val cancel = incoming.receive().envelope().payload as CancelThreadVoiceSessionCommand
+                canceled.complete(cancel.sessionId)
+
+                val next = incoming.receive().envelope()
+                assertEquals(GetSettingsRequest, next.payload)
+                sendPayload(next.id, ErrorResponse(message = "Original socket still open"))
+            } }
+        }
+        val owner = SupervisorJob()
+        val client = GromozekaWsClient(
+            url = "ws://localhost/ws",
+            httpClient = createClient { install(ClientWebSockets) },
+            scope = CoroutineScope(owner + Dispatchers.Unconfined),
+            clientInstanceId = ClientInstanceId("thread-voice-pending-cancel"),
+            clientPlatform = RemoteClientPlatform.DESKTOP,
+        )
+        try {
+            withTimeout(10_000) {
+                val starting = launch {
+                    RemoteThreadVoiceService(client).start(StartThreadVoiceSessionRequest(
+                        sessionId, Conversation.Id("conversation-1"), Conversation.Thread.Id("thread-1"), AgentDefinition.Id("agent-1"),
+                    ))
+                }
+                assertEquals(sessionId, started.await())
+                starting.cancelAndJoin()
+                assertEquals(sessionId, canceled.await())
+                assertEquals("Original socket still open", (client.request(GetSettingsRequest) as ErrorResponse).message)
             }
         } finally {
             client.close()

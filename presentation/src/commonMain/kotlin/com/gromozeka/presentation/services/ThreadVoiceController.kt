@@ -24,6 +24,7 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -69,15 +70,17 @@ class ThreadVoiceController(
         refreshIntervalMillis = availabilityRefreshMillis,
         failureText = { error -> localizedText("voice.availabilityFailed", "error" to error.localizedText()) },
     ) { previousInputs ->
-        val localReason = audioStreamer.unavailableReason
-        if (localReason != null) {
-            FeatureAvailability(previousInputs, localReason)
-        } else {
-            FeatureAvailability(
-                value = audioStreamer.availableAudioInputs(),
-                unavailableReason = client.availability().unavailableReason?.localizedText(),
-            )
-        }
+        withTimeoutOrNull(AVAILABILITY_TIMEOUT_MILLIS) {
+            val localReason = audioStreamer.unavailableReason
+            if (localReason != null) {
+                FeatureAvailability(previousInputs, localReason)
+            } else {
+                FeatureAvailability(
+                    value = audioStreamer.availableAudioInputs(),
+                    unavailableReason = client.availability().unavailableReason?.localizedText(),
+                )
+            }
+        } ?: error("Thread voice availability check timed out")
     }
     val state: StateFlow<ThreadVoiceControllerState> = mutableState.asStateFlow()
     private var starting: Starting? = null
@@ -94,16 +97,15 @@ class ThreadVoiceController(
     }
 
     private fun applyAvailability(observed: FeatureAvailability<List<AudioInput>>) {
-        mutableState.value = mutableState.value.copy(
-            audioInputs = observed.value,
-            unavailableReason = observed.unavailableReason,
-        )
+        mutableState.update { it.copy(audioInputs = observed.value, unavailableReason = observed.unavailableReason) }
     }
 
     suspend fun start(target: ThreadVoiceTarget, languages: List<String>) {
         val preparation = lifecycle.withLock {
             check(starting == null && active == null) { "A thread voice session is already active" }
-            Starting(ThreadVoiceSession.Id(uuid7())).also {
+            Starting(ThreadVoiceSession.Id(uuid7()), scope) { attempt ->
+                prepare(attempt, target, languages)
+            }.also {
                 starting = it
                 mutableState.value = mutableState.value.copy(
                     phase = ThreadVoicePhase.STARTING,
@@ -114,20 +116,11 @@ class ThreadVoiceController(
                 )
             }
         }
-        val preparationJob = scope.launch {
-            prepare(preparation, target, languages)
-        }
-        preparationJob.invokeOnCompletion { error ->
-            if (error != null && !preparation.completion.isCompleted) {
-                preparation.completion.completeExceptionally(error)
-            }
-        }
         try {
+            preparation.job.start()
             preparation.completion.await()
         } catch (cancelled: CancellationException) {
-            withContext(NonCancellable) {
-                if (!cancelStarting(preparation)) cancel()
-            }
+            withContext(NonCancellable) { cancelCurrentSession(expectedSessionId = preparation.sessionId) }
             throw cancelled
         }
     }
@@ -146,6 +139,7 @@ class ThreadVoiceController(
             check(audioStreamer.requestMicrophonePermission()) { "Microphone permission was denied" }
             requireStarting(preparation)
             val started = withTimeout(START_TIMEOUT_MILLIS) {
+                // The timeout can win after Start returns. Keep the handle for cleanup in that case.
                 client.start(
                     StartThreadVoiceSessionRequest(
                         sessionId = preparation.sessionId,
@@ -154,9 +148,8 @@ class ThreadVoiceController(
                         agentDefinitionId = target.agentDefinitionId,
                         languages = languages,
                     ),
-                )
+                ).also { remote = it }
             }
-            remote = started
             requireStarting(preparation)
             val startedCapture = audioStreamer.start(scope) { chunk ->
                 started.send(if (isTtsPlaying()) chunk.silenced() else chunk)
@@ -262,15 +255,12 @@ class ThreadVoiceController(
 
     suspend fun stop() {
         when (val target = lifecycle.withLock {
-            starting?.let {
-                cancelStartingLocked(it)
-                ControlTarget.Starting(it)
-            } ?: active?.let {
+            starting?.let(::detachStartingLocked) ?: active?.let {
                 mutableState.value = mutableState.value.copy(phase = ThreadVoicePhase.STOPPING)
                 ControlTarget.Active(it)
             }
         } ?: return) {
-            is ControlTarget.Starting -> signalStartingCancellation(target.value)
+            is ControlTarget.Starting -> target.value.cancel()
             is ControlTarget.Active -> stop(target.value)
         }
     }
@@ -292,14 +282,19 @@ class ThreadVoiceController(
         scope.launch(start = CoroutineStart.UNDISPATCHED) { cancel() }
     }
 
-    suspend fun cancel() {
+    suspend fun cancel() = cancelCurrentSession()
+
+    private suspend fun cancelCurrentSession(expectedSessionId: ThreadVoiceSession.Id? = null) {
         when (val target = lifecycle.withLock {
-            starting?.let {
-                cancelStartingLocked(it)
-                ControlTarget.Starting(it)
-            } ?: active?.let { ControlTarget.Active(it) }
+            val preparation = starting?.takeIf { expectedSessionId == null || it.sessionId == expectedSessionId }
+            if (preparation != null) {
+                detachStartingLocked(preparation)
+            } else {
+                active?.takeIf { expectedSessionId == null || it.remote.initialState.id == expectedSessionId }
+                    ?.let { ControlTarget.Active(it) }
+            }
         } ?: return) {
-            is ControlTarget.Starting -> signalStartingCancellation(target.value)
+            is ControlTarget.Starting -> target.value.cancel()
             is ControlTarget.Active -> cancel(target.value)
         }
     }
@@ -320,33 +315,14 @@ class ThreadVoiceController(
         ) ?: handle.remote.initialState.copy(status = ThreadVoiceSession.Status.CANCELED))
     }
 
-    private fun cancelStartingLocked(preparation: Starting) {
+    private fun detachStartingLocked(preparation: Starting): ControlTarget.Starting {
         check(starting === preparation) { "Thread voice preparation ownership changed" }
         starting = null
         mutableState.value = mutableState.value.copy(
             phase = ThreadVoicePhase.CANCELED,
             error = null,
         )
-        preparation.completion.complete(Unit)
-    }
-
-    private suspend fun cancelStarting(preparation: Starting): Boolean {
-        val owned = lifecycle.withLock {
-            if (starting !== preparation) false else {
-                cancelStartingLocked(preparation)
-                true
-            }
-        }
-        if (owned) signalStartingCancellation(preparation)
-        return owned
-    }
-
-    private suspend fun signalStartingCancellation(preparation: Starting) = withContext(NonCancellable) {
-        runCatching {
-            withTimeout(START_CANCEL_TIMEOUT_MILLIS) {
-                client.cancel(preparation.sessionId)
-            }
-        }
+        return ControlTarget.Starting(preparation)
     }
 
     private suspend fun finish(handle: Active, session: ThreadVoiceSession) {
@@ -404,16 +380,29 @@ class ThreadVoiceController(
     }
 
     private companion object {
+        const val AVAILABILITY_TIMEOUT_MILLIS = 5_000L
         const val START_TIMEOUT_MILLIS = 30_000L
-        const val START_CANCEL_TIMEOUT_MILLIS = 2_000L
         const val STOP_TIMEOUT_MILLIS = 15_000L
         const val CANCEL_TIMEOUT_MILLIS = 5_000L
     }
 
     private class Starting(
         val sessionId: ThreadVoiceSession.Id,
-        val completion: CompletableDeferred<Unit> = CompletableDeferred(),
-    )
+        scope: CoroutineScope,
+        prepare: suspend (Starting) -> Unit,
+    ) {
+        val completion = CompletableDeferred<Unit>()
+        val job = scope.launch(start = CoroutineStart.LAZY) { prepare(this@Starting) }.also { preparationJob ->
+            preparationJob.invokeOnCompletion { error ->
+                if (error != null) completion.completeExceptionally(error)
+            }
+        }
+
+        fun cancel() {
+            completion.complete(Unit)
+            job.cancel()
+        }
+    }
 
     private sealed interface ControlTarget {
         data class Starting(val value: ThreadVoiceController.Starting) : ControlTarget

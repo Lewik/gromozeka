@@ -14,7 +14,11 @@ import com.gromozeka.remote.protocol.ThreadVoiceSessionAvailabilityResponse
 import com.gromozeka.remote.protocol.ThreadVoiceSessionEvent
 import com.gromozeka.remote.protocol.ThreadVoiceSessionStateEvent
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.Flow
@@ -23,6 +27,7 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -119,6 +124,103 @@ class ThreadVoiceControllerTest {
     }
 
     @Test
+    fun `stop releases a blocked availability check before the next start`() = runTest {
+        val client = FakeClient(mutableListOf())
+        val firstProbeEnded = CompletableDeferred<Unit>()
+        var probes = 0
+        client.beforeAvailability = {
+            if (++probes == 1) {
+                try {
+                    awaitCancellation()
+                } finally {
+                    firstProbeEnded.complete(Unit)
+                }
+            }
+        }
+        val controller = ThreadVoiceController(client, FakeAudioStreamer(mutableListOf()), backgroundScope)
+        val target = ThreadVoiceTarget(CONVERSATION_ID, THREAD_ID, AGENT_ID, "Planning", "Luna")
+        val first = backgroundScope.launch { controller.start(target, listOf("en")) }
+        runCurrent()
+        assertEquals(1, probes)
+        assertTrue(!client.startEntered.isCompleted)
+
+        controller.stop()
+        runCurrent()
+        assertTrue(first.isCompleted)
+        assertEquals(ThreadVoicePhase.CANCELED, controller.state.value.phase)
+        val second = backgroundScope.launch { controller.start(target, listOf("en")) }
+        runCurrent()
+
+        assertTrue(second.isCompleted, "The stopped probe must not block the next start")
+        assertTrue(firstProbeEnded.isCompleted)
+        assertEquals(2, probes)
+        assertEquals(client.session.initialState.id, controller.state.value.session?.id)
+        controller.stop()
+    }
+
+    @Test
+    fun `canceling a stopped start caller does not cancel its replacement`() = runTest {
+        val client = FakeClient(mutableListOf())
+        var firstProbe = true
+        client.beforeAvailability = {
+            if (firstProbe) {
+                firstProbe = false
+                awaitCancellation()
+            }
+        }
+        val controller = ThreadVoiceController(client, FakeAudioStreamer(mutableListOf()), backgroundScope)
+        val target = ThreadVoiceTarget(CONVERSATION_ID, THREAD_ID, AGENT_ID, "Planning", "Luna")
+        val first = backgroundScope.launch { controller.start(target, listOf("en")) }
+        runCurrent()
+        controller.stop()
+        val replacement = backgroundScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            controller.start(target, listOf("en"))
+        }
+        first.cancelAndJoin()
+        runCurrent()
+
+        assertTrue(first.isCancelled)
+        assertTrue(replacement.isCompleted)
+        assertEquals(client.session.initialState.id, controller.state.value.session?.id)
+        controller.stop()
+    }
+
+    @Test
+    fun `a blocked background availability check times out without blocking start or stopping observation`() = runTest {
+        val client = FakeClient(mutableListOf())
+        val backgroundProbeEnded = CompletableDeferred<Unit>()
+        var probes = 0
+        client.beforeAvailability = {
+            if (++probes == 1) {
+                try {
+                    awaitCancellation()
+                } finally {
+                    backgroundProbeEnded.complete(Unit)
+                }
+            }
+        }
+        val controller = ThreadVoiceController(client, FakeAudioStreamer(mutableListOf()), backgroundScope)
+        val observation = backgroundScope.launch { controller.observeAvailability() }
+        runCurrent()
+        assertEquals(1, probes)
+        val target = ThreadVoiceTarget(CONVERSATION_ID, THREAD_ID, AGENT_ID, "Planning", "Luna")
+        val start = backgroundScope.launch { controller.start(target, listOf("en")) }
+        runCurrent()
+        assertTrue(!client.startEntered.isCompleted)
+
+        advanceTimeBy(5_000)
+        runCurrent()
+
+        assertTrue(start.isCompleted, "A timed-out background probe must release the refresh lock")
+        assertTrue(backgroundProbeEnded.isCompleted)
+        assertTrue(observation.isActive)
+        assertEquals(2, probes)
+        assertNull(controller.state.value.unavailableReason)
+        assertEquals(client.session.initialState.id, controller.state.value.session?.id)
+        controller.stop()
+    }
+
+    @Test
     fun `stop and cancel promptly abandon a blocked start and clean a delayed remote session`() = runTest {
         for (stop in listOf(true, false)) {
             val actions = mutableListOf<String>()
@@ -132,17 +234,18 @@ class ThreadVoiceControllerTest {
                 )
             }
 
-            client.startEntered.await()
-            assertEquals(ThreadVoicePhase.STARTING, controller.state.value.phase)
-            if (stop) controller.stop() else controller.cancel()
-            runCurrent()
+            try {
+                client.startEntered.await()
+                assertEquals(ThreadVoicePhase.STARTING, controller.state.value.phase)
+                if (stop) controller.stop() else controller.cancel()
+                runCurrent()
 
-            assertEquals(ThreadVoicePhase.CANCELED, controller.state.value.phase)
-            assertTrue(startJob.isCompleted)
-            assertTrue("client.cancel-start" in actions)
-            assertTrue("capture.start" !in actions)
-
-            client.releaseStart()
+                assertEquals(ThreadVoicePhase.CANCELED, controller.state.value.phase)
+                assertTrue(startJob.isCompleted)
+                assertTrue("capture.start" !in actions)
+            } finally {
+                client.releaseStart()
+            }
             advanceUntilIdle()
 
             assertTrue("remote.cancel" in actions, "stop=$stop actions=$actions")
@@ -257,19 +360,18 @@ class ThreadVoiceControllerTest {
         var blockSessionCancel = false
         var unavailableReason: SpeechAvailabilityFailure? = null
         var availabilityError: Throwable? = null
+        var beforeAvailability: suspend () -> Unit = {}
         val session: FakeSession get() = requireNotNull(startedSession)
         override suspend fun availability(): ThreadVoiceSessionAvailabilityResponse {
+            beforeAvailability()
             availabilityError?.let { throw it }
             return ThreadVoiceSessionAvailabilityResponse(unavailableReason)
         }
         override suspend fun start(request: StartThreadVoiceSessionRequest): ThreadVoiceClientSession {
             assertEquals(CONVERSATION_ID, request.conversationId)
             startEntered.complete(Unit)
-            if (blockStart) startRelease.await()
+            if (blockStart) withContext(NonCancellable) { startRelease.await() }
             return FakeSession(actions, session(request.sessionId), blockSessionCancel).also { startedSession = it }
-        }
-        override suspend fun cancel(sessionId: ThreadVoiceSession.Id) {
-            actions += "client.cancel-start"
         }
         fun releaseStart() {
             startRelease.complete(Unit)

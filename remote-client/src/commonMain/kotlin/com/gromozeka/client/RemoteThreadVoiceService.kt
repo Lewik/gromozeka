@@ -12,8 +12,9 @@ import kotlinx.coroutines.flow.receiveAsFlow
 
 interface ThreadVoiceClient {
     suspend fun availability(): ThreadVoiceSessionAvailabilityResponse
+
+    /** Owns remote cleanup if Start is cancelled before a session is returned. */
     suspend fun start(request: StartThreadVoiceSessionRequest): ThreadVoiceClientSession
-    suspend fun cancel(sessionId: ThreadVoiceSession.Id)
 }
 
 interface ThreadVoiceClientSession {
@@ -39,10 +40,6 @@ class RemoteThreadVoiceService internal constructor(
     override suspend fun start(request: StartThreadVoiceSessionRequest): ThreadVoiceClientSession {
         val started = client.startThreadVoiceSession(request)
         return RemoteThreadVoiceSession(client, started.session, started.channel.receiveAsFlow())
-    }
-
-    override suspend fun cancel(sessionId: ThreadVoiceSession.Id) {
-        client.cancelThreadVoiceSession(sessionId)
     }
 }
 
