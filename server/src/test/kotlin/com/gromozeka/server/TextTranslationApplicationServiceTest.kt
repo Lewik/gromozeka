@@ -47,6 +47,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import org.mockito.Mockito
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -117,6 +118,41 @@ class TextTranslationApplicationServiceTest {
     }
 
     @Test
+    fun `model translations from different users share one slot while cache hits bypass it`() = runBlocking {
+        val fixture = Fixture(this)
+        val cachedRequest = fixture.request.copy(targetLanguage = "he")
+        val seed = fixture.service.translate(fixture.user, cachedRequest)
+        val modelStarted = CompletableDeferred<Unit>()
+        val releaseModel = CompletableDeferred<Unit>()
+        fixture.runtime.beforeResponse = {
+            modelStarted.complete(Unit)
+            releaseModel.await()
+        }
+
+        withTimeout(5_000) {
+            val first = async { fixture.service.translate(fixture.user, fixture.request) }
+            modelStarted.await()
+            val second = async(start = CoroutineStart.UNDISPATCHED) {
+                fixture.service.translate(fixture.otherUser, fixture.request)
+            }
+            yield()
+            assertEquals(2, fixture.runtime.requests.size, "The second cache miss must wait for the server-wide slot")
+
+            val cached = fixture.service.translate(fixture.user, cachedRequest)
+            assertEquals(seed.validator, cached.validator)
+            assertEquals(seed.text, cached.text)
+            val unchanged = fixture.service.translate(fixture.user, cachedRequest.copy(knownValidator = seed.validator))
+            assertTrue(unchanged.notModified)
+            assertEquals(2, fixture.runtime.requests.size)
+
+            releaseModel.complete(Unit)
+            assertEquals("Перевод", first.await().text)
+            assertEquals("Перевод", second.await().text)
+            assertEquals(3, fixture.runtime.requests.size)
+        }
+    }
+
+    @Test
     fun `the remaining request receives the same translation after the first caller disconnects`() = runBlocking {
         val fixture = Fixture(this)
         val modelStarted = CompletableDeferred<Unit>()
@@ -176,6 +212,7 @@ class TextTranslationApplicationServiceTest {
     ) {
         val now = Instant.fromEpochSeconds(0)
         val user = textTranslationTestUser()
+        val otherUser = user.copy(id = User.Id("other-participant"))
         val projectId = Project.Id("project")
         val agent = AgentDefinition(
             id = AgentDefinition.Id("agent"),
@@ -191,6 +228,7 @@ class TextTranslationApplicationServiceTest {
             projectId = projectId,
             participants = setOf(
                 Conversation.Participant.User(user.id),
+                Conversation.Participant.User(otherUser.id),
                 Conversation.Participant.Agent(agent.id),
             ),
             currentThread = Conversation.Thread.Id("thread"),
@@ -239,18 +277,20 @@ class TextTranslationApplicationServiceTest {
         init {
             runBlocking {
                 Mockito.`when`(conversations.findById(conversation.id)).thenReturn(conversation)
-                Mockito.`when`(projectAccess.requirePermission(user.id, projectId, ProjectPermission.READ)).thenReturn(
-                    ProjectMembership(projectId, user.id, ProjectMembership.Role.OWNER, now, user.id),
-                )
                 Mockito.`when`(agents.findById(agent.id)).thenReturn(agent)
-                Mockito.`when`(snapshots.captureTranslationThrough(
-                    AgentContextRef(conversation.id, conversation.currentThread, agent.id),
-                    conversation,
-                    agent,
-                    user.id,
-                    target.id,
-                    translationRuntime,
-                )).thenAnswer { snapshot() }
+                for (actor in listOf(user, otherUser)) {
+                    Mockito.`when`(projectAccess.requirePermission(actor.id, projectId, ProjectPermission.READ)).thenReturn(
+                        ProjectMembership(projectId, actor.id, ProjectMembership.Role.OWNER, now, user.id),
+                    )
+                    Mockito.`when`(snapshots.captureTranslationThrough(
+                        AgentContextRef(conversation.id, conversation.currentThread, agent.id),
+                        conversation,
+                        agent,
+                        actor.id,
+                        target.id,
+                        translationRuntime,
+                    )).thenAnswer { snapshot() }
+                }
             }
             service = TextTranslationApplicationService(
                 conversations,

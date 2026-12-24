@@ -39,6 +39,8 @@ import com.gromozeka.remote.protocol.ConversationMessageTranslatedResponse
 import com.gromozeka.remote.protocol.TranslateConversationMessageRequest
 import com.gromozeka.shared.utils.sha256
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -57,6 +59,7 @@ class TextTranslationApplicationService(
     @Qualifier("applicationScope") applicationScope: CoroutineScope,
 ) {
     private val cache = TextTranslationCache(applicationScope)
+    private val translationSlots = Semaphore(MAX_CONCURRENT_TRANSLATIONS)
 
     suspend fun translate(
         user: User,
@@ -154,11 +157,13 @@ class TextTranslationApplicationService(
 
         val translation = cache.getOrLoad(fingerprint) {
             val response = withTimeout(180_000) {
-                check(configuration.snapshot == catalogSnapshot) {
-                    "AI catalog changed while preparing text translation; retry"
+                translationSlots.withPermit {
+                    check(configuration.snapshot == catalogSnapshot) {
+                        "AI catalog changed while preparing text translation; retry"
+                    }
+                    requireWorkerAccess(user, configuration.resolveAiRuntime(selection))
+                    runtimes.getRuntime(selection, workspaceRootPath = null).call(runtimeRequest)
                 }
-                requireWorkerAccess(user, configuration.resolveAiRuntime(selection))
-                runtimes.getRuntime(selection, workspaceRootPath = null).call(runtimeRequest)
             }
             check(response.outcome == AiStepOutcome.COMPLETE && response.toolCalls.isEmpty()) {
                 "Text translation did not complete: ${response.outcome}"
@@ -265,6 +270,7 @@ class TextTranslationApplicationService(
     }
 
     private companion object {
+        const val MAX_CONCURRENT_TRANSLATIONS = 1
         const val MAX_TRANSLATION_OUTPUT_TOKENS = 32_768
     }
 }

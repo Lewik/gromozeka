@@ -9,7 +9,9 @@ import com.gromozeka.remote.protocol.ConversationMessageTranslatedResponse
 import com.gromozeka.remote.protocol.TranslateConversationMessageRequest
 import com.gromozeka.shared.utils.sha256
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
@@ -18,6 +20,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
@@ -104,20 +107,64 @@ class MessageTranslationControllerTest {
     }
 
     @Test
-    fun `hiding an active message cancels transport work and clears presentation state`() = runTest {
-        val client = CancellableClient()
+    fun `scrolling lets the sent translation finish and skips hidden queued messages`() = runTest {
+        val client = ControlledClient()
         val controller = controller(client)
-        val message = message("target", "Translate me")
-        val job = backgroundScope.launch {
-            controller.present(CONVERSATION.id, THREAD_ID, message, AGENT_ID, "ru", "context")
+        val first = message("first", "First")
+        val skipped = message("skipped", "Skipped")
+        val next = message("next", "Next")
+        fun show(message: Conversation.Message) = backgroundScope.launch {
+            controller.present(CONVERSATION.id, THREAD_ID, message, AGENT_ID, "ru", message.id.value)
         }
 
-        client.started.await()
-        assertIs<MessageTranslationState.Loading>(controller.state.value.getValue(message.id))
-        job.cancelAndJoin()
+        val firstView = show(first)
+        runCurrent()
+        assertEquals(listOf(first.id), client.requests.map { it.messageId })
+        val skippedView = show(skipped)
+        runCurrent()
 
+        firstView.cancelAndJoin()
+        skippedView.cancelAndJoin()
+        val nextView = show(next)
+        runCurrent()
+        assertNull(controller.state.value[first.id])
+        assertNull(controller.state.value[skipped.id])
+        assertEquals(listOf(first.id), client.requests.map { it.messageId }, "Next must wait for the sent request")
+
+        client.complete(first.id)
+        runCurrent()
+        assertNull(controller.state.value[first.id])
+        assertEquals(listOf(first.id, next.id), client.requests.map { it.messageId })
+        assertEquals(1, client.maximumConcurrentRequests)
+
+        val reopened = show(first)
+        runCurrent()
+        assertEquals("Translated first", assertIs<MessageTranslationState.Ready>(controller.state.value.getValue(first.id)).text)
+        assertEquals(listOf(first.id, next.id), client.requests.map { it.messageId })
+        client.complete(next.id)
+        runCurrent()
+        assertIs<MessageTranslationState.Ready>(controller.state.value.getValue(next.id))
+        reopened.cancelAndJoin()
+        nextView.cancelAndJoin()
+    }
+
+    @Test
+    fun `ending the translation scope cancels a sent request even after the message is hidden`() = runTest {
+        val client = CancellableClient()
+        val translationLifetime = Job(backgroundScope.coroutineContext[Job])
+        val controller = controller(client, CoroutineScope(backgroundScope.coroutineContext + translationLifetime))
+        val message = message("target", "Translate me")
+        val view = backgroundScope.launch {
+            controller.present(CONVERSATION.id, THREAD_ID, message, AGENT_ID, "ru", "context")
+        }
+        try {
+            client.started.await()
+            view.cancelAndJoin()
+            assertFalse(client.cancelled.isCompleted)
+        } finally {
+            translationLifetime.cancelAndJoin()
+        }
         assertTrue(client.cancelled.isCompleted)
-        assertNull(controller.state.value[message.id])
     }
 
     @Test
@@ -160,9 +207,13 @@ class MessageTranslationControllerTest {
         assertNotEquals(initial.getValue(second.id), edited.getValue(second.id))
     }
 
-    private fun TestScope.controller(client: TextTranslationClient) = MessageTranslationController(
+    private fun TestScope.controller(
+        client: TextTranslationClient,
+        translationScope: CoroutineScope = backgroundScope,
+    ) = MessageTranslationController(
         client = client,
         userId = USER_ID,
+        translationScope = translationScope,
         now = { NOW + testScheduler.currentTime.milliseconds },
     )
 

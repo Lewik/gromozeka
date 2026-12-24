@@ -468,7 +468,12 @@ interface language and can be overridden globally or for one thread. Desktop can
 the translation beside, below, instead of, or on hover over the original. Compact and
 mobile layouts always show it below the original. Canonical conversation messages stay
 unchanged: translations are requested lazily for visible messages and are never appended
-to conversation history.
+to conversation history. Each client has one sent translation request at a time. Scrolling
+removes hidden messages from its unsent queue. A request that was already sent can finish
+and fill the cache before that client sends its next request.
+
+The Server runs only one translation model call at a time across all clients. Cache hits
+and not-modified responses do not wait for that slot.
 
 The client sends only the conversation, thread, target message, context agent, and target
 language. After rechecking current project, participant, branch, Agent, catalog, and Worker

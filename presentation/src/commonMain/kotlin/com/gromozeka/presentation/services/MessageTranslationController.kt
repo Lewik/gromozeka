@@ -6,7 +6,9 @@ import com.gromozeka.domain.model.Conversation
 import com.gromozeka.domain.model.User
 import com.gromozeka.remote.protocol.TranslateConversationMessageRequest
 import com.gromozeka.shared.utils.sha256
-import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -17,7 +19,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import kotlin.time.Clock
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.minutes
@@ -26,6 +28,7 @@ import kotlin.time.Instant
 internal class MessageTranslationController(
     private val client: TextTranslationClient,
     private val userId: User.Id,
+    private val translationScope: CoroutineScope,
     private val now: () -> Instant = { Clock.System.now() },
     private val freshFor: Duration = 2.minutes,
     private val cache: MessageTranslationCache = MessageTranslationCache(now = now),
@@ -38,9 +41,11 @@ internal class MessageTranslationController(
     private val mutex = Mutex()
     private val mutableState = MutableStateFlow<Map<Conversation.Message.Id, MessageTranslationState>>(emptyMap())
     internal val state: StateFlow<Map<Conversation.Message.Id, MessageTranslationState>> = mutableState.asStateFlow()
-    private val visible = mutableMapOf<Conversation.Message.Id, MessageTranslationKey>()
+    private val visible = mutableMapOf<Conversation.Message.Id, VisibleTranslation>()
 
-    /** Owns one message's visible lifetime. Cancellation removes queued work, active I/O, and presentation state. */
+    private class VisibleTranslation(val messageId: Conversation.Message.Id)
+
+    /** Leaving the viewport removes queued work and UI state, but a sent request can still fill the cache. */
     suspend fun present(
         conversationId: Conversation.Id,
         threadId: Conversation.Thread.Id,
@@ -61,8 +66,9 @@ internal class MessageTranslationController(
             contextRevision = contextRevision,
         )
         var cached = cache.get(key)
+        val presentation = VisibleTranslation(message.id)
         mutex.withLock {
-            visible[message.id] = key
+            visible[message.id] = presentation
             setState(
                 message.id,
                 cached?.let { MessageTranslationState.Ready(it.text) } ?: MessageTranslationState.Loading,
@@ -71,40 +77,67 @@ internal class MessageTranslationController(
         try {
             while (true) {
                 cached?.let { entry ->
-                    val remainingFreshness = freshFor - (now() - entry.validatedAt)
-                    if (remainingFreshness.isPositive()) delay(remainingFreshness)
+                    val remaining = remainingFreshness(entry)
+                    if (remaining.isPositive()) delay(remaining)
                 }
                 try {
-                    cached = revalidate(key, cached)
-                } catch (cancelled: CancellationException) {
+                    val translated = revalidate(key, cached)
+                    cached = translated
+                    publishIfVisible(presentation, MessageTranslationState.Ready(translated.text))
+                } catch (error: Throwable) {
                     currentCoroutineContext().ensureActive()
                     if (cached == null) {
-                        publishFailure(message.id, key, cancelled)
-                        awaitCancellation()
-                    }
-                    delay(freshFor)
-                } catch (error: Throwable) {
-                    if (cached == null) {
-                        publishFailure(message.id, key, error)
+                        publishIfVisible(presentation, MessageTranslationState.Failed(error.message ?: "Translation failed"))
                         awaitCancellation()
                     }
                     delay(freshFor)
                 }
             }
         } finally {
-            mutex.withLock {
-                if (visible[message.id] == key) {
-                    visible.remove(message.id)
-                    mutableState.value = mutableState.value - message.id
+            withContext(NonCancellable) {
+                mutex.withLock {
+                    if (visible[message.id] === presentation) {
+                        visible.remove(message.id)
+                        mutableState.value = mutableState.value - message.id
+                    }
                 }
             }
         }
     }
 
+    private fun remainingFreshness(entry: CachedMessageTranslation): Duration = freshFor - (now() - entry.validatedAt)
+
     private suspend fun revalidate(
         key: MessageTranslationKey,
         cached: CachedMessageTranslation?,
-    ): CachedMessageTranslation = queue.withPermit {
+    ): CachedMessageTranslation {
+        val viewportContext = currentCoroutineContext()
+        queue.acquire()
+        val request = try {
+            translationScope.async {
+                runCatching {
+                    val latest = cache.get(key) ?: cached
+                    if (latest != null && remainingFreshness(latest).isPositive()) {
+                        latest
+                    } else {
+                        viewportContext.ensureActive()
+                        translateAndCache(key, latest)
+                    }
+                }
+            }
+        } catch (error: Throwable) {
+            queue.release()
+            throw error
+        }
+        // Once sent, a request still owns the slot even when the viewport stops waiting for it.
+        request.invokeOnCompletion { queue.release() }
+        return request.await().getOrThrow()
+    }
+
+    private suspend fun translateAndCache(
+        key: MessageTranslationKey,
+        cached: CachedMessageTranslation?,
+    ): CachedMessageTranslation {
         val response = client.translate(TranslateConversationMessageRequest(
             conversationId = key.conversationId,
             threadId = key.threadId,
@@ -128,22 +161,11 @@ internal class MessageTranslationController(
             )
         }
         cache.put(key, updated)
-        mutex.withLock {
-            if (visible[key.messageId] == key) {
-                setState(key.messageId, MessageTranslationState.Ready(updated.text))
-            }
-        }
-        updated
+        return updated
     }
 
-    private suspend fun publishFailure(
-        messageId: Conversation.Message.Id,
-        key: MessageTranslationKey,
-        error: Throwable,
-    ) = mutex.withLock {
-        if (visible[messageId] == key) {
-            setState(messageId, MessageTranslationState.Failed(error.message ?: "Translation failed"))
-        }
+    private suspend fun publishIfVisible(presentation: VisibleTranslation, state: MessageTranslationState) = mutex.withLock {
+        if (visible[presentation.messageId] === presentation) setState(presentation.messageId, state)
     }
 
     private fun setState(messageId: Conversation.Message.Id, state: MessageTranslationState) {

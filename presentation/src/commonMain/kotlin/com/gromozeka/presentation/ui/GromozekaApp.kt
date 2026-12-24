@@ -154,14 +154,15 @@ fun GromozekaAppContent(
             coroutineScope,
         ) { appComponents.ttsQueueService.isPlaying.value }
     }
-    val messageTranslationController = remember(
-        appComponents.textTranslationService,
-        appComponents.authenticatedUser.id,
-    ) {
-        MessageTranslationController(
-            appComponents.textTranslationService,
-            appComponents.authenticatedUser.id,
-        )
+    val messageTranslationController = key(appComponents.textTranslationService, appComponents.authenticatedUser.id) {
+        val translationScope = rememberCoroutineScope()
+        remember {
+            MessageTranslationController(
+                appComponents.textTranslationService,
+                appComponents.authenticatedUser.id,
+                translationScope,
+            )
+        }
     }
     val messageTranslations by messageTranslationController.state.collectAsState()
     LaunchedEffect(threadVoiceController) { threadVoiceController.observeAvailability() }
