@@ -28,6 +28,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -223,18 +224,24 @@ class ThreadVoiceController(
         handle.eventJob = scope.launch {
             try {
                 handle.remote.events.collect { event ->
-                    when (event) {
-                        is ThreadVoiceSessionStateEvent -> {
-                            mutableState.value = mutableState.value.copy(
-                                phase = event.session.status.toControllerPhase(),
-                                session = event.session,
-                                error = event.session.failure?.let { LocalizedText.Literal(it.message) },
-                            )
-                            if (event.session.isTerminal) finish(handle, event.session)
+                    if (event is ThreadVoiceSessionStateEvent && event.session.isTerminal) {
+                        finish(handle, event.session)
+                        return@collect
+                    }
+                    lifecycle.withLock {
+                        if (active !== handle) return@withLock
+                        mutableState.update { state ->
+                            when (event) {
+                                is ThreadVoiceSessionStateEvent -> state.copy(
+                                    phase = event.session.status.toControllerPhase(),
+                                    session = event.session,
+                                    error = event.session.failure?.let { LocalizedText.Literal(it.message) },
+                                )
+                                is ThreadVoiceSegmentFinalizedEvent -> state.copy(
+                                    finalizedSegments = state.finalizedSegments + 1,
+                                )
+                            }
                         }
-                        is ThreadVoiceSegmentFinalizedEvent -> mutableState.value = mutableState.value.copy(
-                            finalizedSegments = mutableState.value.finalizedSegments + 1,
-                        )
                     }
                 }
                 if (!handle.terminal.isCompleted) {

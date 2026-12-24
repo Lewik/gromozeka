@@ -15,7 +15,6 @@ import com.gromozeka.remote.protocol.ThreadVoiceSessionEvent
 import com.gromozeka.remote.protocol.ThreadVoiceSessionStateEvent
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.Flow
@@ -184,6 +183,60 @@ class ThreadVoiceControllerTest {
     }
 
     @Test
+    fun `late events from a retired session cannot hide Stop for the current recording`() = runTest {
+        val actions = mutableListOf<String>()
+        val client = FakeClient(actions).apply { blockSessionCancel = true }
+        val audio = FakeAudioStreamer(actions)
+        val controller = ThreadVoiceController(client, audio, backgroundScope)
+        val target = ThreadVoiceTarget(CONVERSATION_ID, THREAD_ID, AGENT_ID, "Planning", "Luna")
+        controller.start(target, listOf("en"))
+        val first = client.session
+        try {
+            audio.fail(IllegalStateException("First capture failed"))
+            runCurrent()
+            assertTrue(first.cancelEntered.isCompleted)
+            assertTrue("capture.cancel" in actions)
+            assertEquals(ThreadVoicePhase.FAILED, controller.state.value.phase)
+
+            client.blockSessionCancel = false
+            controller.start(target, listOf("en"))
+            val second = client.session
+            second.eventsChannel.send(ThreadVoiceSessionStateEvent(second.initialState.copy(
+                status = ThreadVoiceSession.Status.ACTIVE,
+                revision = 1,
+            )))
+            runCurrent()
+            assertEquals(ThreadVoicePhase.ACTIVE, controller.state.value.phase)
+
+            first.eventsChannel.send(ThreadVoiceSegmentFinalizedEvent(segment().copy(sessionId = first.initialState.id)))
+            first.eventsChannel.send(ThreadVoiceSessionStateEvent(first.initialState.copy(
+                status = ThreadVoiceSession.Status.FAILED,
+                failure = ThreadVoiceSession.Failure("Old remote failure", retryable = true),
+                revision = 2,
+            )))
+            runCurrent()
+            val pcm = byteArrayOf(1, 2)
+            audio.emit(pcm)
+            assertContentEquals(pcm, second.sent.single().data)
+
+            val state = controller.state.value
+            assertTrue(state.isActive, "Stop must stay available while the second session is recording")
+            assertEquals(ThreadVoicePhase.ACTIVE, state.phase)
+            assertEquals(second.initialState.id, state.session?.id)
+            assertEquals(0, state.finalizedSegments)
+            assertNull(state.error)
+
+            controller.stop()
+            assertEquals(ThreadVoicePhase.STOPPED, controller.state.value.phase)
+            assertEquals(1, second.stopCalls)
+            assertEquals(0, first.stopCalls)
+        } finally {
+            first.releaseCancel()
+            runCurrent()
+        }
+    }
+
+    @Test
     fun `connection close without terminal state fails visibly`() = runTest {
         val client = FakeClient(mutableListOf())
         val controller = ThreadVoiceController(client, FakeAudioStreamer(mutableListOf()), this)
@@ -230,11 +283,15 @@ class ThreadVoiceControllerTest {
     ) : ThreadVoiceClientSession {
         val eventsChannel = Channel<ThreadVoiceSessionEvent>(Channel.UNLIMITED)
         val cancelEntered = CompletableDeferred<Unit>()
+        private val cancelRelease = CompletableDeferred<Unit>()
         override val events: Flow<ThreadVoiceSessionEvent> = eventsChannel.receiveAsFlow()
         val sent = mutableListOf<PcmAudioChunk>()
+        var stopCalls = 0
+            private set
 
         override suspend fun send(chunk: PcmAudioChunk) { sent += chunk }
         override suspend fun stop() {
+            stopCalls++
             actions += "remote.stop"
             eventsChannel.send(ThreadVoiceSessionStateEvent(initialState.copy(
                 status = ThreadVoiceSession.Status.STOPPED,
@@ -245,30 +302,39 @@ class ThreadVoiceControllerTest {
         override suspend fun cancel() {
             actions += "remote.cancel"
             cancelEntered.complete(Unit)
-            if (blockCancel) awaitCancellation()
+            if (blockCancel) cancelRelease.await()
             eventsChannel.close()
         }
         override suspend fun close() {
             actions += "remote.close"
             eventsChannel.close()
         }
+        fun releaseCancel() {
+            cancelRelease.complete(Unit)
+        }
     }
 
     private class FakeAudioStreamer(private val actions: MutableList<String>) : ClientPcmAudioStreamer {
         override val unavailableReason = null
         private lateinit var onChunk: suspend (PcmAudioChunk) -> Unit
+        private lateinit var captureFailure: CompletableDeferred<Throwable>
         private var sequenceNumber = 0
         override suspend fun availableAudioInputs() = listOf(AudioInput.SystemDefault)
         override suspend fun start(scope: kotlinx.coroutines.CoroutineScope, onChunk: suspend (PcmAudioChunk) -> Unit): ClientPcmAudioStreamingSession {
             actions += "capture.start"
             this.onChunk = onChunk
+            val failureSignal = CompletableDeferred<Throwable>()
+            captureFailure = failureSignal
             return object : ClientPcmAudioStreamingSession {
-                override val failure = CompletableDeferred<Throwable>()
+                override val failure = failureSignal
                 override suspend fun stop() { actions += "capture.stop" }
                 override suspend fun cancel() { actions += "capture.cancel" }
             }
         }
         suspend fun emit(bytes: ByteArray) = onChunk(PcmAudioChunk(sequenceNumber++, bytes))
+        fun fail(error: Throwable) {
+            check(captureFailure.complete(error))
+        }
     }
 
     private companion object {
