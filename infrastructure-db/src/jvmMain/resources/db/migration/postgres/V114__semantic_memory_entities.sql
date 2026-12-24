@@ -23,6 +23,8 @@ CREATE TABLE semantic_memory_entity_versions (
     entity_id TEXT NOT NULL,
     canonical_name TEXT NOT NULL CHECK (canonical_name <> '' AND canonical_name = btrim(canonical_name)),
     aliases TEXT[] NOT NULL CHECK (cardinality(aliases) <= 64),
+    canonical_name_key TEXT NOT NULL CHECK (canonical_name_key <> ''),
+    alias_keys TEXT[] NOT NULL CHECK (cardinality(alias_keys) = cardinality(aliases)),
     from_revision BIGINT NOT NULL,
     to_revision BIGINT CHECK (to_revision > from_revision),
     PRIMARY KEY (namespace, entity_id, from_revision),
@@ -42,12 +44,14 @@ RETURNS TABLE (
     created_at TIMESTAMPTZ,
     canonical_name TEXT,
     aliases TEXT[],
+    canonical_name_key TEXT,
+    alias_keys TEXT[],
     from_revision BIGINT
 )
 LANGUAGE SQL STABLE
 AS $$
     SELECT e.namespace, e.entity_id, e.created_in_revision, created.recorded_at,
-           v.canonical_name, v.aliases, v.from_revision
+           v.canonical_name, v.aliases, v.canonical_name_key, v.alias_keys, v.from_revision
     FROM semantic_memory_entities e
     JOIN semantic_memory_entity_versions v USING (namespace, entity_id)
     JOIN semantic_memory_revisions created

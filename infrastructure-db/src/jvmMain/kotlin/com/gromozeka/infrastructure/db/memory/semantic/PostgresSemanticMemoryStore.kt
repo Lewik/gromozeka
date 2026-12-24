@@ -95,7 +95,7 @@ class PostgresSemanticMemoryStore internal constructor(
                 connection.prepareStatement(SEARCH_SQL).use { statement ->
                     statement.setString(1, snapshot.namespace.value)
                     statement.setLong(2, snapshot.revision)
-                    statement.setString(3, query)
+                    statement.setString(3, query.entityNameKey())
                     statement.setInt(4, limit)
                     statement.executeQuery().use { rows ->
                         buildList { while (rows.next()) add(EntitySearchHit(rows.toEntity(), rows.toMatch())) }
@@ -174,19 +174,22 @@ class PostgresSemanticMemoryStore internal constructor(
 
     private fun Connection.insertVersion(version: Entity.Version) {
         prepareStatement("""
-            INSERT INTO semantic_memory_entity_versions (namespace, entity_id, canonical_name, aliases, from_revision)
-            VALUES (?, ?, ?, ?, ?)
+            INSERT INTO semantic_memory_entity_versions (
+                namespace, entity_id, canonical_name, aliases, canonical_name_key, alias_keys, from_revision
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
         """.trimIndent()).use { statement ->
-            val aliases = createArrayOf("text", version.aliases.sorted().toTypedArray())
-            try {
-                statement.setString(1, version.namespace.value)
-                statement.setString(2, version.entityId.value)
-                statement.setString(3, version.canonicalName)
-                statement.setArray(4, aliases)
-                statement.setLong(5, version.fromRevision)
-                check(statement.executeUpdate() == 1) { "Memory publication must insert one Entity version" }
-            } finally {
-                aliases.free()
+            val aliases = version.aliases.sorted()
+            createArrayOf("text", aliases.toTypedArray()).useSqlArray { aliasValues ->
+                createArrayOf("text", aliases.map(String::entityNameKey).toTypedArray()).useSqlArray { aliasKeys ->
+                    statement.setString(1, version.namespace.value)
+                    statement.setString(2, version.entityId.value)
+                    statement.setString(3, version.canonicalName)
+                    statement.setArray(4, aliasValues)
+                    statement.setString(5, version.canonicalName.entityNameKey())
+                    statement.setArray(6, aliasKeys)
+                    statement.setLong(7, version.fromRevision)
+                    check(statement.executeUpdate() == 1) { "Memory publication must insert one Entity version" }
+                }
             }
         }
     }
@@ -217,9 +220,7 @@ class PostgresSemanticMemoryStore internal constructor(
     private fun ResultSet.toEntity() = Entity.State(
         entity = Entity(MemoryNamespace(getString("namespace")), Entity.Id(getString("entity_id")), getLong("created_in_revision")),
         canonicalName = getString("canonical_name"),
-        aliases = getArray("aliases").let { sqlArray ->
-            try { (sqlArray.array as Array<*>).map { it as String }.toSet() } finally { sqlArray.free() }
-        },
+        aliases = getArray("aliases").useSqlArray { (it.array as Array<*>).map { value -> value as String }.toSet() },
         fromRevision = getLong("from_revision"),
         createdAt = getTimestamp("created_at").toKotlinInstant(),
     )
@@ -238,24 +239,30 @@ class PostgresSemanticMemoryStore internal constructor(
         const val SEARCH_SQL = """
             SELECT e.*, ranking.match_rank
             FROM semantic_memory_entities_at(?, ?) AS e
-            CROSS JOIN (SELECT lower(?::text) AS value) AS needle
+            CROSS JOIN (SELECT ?::text COLLATE "C" AS value) AS needle
             CROSS JOIN LATERAL (
                 SELECT min(CASE
-                    WHEN name = needle.value THEN priority
-                    WHEN strpos(name, needle.value) = 1 THEN 2 + priority
-                    WHEN strpos(name, needle.value) > 1 THEN 4
+                    WHEN name_key = needle.value THEN priority
+                    WHEN strpos(name_key, needle.value) = 1 THEN 2 + priority
+                    WHEN strpos(name_key, needle.value) > 1 THEN 4
                 END) AS match_rank
                 FROM (
-                    SELECT lower(e.canonical_name) AS name, 0 AS priority
+                    SELECT e.canonical_name_key COLLATE "C" AS name_key, 0 AS priority
                     UNION ALL
-                    SELECT lower(alias), 1 FROM unnest(e.aliases) AS labels(alias)
+                    SELECT alias_key COLLATE "C", 1 FROM unnest(e.alias_keys) AS labels(alias_key)
                 ) AS names
             ) AS ranking
             WHERE ranking.match_rank IS NOT NULL
-            ORDER BY ranking.match_rank, lower(e.canonical_name), e.entity_id
+            ORDER BY ranking.match_rank, e.canonical_name_key COLLATE "C", e.entity_id COLLATE "C"
             LIMIT ?
         """
     }
+}
+
+private inline fun <T> java.sql.Array.useSqlArray(block: (java.sql.Array) -> T): T = try {
+    block(this)
+} finally {
+    free()
 }
 
 // PostgreSQL stores microseconds. Rounding a cutoff up could include a future publication.

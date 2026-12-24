@@ -95,6 +95,26 @@ class PostgresSemanticMemoryStoreTest {
     }
 
     @Test
+    fun `name validation alias promotion and search use the same Unicode key`() = database { store ->
+        val first = store.create(project, atlas, "İpek", setOf("ipek"), actor)
+        assertFailsWith<IllegalArgumentException> {
+            store.create(project, Entity.Id("entity:duplicate-alias"), "İpek", setOf("i\u0307pek"), actor)
+        }
+        assertEquals(EntitySearchHit.Match.EXACT_ALIAS,
+            store.search(first.snapshot, "IPEK", 10).single().match)
+        assertEquals(EntitySearchHit.Match.EXACT_CANONICAL_NAME,
+            store.search(first.snapshot, "i\u0307pek", 10).single().match)
+
+        val renamed = store.rename(project, atlas, "IPEK", actor)
+        assertEquals("IPEK", renamed.entity.canonicalName)
+        assertTrue(renamed.entity.aliases.isEmpty())
+        assertEquals(EntitySearchHit.Match.EXACT_CANONICAL_NAME,
+            store.search(renamed.snapshot, "ipek", 10).single().match)
+        assertTrue(store.search(renamed.snapshot, "i\u0307pek", 10).isEmpty())
+        assertEquals(first.entity, store.search(first.snapshot, "i\u0307pek", 10).single().entity)
+    }
+
+    @Test
     fun `failed publication leaves no revision and reuses no partial state`() = database { store ->
         val first = store.create(project, atlas, "Atlas", emptySet(), actor)
         assertFailsWith<SQLException> { store.create(project, atlas, "Duplicate ID", emptySet(), actor) }
