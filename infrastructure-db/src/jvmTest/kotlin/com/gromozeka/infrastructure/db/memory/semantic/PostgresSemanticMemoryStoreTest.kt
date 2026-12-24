@@ -17,6 +17,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
 import org.postgresql.ds.PGSimpleDataSource
 
 class PostgresSemanticMemoryStoreTest {
@@ -112,6 +113,51 @@ class PostgresSemanticMemoryStoreTest {
             store.search(renamed.snapshot, "ipek", 10).single().match)
         assertTrue(store.search(renamed.snapshot, "i\u0307pek", 10).isEmpty())
         assertEquals(first.entity, store.search(first.snapshot, "i\u0307pek", 10).single().entity)
+    }
+
+    @Test
+    fun `Greek sigma matches at the end of a prefix and inside an Entity name`() = database { store ->
+        val created = store.create(project, atlas, "ΟΣΑ", emptySet(), actor)
+
+        for (prefix in listOf("ΟΣ", "ος", "οσ")) {
+            assertEquals(EntitySearchHit(created.entity, EntitySearchHit.Match.PREFIX),
+                store.search(created.snapshot, prefix, 10).single())
+        }
+    }
+
+    @Test
+    fun `Unicode spaces match ASCII spaces without changing display names or aliases`() = database { store ->
+        val name = "Atlas\u00A0Lab"
+        val alias = "Research\u202FLab"
+        val created = store.create(project, atlas, name, setOf(alias), actor)
+
+        assertEquals(EntitySearchHit(created.entity, EntitySearchHit.Match.EXACT_CANONICAL_NAME),
+            store.search(created.snapshot, "Atlas Lab", 10).single())
+        assertEquals(EntitySearchHit(created.entity, EntitySearchHit.Match.EXACT_ALIAS),
+            store.search(created.snapshot, "  research\u2009\u00A0lab  ", 10).single())
+        assertEquals(name, store.find(created.snapshot, atlas)?.canonicalName)
+        assertEquals(setOf(alias), store.find(created.snapshot, atlas)?.aliases)
+        assertFailsWith<IllegalArgumentException> {
+            store.create(project, Entity.Id("entity:duplicate-alias"), name, setOf("Atlas Lab"), actor)
+        }
+    }
+
+    @Test
+    fun `malformed Unicode in names and aliases does not publish a revision`() = database { store ->
+        val first = store.create(project, atlas, "Atlas", emptySet(), actor)
+        for (input in listOf("\"Atlas\\uD800\"", "\"Atlas\\uDC00\"")) {
+            val name = Json.decodeFromString<String>(input)
+            val newId = Entity.Id("entity:bad-name")
+            assertFailsWith<IllegalArgumentException> { store.create(project, newId, name, emptySet(), actor) }
+            assertFailsWith<IllegalArgumentException> { store.create(project, newId, "Vega", setOf(name), actor) }
+            assertFailsWith<IllegalArgumentException> { store.rename(project, atlas, name, actor) }
+            assertNull(store.findRevision(project, MemorySnapshot.Selection(revision = 2)))
+            assertNull(store.find(first.snapshot, newId))
+        }
+        assertEquals(first.entity, store.find(first.snapshot, atlas))
+        val supplementary = store.rename(project, atlas, "\uD801\uDC00 Lab", actor)
+        assertEquals(2L, supplementary.snapshot.revision)
+        assertEquals(supplementary.entity, store.search(supplementary.snapshot, "\uD801\uDC28 lab", 10).single().entity)
     }
 
     @Test

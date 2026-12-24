@@ -110,6 +110,25 @@ class MemoryEntityToolCallbacksTest {
         assertTrue(repository.writes.isEmpty() && repository.reads.isEmpty())
     }
 
+    @Test
+    fun `invalid Unicode input is rejected before calling the memory repositories`() = runBlocking<Unit> {
+        for (input in listOf(
+            """{"canonical_name":"Atlas\uD800"}""",
+            """{"canonical_name":"Atlas","aliases":["Lab\uDC00"]}""",
+        )) {
+            assertFailsWith<IllegalArgumentException> { MemoryEntityCreateToolCallback(service).callResult(input, context) }
+        }
+        assertFailsWith<IllegalArgumentException> {
+            MemoryEntityRenameToolCallback(service).callResult(
+                """{"entity_id":"${id.value}","canonical_name":"Atlas\uDC00"}""", context,
+            )
+        }
+        for (input in listOf("""{"query":"Atlas\uD800"}""", """{"query":"\u0085\u202F"}""")) {
+            assertFailsWith<IllegalArgumentException> { MemoryEntitySearchToolCallback(service).callResult(input, context) }
+        }
+        assertTrue(repository.writes.isEmpty() && repository.reads.isEmpty() && requestedRevisions.isEmpty())
+    }
+
     private fun AiToolCallResult.json(): JsonObject = checkNotNull(structuredContent)
 
     private inner class RecordingRepository : EntityRepository {

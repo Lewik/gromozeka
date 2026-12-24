@@ -47,6 +47,15 @@ class EntityTest {
     }
 
     @Test
+    fun `name keys use full default folding without changing the saved label`() {
+        val name = "Straße\u00A0ΟΣ\u202F\uD801\uDC00"
+        assertEquals(name, version(canonicalName = name).canonicalName)
+        assertEquals("strasse οσ \uD801\uDC28", name.entityNameKey())
+        assertEquals("i\u0307pek", "İpek".entityNameKey())
+        assertEquals("atlas lab", "\u0085Atlas\u202F\u2009Lab\u3000".entityNameKey())
+    }
+
+    @Test
     fun `time and exact revision cannot both select a snapshot`() {
         val now = Instant.parse("2026-12-24T00:00:00Z")
         assertFailsWith<IllegalArgumentException> { MemorySnapshot.Selection(revision = 0, knownAt = now) }

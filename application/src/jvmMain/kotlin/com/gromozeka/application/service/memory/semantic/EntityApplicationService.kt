@@ -50,11 +50,12 @@ class EntityApplicationService(
         selection: MemorySnapshot.Selection,
     ): Read<List<EntitySearchHit>> {
         val namespace = authorize(caller, ProjectPermission.READ)
-        require(query.isNotBlank() && '\u0000' !in query) { "Invalid Entity search query" }
         require(query.length <= Entity.MAX_ENTITY_NAME_LENGTH) { "Entity search query is too long" }
         require(limit in 1..MAX_SEARCH_LIMIT) { "Entity search limit must be between 1 and $MAX_SEARCH_LIMIT" }
+        val normalizedQuery = query.normalizeEntityLookupWhitespace()
+        require(normalizedQuery.isNotEmpty()) { "Entity search query must not be blank" }
         val snapshot = revisions.snapshot(namespace, selection)
-        return Read(snapshot, entities.search(snapshot, query.normalizeEntityLookupWhitespace(), limit))
+        return Read(snapshot, entities.search(snapshot, normalizedQuery, limit))
     }
 
     private suspend fun authorize(caller: Caller, permission: ProjectPermission): MemoryNamespace {

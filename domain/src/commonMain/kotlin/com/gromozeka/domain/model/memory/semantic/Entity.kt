@@ -65,11 +65,12 @@ data class Entity(
         const val MAX_ENTITY_ALIASES = 64
 
         fun requireValidName(value: String, subject: String = "canonical name") {
-            require(value.isNotBlank() && '\u0000' !in value) { "Invalid Entity $subject" }
-            require(value == value.trim() && value == value.replace(lookupWhitespace, " ")) {
+            require(value.isNotBlank()) { "Entity $subject must not be blank" }
+            require(value.length <= MAX_ENTITY_NAME_LENGTH) { "Entity $subject is too long" }
+            value.requireValidEntityText(subject)
+            require(value.hasValidEntityNameSpacing()) {
                 "Entity $subject must use single spaces without surrounding whitespace"
             }
-            require(value.length <= MAX_ENTITY_NAME_LENGTH) { "Entity $subject is too long" }
         }
 
         fun requireValidNames(canonicalName: String, aliases: Set<String>) {
@@ -82,9 +83,3 @@ data class Entity(
         }
     }
 }
-
-private val lookupWhitespace = Regex("\\s+")
-
-fun String.normalizeEntityLookupWhitespace(): String = trim().replace(lookupWhitespace, " ")
-
-fun String.entityNameKey(): String = normalizeEntityLookupWhitespace().lowercase()

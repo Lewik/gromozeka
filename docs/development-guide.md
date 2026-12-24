@@ -1757,6 +1757,11 @@ the new version atomically. The old canonical name is not added as an alias. If
 an existing alias becomes the canonical name, it is no longer listed as an
 alias. Renaming to the current name does not publish a revision.
 
+Name matching uses Unicode 17.0 default case folding and collapses Unicode
+whitespace in lookup keys. It does not change stored display names. Invalid
+UTF-16 is rejected before an Entity version is written. After deployment, a
+change to the lookup-key rules requires rebuilding the stored keys.
+
 Semantic records use a separate store from legacy memory. The legacy tools
 for runs, maintenance, embeddings, and AI-based reads and writes are not
 exposed through `/mcp`.
