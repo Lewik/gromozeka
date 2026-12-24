@@ -1,6 +1,6 @@
 package com.gromozeka.infrastructure.ai.soniox
 
-import com.gromozeka.domain.service.LiveTranscriptionException
+import com.gromozeka.domain.service.RealtimeTranscriptionException
 import io.ktor.server.application.install
 import io.ktor.server.cio.CIO
 import io.ktor.server.engine.embeddedServer
@@ -213,7 +213,7 @@ class SonioxRealtimeReconnectSocketTest {
                     val finishing = async { runCatching { session.finishInput() }.exceptionOrNull() }
                     sendFailure.complete(Unit)
                     callbackCompleted.await()
-                    assertIs<LiveTranscriptionException>(finishing.await())
+                    assertIs<RealtimeTranscriptionException>(finishing.await())
                 }
             } finally {
                 session.close()
@@ -300,7 +300,7 @@ class SonioxRealtimeReconnectSocketTest {
         val baseUrl = "http://127.0.0.1:${server.localPort}/transcribe-websocket"
         val session = session(baseUrl, {}, {}, connectTimeoutMillis = 100)
         try {
-            assertFailsWith<LiveTranscriptionException> { session.start() }
+            assertFailsWith<RealtimeTranscriptionException> { session.start() }
         } finally {
             session.close()
         }
@@ -505,9 +505,9 @@ class SonioxRealtimeReconnectSocketTest {
                     session.start()
                     session.appendAudio(byteArrayOf(1, 2))
                     reconnectAttempt.await()
-                    val error = assertIs<LiveTranscriptionException>(failed.await())
+                    val error = assertIs<RealtimeTranscriptionException>(failed.await())
                     assertTrue(!error.retryable)
-                    assertFailsWith<LiveTranscriptionException> { session.finishInput() }
+                    assertFailsWith<RealtimeTranscriptionException> { session.finishInput() }
                 }
             } finally {
                 session.close()

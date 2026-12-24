@@ -795,37 +795,6 @@ fun SettingsPanel(
                                 }
                             )
 
-                            SwitchSettingItem(
-                                label = translation.text("settingsUi.continuousVoiceInput"),
-                                description = translation.text("settingsUi.keepThisClientSMicrophoneOpenSplitSpeech"),
-                                value = voiceInputSettings.liveVoiceInputEnabled,
-                                onValueChange = {
-                                    onSettingsChange(
-                                        settings.updateVoiceInputSettings { copy(liveVoiceInputEnabled = it) }
-                                    )
-                                }
-                            )
-
-                            DropdownSettingItem(
-                                label = translation.text("settingsUi.continuousVoiceVADMode"),
-                                description = translation.text("settingsUi.chooseWhoDecidesPhraseBoundariesProviderVADIs"),
-                                value = voiceInputSettings.liveVoiceVadMode,
-                                options = UserDeviceSettings.VoiceInputSettings.LiveVoiceVadMode.entries,
-                                optionLabel = {
-                                    when (it) {
-                                        UserDeviceSettings.VoiceInputSettings.LiveVoiceVadMode.LOCAL_VAD ->
-                                            translation.text("settingsUi.localEnergyVAD")
-                                        UserDeviceSettings.VoiceInputSettings.LiveVoiceVadMode.PROVIDER_VAD ->
-                                            translation.text("settingsUi.providerVAD")
-                                    }
-                                },
-                                onValueChange = { mode ->
-                                    onSettingsChange(
-                                        settings.updateVoiceInputSettings { copy(liveVoiceVadMode = mode) }
-                                    )
-                                }
-                            )
-
                             // Applies to both global hotkey and UI PTT button.
                             SwitchSettingItem(
                                 label = translation.settings.muteAudioDuringPttLabel,
@@ -2846,7 +2815,6 @@ private fun KeyboardShortcutAction.displayName(translation: Translation): String
 
 private fun KeyboardShortcutAction.description(translation: Translation): String = when (this) {
     KeyboardShortcutAction.PUSH_TO_TALK -> translation.text("settingsUi.holdToRecordReleaseToTranscribeAndSend")
-    KeyboardShortcutAction.TOGGLE_LIVE_VOICE -> translation.text("settingsUi.startsOrStopsContinuousVoiceInput")
     KeyboardShortcutAction.FIX_CLIPBOARD_TEXT -> translation.text("settingsUi.fixesTheTextCurrentlyStoredInTheClipboard")
     KeyboardShortcutAction.TRANSLATE_CLIPBOARD_TEXT -> translation.text("settingsUi.translatesTheTextCurrentlyStoredInTheClipboard")
     KeyboardShortcutAction.EDIT_LAST_USER_MESSAGE -> translation.text("settingsUi.withAnEmptyComposerOpensTheLatestEditable")

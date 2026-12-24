@@ -453,10 +453,9 @@ internal class ClaudeCodeCliRuntime(
     }
 
     private fun sessionStateKey(request: AiRuntimeRequest): ClaudeCodeSessionState.Key? {
-        if (request.options.usagePurpose in setOf(
-                "MESSAGE_SQUASH", "AGENT_RESPONSE_REVIEW",
-                com.gromozeka.domain.model.ai.AI_CONTEXT_QUERY_PURPOSE, AI_ISOLATED_CALL_PURPOSE,
-            )) return null
+        if (request.options.usagePurpose in setOf("MESSAGE_SQUASH", "AGENT_RESPONSE_REVIEW") ||
+            request.options.usagePurpose.isToolFreeIsolatedCall()
+        ) return null
         val conversationId = request.options.toolContext["conversationId"].contextString()
             ?.takeIf { it.isNotBlank() }
             ?: request.messages.lastOrNull()?.conversationId?.value

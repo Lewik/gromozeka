@@ -101,9 +101,9 @@ class RuntimeCatalogTemplateApplicationServiceTest {
     }
 
     @Test
-    fun exposesSeparateOpenAiLiveTranslationWithoutChatFallback() {
+    fun exposesSeparateOpenAiTextTranslationWithoutChatFallback() {
         val catalog = RuntimeCatalogTemplateApplicationService().getTemplates().aiCatalog
-        val selection = requireNotNull(catalog.runtimeSelectionFor(AiRuntimeAssignment.Purpose.LIVE_TRANSLATION))
+        val selection = requireNotNull(catalog.runtimeSelectionFor(AiRuntimeAssignment.Purpose.TEXT_TRANSLATION))
         assertEquals(AiModelConfiguration.Id("openai-api-gpt-5.4-mini"), selection.modelConfigurationId)
         val model = catalog.modelConfigurations.single { it.id == selection.modelConfigurationId }
         assertEquals("gpt-5.4-mini", model.providerModelId)
@@ -115,9 +115,9 @@ class RuntimeCatalogTemplateApplicationServiceTest {
         assertEquals(setOf(AiReasoningEffort.LOW, AiReasoningEffort.MEDIUM, AiReasoningEffort.HIGH, AiReasoningEffort.XHIGH),
             spec.reasoning?.efforts)
         assertEquals(setOf(AiModelCapability.TEXT_GENERATION, AiModelCapability.STRUCTURED_OUTPUT),
-            AiRuntimeAssignment.Purpose.LIVE_TRANSLATION.requiredCapabilities)
-        assertEquals(null, AiRuntimeAssignment.Purpose.LIVE_TRANSLATION.fallbackPurpose)
-        assertEquals(false, AiRuntimeAssignment.Purpose.LIVE_TRANSLATION.requiresExplicitAssignment)
+            AiRuntimeAssignment.Purpose.TEXT_TRANSLATION.requiredCapabilities)
+        assertEquals(null, AiRuntimeAssignment.Purpose.TEXT_TRANSLATION.fallbackPurpose)
+        assertEquals(false, AiRuntimeAssignment.Purpose.TEXT_TRANSLATION.requiresExplicitAssignment)
     }
 
     @Test

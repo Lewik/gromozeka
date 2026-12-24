@@ -423,6 +423,11 @@ class ConversationEngineService(
         ensureRuntimeTaskOwner(conversationId, task.id, executor)
         val conversation = conversationService.findById(conversationId)
             ?: throw IllegalStateException("Conversation not found: $conversationId")
+        payload.expectedThreadId?.let { expectedThreadId ->
+            require(conversation.currentThread == expectedThreadId) {
+                "Conversation thread changed before the bound message could be delivered"
+            }
+        }
         requireActorConnected(task, conversation)
         if (collaboration?.validateMessage(payload.userMessage) == false) return ConversationRuntimeTaskOutcome.Cancelled
         val context = buildConversationRuntimeContext(payload.agentDefinitionId, conversation, executor)
@@ -1436,8 +1441,9 @@ class ConversationEngineService(
         } else {
             artifactService.materialize(conversation.id, request.messages)
         })
-        val unpinnedPrompts = request.systemPrompts
+        val unpinnedPrompts = request.withFinalRuntimeTranslationControl().systemPrompts
         request = conversationPins.append(conversation.id, request)
+            .withFinalRuntimeTranslationControl()
         context.modelSpec.requireSupportsInputs(request.messages)
         return RuntimeRequestAssembly(request, unpinnedPrompts, runtimeMessages.size, currentMessages)
     }
@@ -2056,6 +2062,11 @@ class ConversationEngineService(
                 payload.userMessage, requireNotNull(payload.autoRespondAgentIds.minByOrNull { it.value }),
             )
             else -> error("Safe-point input is not a message submission")
+        }
+        invocation.expectedThreadId?.let { expectedThreadId ->
+            require(conversation.currentThread == expectedThreadId) {
+                "Conversation thread changed before the bound message could be delivered"
+            }
         }
         val originalMessage = invocation.userMessage
         val userMessage = if (queued.placement == QueuedMessagePlacement.AFTER_TOOL_RESULT &&

@@ -69,6 +69,7 @@ dependencies {
     testImplementation(libs.ktor.server.test.host)
     testImplementation(libs.ktor.server.websockets)
     testImplementation(libs.ktor.server.cio)
+    testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.kotlinx.datetime)
     testImplementation(kotlin("test"))
 }

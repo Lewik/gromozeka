@@ -96,8 +96,6 @@ internal suspend fun startRemotePresentation(
                     }
                     GlobalHotkeyEventPhase.TRIGGERED -> scope.launch {
                         when (event.action) {
-                            KeyboardShortcutAction.TOGGLE_LIVE_VOICE ->
-                                remoteApp.components.liveVoiceInputService.toggle()
                             KeyboardShortcutAction.FIX_CLIPBOARD_TEXT ->
                                 remoteApp.components.quickTextActionRunner.run(QuickTextAction.FIX_TEXT_ID)
                             KeyboardShortcutAction.TRANSLATE_CLIPBOARD_TEXT ->

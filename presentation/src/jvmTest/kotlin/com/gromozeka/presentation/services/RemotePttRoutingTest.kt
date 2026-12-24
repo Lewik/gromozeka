@@ -10,8 +10,8 @@ import com.gromozeka.domain.model.TtsTask
 import com.gromozeka.domain.model.ai.AiRuntimeSelection
 import com.gromozeka.domain.service.ConversationRuntimeWorkerId
 import com.gromozeka.presentation.services.translation.localizedText
-import com.gromozeka.remote.protocol.LiveInterpreterStatusEvent
-import com.gromozeka.remote.protocol.LiveInterpreterStoppedEvent
+import com.gromozeka.remote.protocol.RealtimeTranscriptionStatusEvent
+import com.gromozeka.remote.protocol.RealtimeTranscriptionStoppedEvent
 import com.gromozeka.remote.protocol.RealtimeTranscriptionCompletedEvent
 import com.gromozeka.remote.protocol.RealtimeTranscriptionResultMode
 import com.gromozeka.remote.protocol.ServerPayload
@@ -877,13 +877,12 @@ class RemotePttRoutingTest {
         override suspend fun start(
             languages: List<String>,
             selection: AiRuntimeSelection?,
-            nativeTranslationLanguage: String?,
             sonioxEndpointDetectionEnabled: Boolean,
             resultMode: RealtimeTranscriptionResultMode,
             sessionId: String,
         ): RealtimeTranscriptionRemoteSession = PendingRealtimeSession(sessionId).also { remote ->
             remotes += remote
-            remote.output.trySend(LiveInterpreterStatusEvent(sessionId, "interpreter.status.listening"))
+            remote.output.trySend(RealtimeTranscriptionStatusEvent(sessionId, "voice.status.listening"))
         }
     }
 
@@ -913,7 +912,7 @@ class RemotePttRoutingTest {
         suspend fun complete() {
             completed = true
             output.send(RealtimeTranscriptionCompletedEvent(sessionId, "Completed $sessionId"))
-            output.send(LiveInterpreterStoppedEvent(sessionId))
+            output.send(RealtimeTranscriptionStoppedEvent(sessionId))
             output.close()
         }
     }

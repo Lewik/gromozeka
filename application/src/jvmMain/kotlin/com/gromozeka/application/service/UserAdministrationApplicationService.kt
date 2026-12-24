@@ -5,6 +5,9 @@ import com.gromozeka.domain.model.ProjectMembership
 import com.gromozeka.domain.model.SecurityAuditEvent
 import com.gromozeka.domain.model.SecurityAuditRecord
 import com.gromozeka.domain.model.User
+import com.gromozeka.domain.model.UserIdentity
+import com.gromozeka.domain.model.VoiceSpeakerBinding
+import com.gromozeka.domain.model.VoiceSpeakerBindingResult
 import com.gromozeka.domain.repository.IdentityRepository
 import com.gromozeka.domain.repository.ProjectMembershipRepository
 import com.gromozeka.domain.service.LastActiveRuntimeOwnerException
@@ -33,6 +36,54 @@ class UserAdministrationApplicationService(
     override suspend fun list(actor: User): List<User> {
         requireOwner(actor)
         return identityRepository.listUsers()
+    }
+
+    override suspend fun listVoiceSpeakers(actor: User): List<VoiceSpeakerBinding> {
+        requireOwner(actor)
+        return identityRepository.listUsers()
+            .flatMap { user ->
+                user.identities.filterIsInstance<UserIdentity.VoiceSpeaker>()
+                    .map { identity -> VoiceSpeakerBinding(identity, user) }
+            }
+            .sortedWith(compareBy(
+                { it.identity.voiceSessionId },
+                { it.identity.speakerId },
+                { it.user.id.value },
+            ))
+    }
+
+    @Transactional
+    override suspend fun bindVoiceSpeaker(
+        actor: User,
+        identity: UserIdentity.VoiceSpeaker,
+        expectedOwnerId: User.Id,
+        targetUserId: User.Id,
+    ): VoiceSpeakerBindingResult {
+        requireOwner(actor)
+        val result = identityRepository.bindVoiceSpeakerIdentity(
+            identity = identity,
+            expectedOwnerId = expectedOwnerId,
+            targetUserId = targetUserId,
+            now = Clock.System.now(),
+        )
+        if (result is VoiceSpeakerBindingResult.Bound && result.changed) {
+            securityAuditRecorder.record(
+                SecurityAuditRecord(
+                    actorUserId = actor.id,
+                    action = SecurityAuditEvent.Action.VOICE_SPEAKER_BOUND,
+                    targetType = SecurityAuditEvent.TargetType.USER,
+                    targetId = result.user.id.value,
+                    attributes = mapOf(
+                        "voiceSessionId" to identity.voiceSessionId,
+                        "speakerId" to identity.speakerId,
+                        "identityKey" to identity.key,
+                        "previousOwnerId" to result.previousOwnerId.value,
+                    ),
+                )
+            )
+            stateChanges.publish(DeclarativeStateKey.users, DeclarativeStateKey.userDirectory)
+        }
+        return result
     }
 
     @Transactional

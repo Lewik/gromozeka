@@ -32,6 +32,7 @@ import com.gromozeka.domain.model.Settings
 import com.gromozeka.domain.model.RuntimeCatalogTemplates
 import com.gromozeka.domain.model.SquashType
 import com.gromozeka.domain.model.TokenUsageStatistics
+import com.gromozeka.domain.model.ThreadVoiceSession
 import com.gromozeka.domain.model.User
 import com.gromozeka.domain.model.Workspace
 import com.gromozeka.domain.model.WorkspaceMount
@@ -803,7 +804,7 @@ data class SynthesizeSpeechRequest(
     val tone: String = "neutral colleague",
 ) : ClientRequest
 
-private val liveSessionIdPattern = Regex("[A-Za-z0-9._:-]{1,128}")
+private val realtimeSessionIdPattern = Regex("[A-Za-z0-9._:-]{1,128}")
 
 @Serializable
 enum class RealtimeTranscriptionResultMode {
@@ -816,36 +817,42 @@ enum class RealtimeTranscriptionResultMode {
 data object GetRealtimeTranscriptionAvailabilityRequest : ClientRequest
 
 @Serializable
-@SerialName("start_live_interpreter")
-data class StartLiveInterpreterRequest(
-    val sessionId: String,
+@SerialName("get_thread_voice_session_availability")
+data object GetThreadVoiceSessionAvailabilityRequest : ClientRequest
+
+@Serializable
+@SerialName("start_thread_voice_session")
+data class StartThreadVoiceSessionRequest(
+    val sessionId: ThreadVoiceSession.Id,
+    val conversationId: Conversation.Id,
+    val threadId: Conversation.Thread.Id,
+    val agentDefinitionId: AgentDefinition.Id,
     val languages: List<String> = listOf("he", "en", "ru"),
-    val transcriptionRuntimeSelection: AiRuntimeSelection? = null,
-    val nativeTranslationLanguage: String? = null,
-    val sonioxEndpointDetectionEnabled: Boolean = false,
-    val resultMode: RealtimeTranscriptionResultMode = RealtimeTranscriptionResultMode.SEGMENTS,
+    val sonioxEndpointDetectionEnabled: Boolean = true,
 ) : ClientRequest {
     init {
-        require(liveSessionIdPattern.matches(sessionId)) { "Invalid Live session id" }
-        require(nativeTranslationLanguage == null || nativeTranslationLanguage.matches(Regex("[a-z]{2}"))) {
-            "Live native translation requires a two-letter ISO 639-1 language code"
-        }
-        require(resultMode == RealtimeTranscriptionResultMode.SEGMENTS || nativeTranslationLanguage == null) {
-            "Complete realtime transcripts do not support native translation"
+        val normalizedLanguages = languages.map { it.trim().lowercase() }
+        require(languages == normalizedLanguages && normalizedLanguages.size <= 32 &&
+            normalizedLanguages.distinct().size == normalizedLanguages.size &&
+            normalizedLanguages.all { it.matches(Regex("[a-z]{2,3}(-[a-z0-9]{2,8})*")) }) {
+            "Thread voice language hints are invalid"
         }
     }
 }
 
 @Serializable
-@SerialName("start_live_voice_provider_vad")
-data class StartLiveVoiceProviderVadRequest(
-    val languageCode: String? = null,
-    val prompt: String? = null,
-) : ClientRequest
-
-@Serializable
-@SerialName("get_live_voice_provider_vad_availability")
-data object GetLiveVoiceProviderVadAvailabilityRequest : ClientRequest
+@SerialName("start_realtime_transcription")
+data class StartRealtimeTranscriptionRequest(
+    val sessionId: String,
+    val languages: List<String> = listOf("he", "en", "ru"),
+    val transcriptionRuntimeSelection: AiRuntimeSelection? = null,
+    val sonioxEndpointDetectionEnabled: Boolean = false,
+    val resultMode: RealtimeTranscriptionResultMode = RealtimeTranscriptionResultMode.SEGMENTS,
+) : ClientRequest {
+    init {
+        require(realtimeSessionIdPattern.matches(sessionId)) { "Invalid realtime transcription session id" }
+    }
+}
 
 @Serializable
 data class RemoteAudioRecording(
@@ -1032,48 +1039,54 @@ data class SynthesizeSpeechStreamCommand(
 ) : ClientPayload
 
 @Serializable
-@SerialName("live_interpreter_audio_chunk")
-data class LiveInterpreterAudioChunkCommand(
-    val sessionId: String,
-    val chunk: PcmAudioChunk,
-) : ClientPayload {
-    init {
-        require(liveSessionIdPattern.matches(sessionId)) { "Invalid Live session id" }
-    }
-}
-
-@Serializable
-@SerialName("stop_live_interpreter")
-data class StopLiveInterpreterCommand(
-    val sessionId: String,
-) : ClientPayload {
-    init {
-        require(liveSessionIdPattern.matches(sessionId)) { "Invalid Live session id" }
-    }
-}
-
-@Serializable
-@SerialName("cancel_live_interpreter")
-data class CancelLiveInterpreterCommand(
-    val sessionId: String,
-) : ClientPayload {
-    init {
-        require(liveSessionIdPattern.matches(sessionId)) { "Invalid Live session id" }
-    }
-}
-
-@Serializable
-@SerialName("live_voice_provider_vad_audio_chunk")
-data class LiveVoiceProviderVadAudioChunkCommand(
-    val sessionId: String,
+@SerialName("thread_voice_session_audio_chunk")
+data class ThreadVoiceSessionAudioChunkCommand(
+    val sessionId: ThreadVoiceSession.Id,
     val chunk: PcmAudioChunk,
 ) : ClientPayload
 
 @Serializable
-@SerialName("stop_live_voice_provider_vad")
-data class StopLiveVoiceProviderVadCommand(
-    val sessionId: String,
+@SerialName("stop_thread_voice_session")
+data class StopThreadVoiceSessionCommand(
+    val sessionId: ThreadVoiceSession.Id,
 ) : ClientPayload
+
+@Serializable
+@SerialName("cancel_thread_voice_session")
+data class CancelThreadVoiceSessionCommand(
+    val sessionId: ThreadVoiceSession.Id,
+) : ClientPayload
+
+@Serializable
+@SerialName("realtime_transcription_audio_chunk")
+data class RealtimeTranscriptionAudioChunkCommand(
+    val sessionId: String,
+    val chunk: PcmAudioChunk,
+) : ClientPayload {
+    init {
+        require(realtimeSessionIdPattern.matches(sessionId)) { "Invalid Realtime transcription session id" }
+    }
+}
+
+@Serializable
+@SerialName("stop_realtime_transcription")
+data class StopRealtimeTranscriptionCommand(
+    val sessionId: String,
+) : ClientPayload {
+    init {
+        require(realtimeSessionIdPattern.matches(sessionId)) { "Invalid Realtime transcription session id" }
+    }
+}
+
+@Serializable
+@SerialName("cancel_realtime_transcription")
+data class CancelRealtimeTranscriptionCommand(
+    val sessionId: String,
+) : ClientPayload {
+    init {
+        require(realtimeSessionIdPattern.matches(sessionId)) { "Invalid Realtime transcription session id" }
+    }
+}
 
 @Serializable
 @SerialName("settings")
@@ -1534,26 +1547,26 @@ data class SpeechSynthesisResponse(
 ) : ServerResponse
 
 @Serializable
-@SerialName("live_interpreter_started")
-data class LiveInterpreterStartedResponse(
+@SerialName("thread_voice_session_started")
+data class ThreadVoiceSessionStartedResponse(
+    val session: ThreadVoiceSession,
+) : ServerResponse
+
+@Serializable
+@SerialName("thread_voice_session_availability")
+data class ThreadVoiceSessionAvailabilityResponse(
+    val unavailableReason: SpeechAvailabilityFailure?,
+) : ServerResponse
+
+@Serializable
+@SerialName("realtime_transcription_started")
+data class RealtimeTranscriptionStartedResponse(
     val sessionId: String,
 ) : ServerResponse
 
 @Serializable
 @SerialName("realtime_transcription_availability")
 data class RealtimeTranscriptionAvailabilityResponse(
-    val unavailableReason: SpeechAvailabilityFailure?,
-) : ServerResponse
-
-@Serializable
-@SerialName("live_voice_provider_vad_started")
-data class LiveVoiceProviderVadStartedResponse(
-    val sessionId: String,
-) : ServerResponse
-
-@Serializable
-@SerialName("live_voice_provider_vad_availability")
-data class LiveVoiceProviderVadAvailabilityResponse(
     val unavailableReason: SpeechAvailabilityFailure?,
 ) : ServerResponse
 
@@ -1713,16 +1726,31 @@ data class SpeechSynthesisFailedEvent(
 ) : ServerPayload
 
 @Serializable
-@SerialName("live_interpreter_status")
-data class LiveInterpreterStatusEvent(
+sealed interface ThreadVoiceSessionEvent : ServerPayload
+
+@Serializable
+@SerialName("thread_voice_session_state")
+data class ThreadVoiceSessionStateEvent(
+    val session: ThreadVoiceSession,
+) : ThreadVoiceSessionEvent
+
+@Serializable
+@SerialName("thread_voice_segment_finalized")
+data class ThreadVoiceSegmentFinalizedEvent(
+    val segment: ThreadVoiceSession.Segment,
+) : ThreadVoiceSessionEvent
+
+@Serializable
+@SerialName("realtime_transcription_status")
+data class RealtimeTranscriptionStatusEvent(
     val sessionId: String,
     val messageKey: String,
     val arguments: Map<String, String> = emptyMap(),
 ) : ServerPayload
 
 @Serializable
-@SerialName("live_interpreter_transcript")
-data class LiveInterpreterTranscriptEvent(
+@SerialName("realtime_transcription_transcript")
+data class RealtimeTranscriptionTranscriptEvent(
     val sessionId: String,
     val segmentId: String,
     val sequenceNumber: Int?,
@@ -1760,93 +1788,17 @@ data class RealtimeTranscriptionCompletedEvent(
 }
 
 @Serializable
-@SerialName("live_interpreter_native_translation")
-data class LiveInterpreterNativeTranslationEvent(
-    val sessionId: String,
-    val segmentId: String,
-    val sequenceNumber: Int,
-    val text: String,
-    val isFinal: Boolean,
-    val targetLanguage: String,
-    val sourceLanguage: String? = null,
-    val speakerId: String? = null,
-) : ServerPayload {
-    init {
-        require(segmentId.isNotBlank()) { "Live native translation segment id must not be blank" }
-        require(sequenceNumber >= 0) { "Live native translation position must not be negative" }
-        require(targetLanguage.matches(Regex("[a-z]{2,3}(-[a-z0-9]{2,8})*"))) {
-            "Live native translation target language is invalid"
-        }
-        require(sourceLanguage == null || sourceLanguage.matches(Regex("[a-z]{2,3}(-[a-z0-9]{2,8})*"))) {
-            "Live native translation source language is invalid"
-        }
-        require(speakerId == null || speakerId.isNotBlank() && speakerId.length <= 64) {
-            "Live native translation speaker id is invalid"
-        }
-    }
-}
-
-@Serializable
-@SerialName("live_interpreter_stopped")
-data class LiveInterpreterStoppedEvent(
+@SerialName("realtime_transcription_stopped")
+data class RealtimeTranscriptionStoppedEvent(
     val sessionId: String,
 ) : ServerPayload
 
 @Serializable
-@SerialName("live_interpreter_failed")
-data class LiveInterpreterFailedEvent(
+@SerialName("realtime_transcription_failed")
+data class RealtimeTranscriptionFailedEvent(
     val sessionId: String,
     val message: String,
     val retryable: Boolean,
-) : ServerPayload
-
-@Serializable
-@SerialName("live_voice_provider_vad_status")
-data class LiveVoiceProviderVadStatusEvent(
-    val sessionId: String,
-    val message: String,
-) : ServerPayload
-
-@Serializable
-@SerialName("live_voice_provider_vad_speech_started")
-data class LiveVoiceProviderVadSpeechStartedEvent(
-    val sessionId: String,
-    val itemId: String,
-) : ServerPayload
-
-@Serializable
-@SerialName("live_voice_provider_vad_speech_stopped")
-data class LiveVoiceProviderVadSpeechStoppedEvent(
-    val sessionId: String,
-) : ServerPayload
-
-@Serializable
-@SerialName("live_voice_provider_vad_transcript_delta")
-data class LiveVoiceProviderVadTranscriptDeltaEvent(
-    val sessionId: String,
-    val itemId: String,
-    val delta: String,
-) : ServerPayload
-
-@Serializable
-@SerialName("live_voice_provider_vad_transcript_completed")
-data class LiveVoiceProviderVadTranscriptCompletedEvent(
-    val sessionId: String,
-    val itemId: String,
-    val text: String,
-) : ServerPayload
-
-@Serializable
-@SerialName("live_voice_provider_vad_stopped")
-data class LiveVoiceProviderVadStoppedEvent(
-    val sessionId: String,
-) : ServerPayload
-
-@Serializable
-@SerialName("live_voice_provider_vad_failed")
-data class LiveVoiceProviderVadFailedEvent(
-    val sessionId: String,
-    val message: String,
 ) : ServerPayload
 
 private const val MAX_SPEECH_CAPTURE_SESSION_ID_LENGTH = 128

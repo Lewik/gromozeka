@@ -63,7 +63,7 @@ class OpenAiRealtimeTranscriptionService(
         }.getOrElse { error ->
             if (error is CancellationException) throw error
             (error as? SpeechAvailabilityException)?.failure
-                ?: SpeechAvailabilityFailure(Code.PROVIDER_VAD_UNAVAILABLE, diagnostic = error.message)
+                ?: SpeechAvailabilityFailure(Code.REALTIME_UNAVAILABLE, diagnostic = error.message)
         }
 
     suspend fun start(
@@ -90,10 +90,10 @@ class OpenAiRealtimeTranscriptionService(
         val speechToText = settingsProvider.userProfile.speechSettings.speechToText
         if (!speechToText.enabled) failSpeechAvailability(Code.SPEECH_TO_TEXT_DISABLED)
         if (speechToText.backend != UserProfile.SpeechSettings.SpeechToText.Backend.CONFIGURED_MODEL) {
-            failSpeechAvailability(Code.PROVIDER_VAD_REQUIRES_OPENAI)
+            failSpeechAvailability(Code.REALTIME_REQUIRES_OPENAI)
         }
         if (speechToText.audioSource != SpeechAudioSource.CurrentClient) {
-            failSpeechAvailability(Code.PROVIDER_VAD_REQUIRES_CLIENT_MICROPHONE)
+            failSpeechAvailability(Code.REALTIME_REQUIRES_CLIENT_MICROPHONE)
         }
 
         val runtime = aiConfigurationProvider.resolveAiRuntime(AiRuntimeAssignment.Purpose.SPEECH_TO_TEXT)
@@ -104,7 +104,7 @@ class OpenAiRealtimeTranscriptionService(
             failSpeechAvailability(Code.REALTIME_REQUIRES_SERVER)
         }
         if (runtime.connection.kind != AiConnection.Kind.OPENAI_API) {
-            failSpeechAvailability(Code.PROVIDER_VAD_REQUIRES_OPENAI)
+            failSpeechAvailability(Code.REALTIME_REQUIRES_OPENAI)
         }
 
         return runtime.modelConfiguration to OpenAiRealtimeTranscriptionConfiguration(

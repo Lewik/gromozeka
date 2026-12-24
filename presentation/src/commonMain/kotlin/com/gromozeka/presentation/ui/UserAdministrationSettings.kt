@@ -206,6 +206,8 @@ private fun RuntimeUserCard(
                                 is com.gromozeka.domain.model.UserIdentity.LocalLogin -> "@${identity.username}"
                                 is com.gromozeka.domain.model.UserIdentity.Telegram -> "Telegram: ${identity.telegramUserId}" +
                                     (identity.username?.let { " (@$it)" } ?: "")
+                                is com.gromozeka.domain.model.UserIdentity.VoiceSpeaker ->
+                                    "Voice: ${identity.speakerId} (${identity.voiceSessionId})"
                             }
                         },
                         style = MaterialTheme.typography.bodySmall,

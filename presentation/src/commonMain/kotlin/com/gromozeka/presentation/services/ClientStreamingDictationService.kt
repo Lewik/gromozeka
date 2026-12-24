@@ -3,15 +3,14 @@ package com.gromozeka.presentation.services
 import com.gromozeka.client.RealtimeTranscriptionClient
 import com.gromozeka.client.RealtimeTranscriptionRemoteSession
 import com.gromozeka.domain.model.PcmAudioChunk
-import com.gromozeka.domain.service.LiveTranscriptionException
+import com.gromozeka.domain.service.RealtimeTranscriptionException
 import com.gromozeka.presentation.services.translation.LocalizedText
 import com.gromozeka.presentation.services.translation.LocalizedTextException
 import com.gromozeka.presentation.services.translation.localizedText
-import com.gromozeka.remote.protocol.LiveInterpreterFailedEvent
-import com.gromozeka.remote.protocol.LiveInterpreterNativeTranslationEvent
-import com.gromozeka.remote.protocol.LiveInterpreterStatusEvent
-import com.gromozeka.remote.protocol.LiveInterpreterStoppedEvent
-import com.gromozeka.remote.protocol.LiveInterpreterTranscriptEvent
+import com.gromozeka.remote.protocol.RealtimeTranscriptionFailedEvent
+import com.gromozeka.remote.protocol.RealtimeTranscriptionStatusEvent
+import com.gromozeka.remote.protocol.RealtimeTranscriptionStoppedEvent
+import com.gromozeka.remote.protocol.RealtimeTranscriptionTranscriptEvent
 import com.gromozeka.remote.protocol.RealtimeTranscriptionCompletedEvent
 import com.gromozeka.remote.protocol.RealtimeTranscriptionResultMode
 import kotlinx.coroutines.CancellationException
@@ -196,12 +195,12 @@ class ClientStreamingDictationService(
             try {
                 remote.events.collect { event ->
                     when (event) {
-                        is LiveInterpreterStatusEvent -> {
+                        is RealtimeTranscriptionStatusEvent -> {
                             requireSession(remote, event.sessionId)
-                            if (event.messageKey == "interpreter.status.listening") ready.complete(Unit)
+                            if (event.messageKey == "voice.status.listening") ready.complete(Unit)
                         }
 
-                        is LiveInterpreterTranscriptEvent ->
+                        is RealtimeTranscriptionTranscriptEvent ->
                             error("Complete realtime transcription returned a segment event")
 
                         is RealtimeTranscriptionCompletedEvent -> {
@@ -211,12 +210,12 @@ class ClientStreamingDictationService(
                             }
                         }
 
-                        is LiveInterpreterFailedEvent -> {
+                        is RealtimeTranscriptionFailedEvent -> {
                             requireSession(remote, event.sessionId)
-                            throw LiveTranscriptionException(event.message, event.retryable)
+                            throw RealtimeTranscriptionException(event.message, event.retryable)
                         }
 
-                        is LiveInterpreterStoppedEvent -> {
+                        is RealtimeTranscriptionStoppedEvent -> {
                             requireSession(remote, event.sessionId)
                             check(finishRequested.isCompleted || cancelRequested.isCompleted) {
                                 "Realtime transcription stopped before dictation finished"
@@ -226,9 +225,6 @@ class ClientStreamingDictationService(
                             }
                             stopped.complete(Unit)
                         }
-
-                        is LiveInterpreterNativeTranslationEvent ->
-                            error("Streaming dictation did not request native translation")
 
                         else -> error("Unexpected realtime transcription event: ${event::class.simpleName}")
                     }
@@ -448,7 +444,7 @@ private class PcmAudioSpool(
         check(!closed) { "PCM spool is closed" }
         val nextBufferedBytes = bufferedBytes + chunk.data.size
         if (nextBufferedBytes > maximumBufferedBytes) {
-            throw LiveTranscriptionException(
+            throw RealtimeTranscriptionException(
                 "Streaming dictation audio spool exceeded $MAXIMUM_BUFFERED_SECONDS seconds",
                 retryable = true,
             )

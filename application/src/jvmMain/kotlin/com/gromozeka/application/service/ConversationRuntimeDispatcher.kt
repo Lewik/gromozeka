@@ -53,7 +53,12 @@ class ConversationRuntimeDispatcher(
         delivery: MessageDelivery,
         actorUserId: User.Id? = null,
         autoRespondAgentIds: Set<AgentDefinition.Id> = emptySet(),
+        expectedThreadId: Conversation.Thread.Id? = null,
+        acceptPreviouslySubmitted: Boolean = false,
     ): Boolean {
+        require(expectedThreadId == null || agentDefinitionId != null) {
+            "Expected thread binding requires an addressed agent invocation"
+        }
         artifactReferenceValidator.validateReferences(conversationId, message.content)
         val task = messageSubmissionTask(
             conversationId = conversationId,
@@ -62,14 +67,17 @@ class ConversationRuntimeDispatcher(
             placement = QueuedMessagePlacement.END_OF_TURN,
             actorUserId = actorUserId,
             autoRespondAgentIds = autoRespondAgentIds,
+            expectedThreadId = expectedThreadId,
         )
         val pendingTasks = runtimeCoordinator.listPending(conversationId)
         val updatesExistingTask = pendingTasks.any { it.userMessageIdOrNull() == message.id }
-        val accepted = if (updatesExistingTask) {
-            runtimeCoordinator.updatePendingMessageSubmission(task, delivery)
-        } else {
-            runtimeCoordinator.submitMessage(task, delivery)
+        val newlyAccepted = when {
+            updatesExistingTask && acceptPreviouslySubmitted -> false
+            updatesExistingTask -> runtimeCoordinator.updatePendingMessageSubmission(task, delivery)
+            else -> runtimeCoordinator.submitMessage(task, delivery)
         }
+        val accepted = newlyAccepted ||
+            (acceptPreviouslySubmitted && runtimeCoordinator.submit(task, acceptPreviouslySubmitted = true))
         if (accepted) {
             publishRuntimeSnapshot(conversationId)
             log.info {
@@ -411,6 +419,7 @@ class ConversationRuntimeDispatcher(
         placement: QueuedMessagePlacement,
         actorUserId: User.Id?,
         autoRespondAgentIds: Set<AgentDefinition.Id> = emptySet(),
+        expectedThreadId: Conversation.Thread.Id? = null,
     ): ConversationRuntimeTask =
         ConversationRuntimeTask(
             id = ConversationRuntimeTask.Id(userMessage.id.value),
@@ -420,6 +429,7 @@ class ConversationRuntimeDispatcher(
                 ConversationRuntimeTask.Payload.AgentInvocation(
                     userMessage = userMessage,
                     agentDefinitionId = it,
+                    expectedThreadId = expectedThreadId,
                 )
             } ?: ConversationRuntimeTask.Payload.PostMessage(userMessage, autoRespondAgentIds),
             placement = placement,

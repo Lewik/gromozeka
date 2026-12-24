@@ -5,6 +5,7 @@ import com.gromozeka.domain.model.syntheticKind
 import com.gromozeka.domain.model.AgentDefinition
 import com.gromozeka.domain.model.Conversation
 import com.gromozeka.domain.model.MessageDelivery
+import com.gromozeka.domain.model.ThreadVoiceSession
 import com.gromozeka.domain.model.WorkspaceMount
 import kotlin.time.Instant
 import kotlinx.serialization.Serializable
@@ -110,6 +111,41 @@ data class ConversationRuntimeSchedulingState(
         }
         require(updated.status != ProactiveCompaction.Status.RUNNING || updated == expected)
         return changed(withUpdatedProactiveCompaction(updated), true)
+    }
+
+    fun commitPreparedCompaction(
+        expected: ProactiveCompaction,
+        targetThread: Conversation.Thread,
+    ): ConversationRuntimeSchedulingState {
+        check(expected.status == ProactiveCompaction.Status.READY) { "Only a ready preparation may be committed" }
+        val completion = updateProactiveCompaction(expected, expected.copy(
+            status = ProactiveCompaction.Status.APPLIED,
+            checkpoint = null,
+            updatedAt = targetThread.createdAt,
+        ))
+        check(completion.result) { "Prepared compaction is no longer current" }
+        return completion.state.rebindVoiceInputsAfterAutomaticCompaction(expected.threadId, targetThread)
+    }
+
+    fun rebindVoiceInputsAfterAutomaticCompaction(
+        sourceThreadId: Conversation.Thread.Id,
+        targetThread: Conversation.Thread,
+    ): ConversationRuntimeSchedulingState {
+        check(targetThread.conversationId == conversationId && targetThread.originalThread == sourceThreadId &&
+            targetThread.id != sourceThreadId) {
+            "Automatic compaction must replace its source thread"
+        }
+
+        fun rebindVoiceInput(task: ConversationRuntimeTask): ConversationRuntimeTask {
+            val invocation = task.payload as? ConversationRuntimeTask.Payload.AgentInvocation ?: return task
+            if (invocation.expectedThreadId != sourceThreadId || !task.isThreadVoiceMessage()) return task
+            return task.copy(payload = invocation.copy(expectedThreadId = targetThread.id))
+        }
+
+        return copy(
+            pendingTasks = pendingTasks.map(::rebindVoiceInput),
+            activeInsertions = activeInsertions.map(::rebindVoiceInput),
+        )
     }
 
     fun cancelProactiveCompactionForHistoryMutation(now: Instant): ConversationRuntimeStateTransition<ProactiveCompaction?> {
@@ -964,7 +1000,11 @@ data class ConversationRuntimeSchedulingState(
         anchor: ConversationRuntimeTask,
     ): List<ConversationRuntimeTask> {
         val candidates = pendingTasks.filter { it.placement == placement && it.id != anchor.id }
-        if (placement == QueuedMessagePlacement.AFTER_TOOL_RESULT) return candidates
+        if (placement == QueuedMessagePlacement.AFTER_TOOL_RESULT) {
+            val first = candidates.firstOrNull() ?: return emptyList()
+            return if (first.isThreadVoiceMessage()) listOf(first)
+            else candidates.takeWhile { !it.isThreadVoiceMessage() }
+        }
         val recipients = anchor.humanBatchRecipients() ?: return emptyList()
         // Do not jump across another actor, recipient set, history operation, or runtime
         // notification. Those tasks retain their own response and execution authority.
@@ -974,13 +1014,16 @@ data class ConversationRuntimeSchedulingState(
         }
     }
 
+    private fun ConversationRuntimeTask.isThreadVoiceMessage(): Boolean =
+        userMessageOrNull()?.providerMetadata?.containsKey(ThreadVoiceSession.METADATA_SESSION_ID) == true
+
     private fun ConversationRuntimeTask.humanBatchRecipients(): Set<AgentDefinition.Id>? {
         val message = userMessageOrNull() ?: return null
         if (actorUserId == null || externalChannel != null ||
             message.role != Conversation.Message.Role.USER ||
             (message.author as? Conversation.Message.Author.User)?.userId != actorUserId ||
             message.instructions.any { it is Conversation.Message.Instruction.Source.Agent } ||
-            message.syntheticKind != null
+            message.syntheticKind != null || isThreadVoiceMessage()
         ) return null
         return when (val input = payload) {
             is ConversationRuntimeTask.Payload.AgentInvocation -> setOf(input.agentDefinitionId)

@@ -16,6 +16,20 @@ class OpenAiSubscriptionContextQueryIsolationTest {
         assertEquals("target", second.options.toolContext["promptCacheKey"])
     }
 
+    @Test fun `translation keeps the conversation prompt cache key but isolates provider session state`() {
+        val base = request("target", AI_TEXT_TRANSLATION_PURPOSE)
+        fun translation(id: String) = base.copy(options = base.options.copy(
+            toolContext = base.options.toolContext + (AI_TEXT_TRANSLATION_REQUEST_CONTEXT_KEY to id),
+        ))
+        assertEquals("target:text-translation:one", translation("one").subscriptionTransportNamespace("runtime"))
+        assertNotEquals(
+            translation("one").subscriptionTransportNamespace("runtime"),
+            translation("two").subscriptionTransportNamespace("runtime"),
+        )
+        assertEquals("target", translation("one").options.toolContext["promptCacheKey"])
+        assertFailsWith<IllegalArgumentException> { base.subscriptionTransportNamespace("runtime") }
+    }
+
     @Test fun `existing auxiliary and ordinary transport namespaces stay unchanged`() {
         assertEquals("target", request("target", null).subscriptionTransportNamespace("runtime"))
         for (purpose in listOf("MESSAGE_SQUASH", "AGENT_RESPONSE_REVIEW")) {

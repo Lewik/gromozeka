@@ -1,6 +1,6 @@
 package com.gromozeka.infrastructure.ai.soniox
 
-import com.gromozeka.domain.service.LiveTranscriptionException
+import com.gromozeka.domain.service.RealtimeTranscriptionException
 import java.net.URI
 import java.net.http.WebSocket
 import java.net.http.WebSocketHandshakeException
@@ -127,7 +127,7 @@ internal class SonioxRealtimeSttSession(
             throwDeliveredFailureIfAny()
             startPingLoop()
         } catch (error: TimeoutCancellationException) {
-            val actual = failure.get() ?: LiveTranscriptionException(
+            val actual = failure.get() ?: RealtimeTranscriptionException(
                 "Soniox did not negotiate stream reconnect",
                 retryable = true,
                 cause = error,
@@ -170,7 +170,7 @@ internal class SonioxRealtimeSttSession(
         try {
             withTimeout(timing.finishTimeoutMillis) { finished.await() }
         } catch (error: TimeoutCancellationException) {
-            val timeout = LiveTranscriptionException(
+            val timeout = RealtimeTranscriptionException(
                 "Soniox realtime finalization timed out",
                 retryable = true,
                 cause = error,
@@ -306,7 +306,7 @@ internal class SonioxRealtimeSttSession(
                     if (overdue != null) {
                         connectionLost(
                             overdue,
-                            LiveTranscriptionException(
+                            RealtimeTranscriptionException(
                                 "Soniox realtime connection stopped answering pings",
                                 retryable = true,
                             ),
@@ -360,7 +360,7 @@ internal class SonioxRealtimeSttSession(
                     reconnecting = true
                     startReconnect = true
                 } catch (error: Exception) {
-                    terminalFailure = LiveTranscriptionException(
+                    terminalFailure = RealtimeTranscriptionException(
                         "Soniox realtime connection was interrupted before reconnect was available",
                         retryable = true,
                         cause = cause,
@@ -384,7 +384,7 @@ internal class SonioxRealtimeSttSession(
             val snapshot = try {
                 synchronized(stateLock) {
                     if (reconnectState.reconnectAttemptSucceededWithoutResponse() >= SONIOX_MAX_SILENT_RECONNECTS) {
-                        throw LiveTranscriptionException(
+                        throw RealtimeTranscriptionException(
                             "Soniox realtime stream reconnected repeatedly without receiving a response",
                             retryable = true,
                         )
@@ -398,7 +398,7 @@ internal class SonioxRealtimeSttSession(
             val now = System.nanoTime()
             val remainingMillis = (snapshot.deadlineNanos - now) / 1_000_000L
             if (remainingMillis <= 0) {
-                fail(LiveTranscriptionException(
+                fail(RealtimeTranscriptionException(
                     "Soniox realtime stream was not reconnected before its window closed",
                     retryable = true,
                     cause = lastError,
@@ -437,7 +437,7 @@ internal class SonioxRealtimeSttSession(
                     maxOf(1L, (snapshot.deadlineNanos - System.nanoTime()) / 1_000_000L),
                 )
                 withTimeout(replyTimeoutMillis) { reconnectReply.await() }
-                if (connection.lost.get()) throw LiveTranscriptionException(
+                if (connection.lost.get()) throw RealtimeTranscriptionException(
                     "Soniox realtime reconnect connection was lost",
                     retryable = true,
                 )
@@ -486,12 +486,12 @@ internal class SonioxRealtimeSttSession(
             } catch (error: Exception) {
                 if (error is CancellationException && error !is TimeoutCancellationException) throw error
                 val actual = when (error) {
-                    is TimeoutCancellationException -> LiveTranscriptionException(
+                    is TimeoutCancellationException -> RealtimeTranscriptionException(
                         "Soniox realtime reconnect attempt timed out",
                         retryable = true,
                         cause = error,
                     )
-                    is LiveTranscriptionException -> error
+                    is RealtimeTranscriptionException -> error
                     else -> transportFailure("Soniox realtime reconnect attempt failed", error)
                 }
                 if (!actual.retryable) {
@@ -562,7 +562,7 @@ internal class SonioxRealtimeSttSession(
             connection.socket = socket
             if (closed.get() || connection.lost.get()) {
                 connection.abort()
-                throw LiveTranscriptionException("Soniox realtime connection closed during startup", retryable = true)
+                throw RealtimeTranscriptionException("Soniox realtime connection closed during startup", retryable = true)
             }
             return connection
         } catch (error: Exception) {
@@ -635,7 +635,7 @@ internal class SonioxRealtimeSttSession(
     private fun handleReconnectReply(connection: ConnectionState, response: SonioxRealtimeResponse) {
         val reply = checkNotNull(connection.reconnectReply) { "Soniox reconnect reply owner is missing" }
         response.errorType?.let { type ->
-            reply.completeExceptionally(LiveTranscriptionException(
+            reply.completeExceptionally(RealtimeTranscriptionException(
                 message = "Soniox realtime reconnect failed: $type${response.errorMessage?.let { ": $it" }.orEmpty()}",
                 retryable = type in setOf(
                     "request_timeout",
@@ -671,7 +671,7 @@ internal class SonioxRealtimeSttSession(
             if (connection.generation != inboundGeneration) return
             response.errorType?.let { type ->
                 reconnectState.heardFromServer(nowNanos)
-                throw LiveTranscriptionException(
+                throw RealtimeTranscriptionException(
                     message = "Soniox realtime failed: $type${response.errorMessage?.let { ": $it" }.orEmpty()}",
                     retryable = type in setOf(
                         "request_timeout",
@@ -696,10 +696,10 @@ internal class SonioxRealtimeSttSession(
             totalAudioMillis = response.totalAudioMillis
             if (response.finished) terminalResponseReceived.set(true)
             if (queuedResponseCount >= SONIOX_MAX_PENDING_RESPONSES) {
-                throw LiveTranscriptionException("Soniox realtime response buffer overflow", retryable = true)
+                throw RealtimeTranscriptionException("Soniox realtime response buffer overflow", retryable = true)
             }
             if (!deliveryChannel.trySend(Delivery.Response(response)).isSuccess) {
-                throw LiveTranscriptionException("Soniox realtime response delivery is closed", retryable = true)
+                throw RealtimeTranscriptionException("Soniox realtime response delivery is closed", retryable = true)
             }
             queuedResponseCount += 1
         }
@@ -762,18 +762,18 @@ internal class SonioxRealtimeSttSession(
         }
     }
 
-    private fun connectionFailure(message: String, error: Exception): LiveTranscriptionException {
+    private fun connectionFailure(message: String, error: Exception): RealtimeTranscriptionException {
         val handshake = error.cause as? WebSocketHandshakeException ?: error as? WebSocketHandshakeException
         val status = handshake?.response?.statusCode()
-        return LiveTranscriptionException(
+        return RealtimeTranscriptionException(
             message = if (status == null) message else "$message (HTTP $status)",
             retryable = status == null || status == 408 || status == 429 || status >= 500,
             cause = error,
         )
     }
 
-    private fun transportFailure(message: String, error: Exception): LiveTranscriptionException =
-        (error as? LiveTranscriptionException) ?: LiveTranscriptionException(
+    private fun transportFailure(message: String, error: Exception): RealtimeTranscriptionException =
+        (error as? RealtimeTranscriptionException) ?: RealtimeTranscriptionException(
             message,
             retryable = true,
             cause = error,
@@ -813,7 +813,7 @@ internal class SonioxRealtimeSttSession(
         }
 
         override fun onError(webSocket: WebSocket, error: Throwable) {
-            val interrupted = LiveTranscriptionException(
+            val interrupted = RealtimeTranscriptionException(
                 "Soniox realtime connection was interrupted",
                 retryable = true,
                 cause = error,
@@ -828,7 +828,7 @@ internal class SonioxRealtimeSttSession(
 
         override fun onClose(webSocket: WebSocket, statusCode: Int, reason: String): CompletionStage<*>? {
             if (!closed.get() && !terminalResponseReceived.get()) {
-                val interrupted = LiveTranscriptionException(
+                val interrupted = RealtimeTranscriptionException(
                     "Soniox realtime connection closed (code $statusCode)",
                     retryable = true,
                 )

@@ -391,127 +391,38 @@ auto-send rules as bounded transcription. A lost connection fails that phrase
 explicitly; this path does not replay audio or attempt seamless resume. Worker
 input remains a bounded capture handled by the `SPEECH_TO_TEXT` assignment.
 
-### Live transcription
+### Realtime transcription
 
-The separate Live tab shows original-language transcription and optional contextual
-translations into multiple languages. Recognition uses an enabled Server-targeted
-OpenAI or Soniox API model with the `REALTIME_TRANSCRIPTION` capability. The
-`REALTIME_TRANSCRIPTION` runtime assignment supplies the default model; a user may
-explicitly select another eligible model. Bootstrap inserts missing bundled catalog
-entries but does not rewrite an existing model configuration or assignment.
-The bundled default is `gpt-transcribe`; `gpt-live-transcribe` and Soniox STT v6
-remain eligible alternatives. `whisper-1` remains available for bounded
-`SPEECH_TO_TEXT` requests but is deliberately not a realtime model. The Live tab
-and current-client PTT share the realtime assignment while keeping separate UI
-and result contracts.
+`REALTIME_TRANSCRIPTION` supplies streaming speech recognition for current-client PTT
+and thread voice. There is no separate Live tab. The client sends mono PCM16 at 16 kHz,
+big endian, and the Server owns ordering, admission, provider lifetime, Stop drain, and
+Cancel cleanup.
 
-The client sends mono PCM16 at 16 kHz, big endian. `gpt-transcribe` uses provider
-`semantic_vad` at `eagerness=low`, while `gpt-live-transcribe` uses the client
-silence/max-turn detector and receives `delay=low`. Their Stop path drains commit
-acknowledgements and final transcripts. There is no audio overlap or LLM transcript
-stabilizer in any path, and translation never modifies the original.
+Current-client PTT requests one complete phrase. Partial and per-segment provider text
+remain internal; release drains immutable finals into one result and then uses the normal
+voice-input delivery queue. A lost connection fails the phrase explicitly and never
+replays unknown audio effects. OpenAI realtime transcription requires a Server-targeted
+OpenAI API runtime and the current client's microphone.
 
-The root client controller owns the logical session across tab switches. Its text
-is held in client memory for that app lifetime, not stored in conversation history.
-A failed stage marks unfinished fragments and possible audio gaps. Retryable
-failures use bounded fresh connections; permanent/contract failures pause for
-explicit continuation. Stop drains pending originals and must not report a failed
-drain as success. Native iOS currently reports streaming capture as unavailable;
-it does not fall back to sliced recordings.
+Thread voice requires a Soniox realtime runtime with provider endpoint detection and
+speaker diarization. Each non-empty finalized item becomes one ordinary conversation
+message and is steered immediately to the session's pinned agent. The timeline preserves
+provider commit order even if a later final arrives first. A duration-bounded one-minute
+Server spool absorbs temporary provider backpressure; overflow is a visible retryable
+session failure rather than silent audio loss. Soniox reconnect remains inside the
+provider adapter and preserves the same stream only when the provider confirms the
+numbered handoff. While local assistant TTS is playing, the client replaces microphone
+chunks with equal-length zero PCM, preserving sequence and stream timing without feeding
+the assistant's own voice back into Soniox. User barge-in during playback is intentionally
+not supported yet. Thread voice does not request provider-native translation; optional UI
+translation uses the independent `TEXT_TRANSLATION` runtime.
 
-`node --test scripts/test-browser-audio-recorder.cjs` checks shared browser
-AudioContext ownership and verifies that the stateful 48/44.1 kHz to 16 kHz Live
-resampler is split-invariant and preserves its long-run sample count, without
-recording a microphone. Focused JVM tests cover
-Live ownership, cancellation, ordering, reconnect and native WebSocket framing.
-Local fake-ASR tests do not establish actual OpenAI model access or recognition
-quality; those require a separate authorized audio evaluation.
-
-`OpenAiLiveTranscriptionLiveTest` is an opt-in real-provider smoke test. Enable it
-with `GROMOZEKA_OPENAI_LIVE_SMOKE=true`, inject `OPENAI_API_KEY` through the secret
-store, and set `GROMOZEKA_OPENAI_LIVE_AUDIO_DIR` to a directory containing synthetic
-`en.pcm`, `he.pcm` and `ru.pcm`: mono PCM16 big endian at 16 kHz, at most 30 seconds
-each. The spoken fixtures must mention a blue notebook on a table in their
-original languages (English: `blue`, `notebook`; Hebrew: `מחברת`, `שולחן`;
-Russian: `тетрадь`, `стол`). The test streams them in real time and verifies the
-committed originals. `GROMOZEKA_OPENAI_LIVE_MODEL` defaults to `gpt-live-transcribe`;
-set it to `gpt-transcribe` to test committed-turn transcription. The former must
-emit native partials before the first commit; the latter must not. The test does
-not start the application or record a microphone. `GROMOZEKA_OPENAI_LIVE_HINTS`
-defaults to `he,en,ru`; set it to an empty string to evaluate automatic detection.
-Run this opt-in test with `--no-configuration-cache` so a cached Gradle test task
-does not retain stale environment values. The effective model and hints are
-printed before connecting. Do not pass a literal key through command-line
-arguments or commit API keys.
-
-### Soniox Live 2
-
-`soniox-api-stt-rt-v6` is an optional Live transcription model configuration on the
-disabled `soniox-api` connection. Enable the connection explicitly, provide
-`SONIOX_API_KEY`, and select **Soniox Live 2
-(STT v6)** in the Live model menu. The connection may override its realtime endpoint;
-the default is `https://stt-rt.soniox.com/transcribe-websocket`, and regional projects
-can use the corresponding EU, Japan, or India endpoint.
-
-The client sends the existing PCM16BE/16 kHz mono stream directly to Soniox. The
-session enables language identification and speaker diarization. **Semantic endpoints**
-are an optional Soniox-only Live setting and are off by default because Soniox documents
-reduced realtime diarization accuracy when endpoint detection is enabled. The choice is
-fixed for an active or resumable Live session. When enabled, the provider's default
-endpoint latency and sensitivity settings are used. Manual
-finalization remains disabled: Soniox may revise provisional tokens itself, while
-finalized tokens are immutable. A final `<end>` token closes the current source
-block without entering visible text or stopping the microphone/WebSocket. The UI shows
-provisional text immediately and attaches Soniox's session-stable anonymous speaker
-label to finalized source blocks. Speaker changes close translation source blocks so
-text from different people is not merged into one translatable passage. Sentence
-punctuation still closes a final segment, and an eight-second safety threshold waits
-for the next word boundary and therefore never splits a Soniox subword token.
-
-The provider keeps the API key on the Server and enables Soniox stream reconnect.
-Application-level pings detect a silently lost connection and acknowledge the numbered
-audio journal. A replacement WebSocket presents the provider's reconnect token and last
-received response sequence, suppresses replayed responses by `seq`, and resends only
-messages after Soniox's `last_request`. The handoff remains closed to new writes until an
-immediate checkpoint pong confirms every resend. Incoming PCM remains in a duration-bounded
-20-second journal during the handoff; exhausting that bound fails the stage explicitly
-instead of silently losing audio. Stop is a numbered empty text frame and remains
-reconnectable until Soniox returns `finished`.
-
-A successful handoff preserves the same provider stream, transcript, language state and
-speaker identities. If its reconnect window closes or the provider refuses the handoff,
-the existing Live recovery starts a new stage and marks the resulting source gap. A
-single Soniox stream supports up to 300 minutes according to the provider contract;
-reconnect does not reset that limit, so longer meetings still require a future planned
-handoff. Realtime speaker labels can change while provisional and are bound only when
-final tokens arrive.
-
-Live 2 can also enable Soniox's native one-way speech translation for one target
-language on the same WebSocket. The original and translated token chunks remain
-separate; translated chunks have no audio timestamps, so the provider binds each one
-to the preceding finalized original chunk and preserves its speaker and source
-language. Speech already in the target language is passed through from the original
-tokens because Soniox intentionally emits no redundant translation tokens. This native
-column is skipped by the OpenAI text translator; any additional selected languages
-continue through the independent contextual text-translation pipeline.
-
-`SonioxLiveTranscriptionLiveTest` is an opt-in production-adapter evaluation. Set
-`GROMOZEKA_SONIOX_LIVE_SMOKE=true`, inject `SONIOX_API_KEY`, and point
-`GROMOZEKA_SONIOX_LIVE_AUDIO` to a one-second to five-minute recording. Optional
-variables are `GROMOZEKA_SONIOX_LIVE_HINTS`,
-`GROMOZEKA_SONIOX_LIVE_MIN_SPEAKERS`, and comma-separated
-`GROMOZEKA_SONIOX_LIVE_EXPECTED`. Set `GROMOZEKA_SONIOX_LIVE_ENDPOINT_DETECTION=true`
-to run the main smoke with semantic endpoints; it defaults to false like the UI.
-Set `GROMOZEKA_SONIOX_LIVE_TRANSLATE_TO` to
-exercise native one-way translation and optionally provide comma-separated
-`GROMOZEKA_SONIOX_LIVE_EXPECTED_TRANSLATION`. The test streams in real time and
-verifies provisional text, ordered immutable originals and translations, timestamps,
-languages, speaker labels, and admission cleanup. It does not record a hardware
-microphone. Set `GROMOZEKA_SONIOX_ENDPOINT_SMOKE=true` with the same audio and expected
-terms to run a second opt-in A/B: the test streams identical audio plus three seconds of
-silence with endpoint detection off and on, then verifies that only the enabled stream
-returns `<end>` before the explicit finish signal and that both transcripts retain the
-expected text.
+`OpenAiRealtimeTranscriptionLiveTest` and `SonioxRealtimeTranscriptionLiveTest` remain opt-in
+real-provider adapter evaluations. They use synthetic or user-supplied audio and named
+environment credentials; they do not start the application or record a microphone.
+Their existing `GROMOZEKA_OPENAI_LIVE_*` and `GROMOZEKA_SONIOX_LIVE_*` variables name the
+provider test fixtures, not a product Live tab. Local unit tests cover PCM ordering,
+terminal drain, reconnect framing, diarized final ordering, ownership, and cancellation.
 
 The separate `stt-async-v6` model configuration can be assigned to `SPEECH_TO_TEXT`
 for bounded push-to-talk transcription. The adapter uploads the complete captured WAV,
@@ -527,65 +438,74 @@ Files permissions, and point `GROMOZEKA_SONIOX_SPEECH_WAV` to a mono 16 kHz PCM 
 `GROMOZEKA_SONIOX_SPEECH_LANGUAGE` and comma-separated
 `GROMOZEKA_SONIOX_SPEECH_EXPECTED`.
 
-### Contextual Live text translation
+### Thread voice sessions
 
-`LIVE_TRANSLATION` is a separate optional runtime purpose requiring `TEXT_GENERATION`
-and `STRUCTURED_OUTPUT`. It may remain unassigned in a catalog, but using it requires
-an explicit model selection or assignment; it has no chat fallback. Any configuration
-with those capabilities is eligible when its configured execution target is available.
-The import template assigns `gpt-5.4-mini` with model-default `reasoning.effort=low`;
-Live does not impose reasoning settings on other selected models. The template does
-not silently change an existing catalog or fall back to chat/subscription assignments. Existing installations can
-select an eligible translation model in Live or configure the runtime purpose.
+A thread voice session is owned by one authenticated client connection and is pinned to
+one conversation, thread, and connected agent. The client streams ordered mono 16 kHz
+PCM16 to the Server. Soniox performs provider endpoint detection and diarization. Each
+non-empty finalized segment becomes an ordinary user-role conversation message and is
+submitted immediately with `STEER`; finalized segments are never accumulated into a
+batch. Stable message ids make a lost admission acknowledgement safe to retry without
+creating duplicate speech.
 
-Target languages can be added and removed while capture continues. The initial
-selection follows the client interface locale until explicitly overridden. A newly
-selected language catches up on all confirmed source history; completed translations
-of other languages are retained. An empty target selection disables translation.
-Each language has its own drafts, fixed prefix, errors and retry action. One shared
-round-robin worker performs one request at a time and batches newly available text;
-it does not wait artificially to fill a batch. Removing a target does not replay or
-cancel the ASR stream. A new logical meeting/model generation fences late responses.
+Diarized speakers start as active users without login or AI permission. Their stable
+voice identity is preserved on messages. The Server owner can inspect and bind that
+identity to an existing active user through `grz_voice_speaker_list` and
+`grz_voice_speaker_bind`; a fenced repeated binding is idempotent. The session fails
+explicitly if its source thread changes, access is revoked, the provider fails, or the
+bounded one-minute PCM spool overflows. Disconnect and Cancel abort unfinished provider
+work; Stop drains accepted audio and finalized segments before the terminal state.
 
-Shared source blocks group text, not sentence pairs. Languages may split or combine
-sentences within each block. Native finals are ordered by epoch and committed
-position, including empty finals; known finals survive a gap even when an earlier
-turn did not complete. The UI keeps original and target columns aligned by source
-block and distinguishes fixed output, revisable drafts, and translations catching up.
-Stop drains originals before fixing the completed translated tail.
+### On-demand message translation
 
-The prompt contains immutable source/translation context first, followed by the
-previous drafts, a continuous editable passage, its block alignment, and the target
-language. The passage and alignment represent the same original, not repeated
-speech; gaps remain explicit in both. Keeping discourse together lets later source
-evidence inform earlier editable wording. The response schema does not embed
-changing block ids or languages. Normal work keeps the two latest blocks revisable. Context
-grows to a 64,000-character high-water mark, then drops whole old blocks towards
-32,000 characters while retaining at least 2,400 original-source characters where
-available. These are bounded application policies, not guarantees about provider
-cache hits or translation quality. Cache keys are stable per authenticated user,
-logical meeting and target language. Cache reads are reported through normal AI usage.
-Tools and provider-native web access are disabled. Invalid output pauses the affected
-language explicitly, preserving old translations and allowing manual retry; it does
-not stop microphone capture. An internal source-planning failure stops that stage
-and remains visible rather than guessing a replacement state.
+`TEXT_TRANSLATION` is a separate optional runtime purpose requiring `TEXT_GENERATION`
+and `STRUCTURED_OUTPUT`, because it preserves the selected Agent's ordinary response contract.
+It has no chat fallback. The import template assigns `gpt-5.4-mini`; another eligible
+model can be selected explicitly without changing ordinary chat runtime selection.
 
-`LiveTranslationOpenAiLiveTest` exercises the real Server translation service and
-OpenAI SDK adapter using synthetic multilingual text, not a microphone or UI. Enable
-it with `GROMOZEKA_OPENAI_LIVE_TRANSLATION_SMOKE=true` and inject `OPENAI_API_KEY` from
-the secret store. The test uses a test admission implementation, not the production
-quota/identity database. It checks context-based draft revision, numbers, negation,
-mixed languages and quoted instructions, and reports cached-input usage on a growing
-prefix. `GROMOZEKA_OPENAI_LIVE_TRANSLATION_MODEL` optionally selects another catalog
-model spec for an explicit comparison without changing the application default.
-`GROMOZEKA_OPENAI_LIVE_TRANSLATION_REASONING` optionally selects an explicit effort
-for that comparison; otherwise the probe applies the actual model defaults. The
-effective model and reasoning configuration are printed before making requests.
-The separately gated `GROMOZEKA_OPENAI_LIVE_TRANSLATION_LAYOUT_PROBE=true` diagnostic
-runs the same source as a single passage rather than several output blocks.
-Run `:server:test --tests '*LiveTranslationOpenAiLiveTest'` with
-`--no-daemon --no-configuration-cache`. These probes are not human translation-quality
-certification or long-meeting/failure tests.
+Translation is a per-user presentation setting. The target language defaults to the
+interface language and can be overridden globally or for one thread. Desktop can show
+the translation beside, below, instead of, or on hover over the original. Compact and
+mobile layouts always show it below the original. Canonical conversation messages stay
+unchanged: translations are requested lazily for visible messages and are never appended
+to conversation history. Each client has one sent translation request at a time. Scrolling
+removes hidden messages from its unsent queue. A request that was already sent can finish
+and fill the cache before that client sends its next request.
+
+The Server runs only one translation model call at a time across all clients. Cache hits
+and not-modified responses do not wait for that slot. Waiting for a slot and running the
+model call each have a separate 180-second limit. If no slot becomes available in time,
+the request fails without calling the model. The client allows both limits plus 20 seconds
+for request preparation and transport.
+
+The client sends only the conversation, thread, target message, context agent, and target
+language. After rechecking current project, participant, branch, Agent, catalog, and Worker
+access, the Server captures the same normal Agent context through the target message. This
+preserves the ordinary system prompts, user profile, pins, skills, environment, authorship,
+roles, and message projection. The Server then appends one trusted user-role command asking
+the translation runtime to translate only the immediately preceding message. Tool calls are
+disabled; when supported by the translation runtime, the ordinary selected tool schemas are
+retained so the provider prefix remains as close as possible to a normal Agent request. The
+translation uses isolated provider session/continuation state and does not advance the
+ordinary chat runtime's continuation. For OpenAI Subscription the transport namespace is
+isolated while the ordinary conversation prompt-cache key is retained. When chat and
+translation use the same provider model, their request prefix can therefore reuse the same
+provider cache; a different eligible model still receives equivalent context.
+
+The Server caches only exact completed requests by a fingerprint covering the complete
+projected context and runtime selection. The client keeps a separate bounded display cache
+keyed by message content, context revision, context agent, and target language. Loading or
+editing earlier history invalidates the display entry and causes the Server to rebuild the
+canonical context; stale concurrent responses cannot replace newer UI state.
+
+`TextTranslationOpenAiTest` exercises the real OpenAI SDK adapter with ordinary conversation
+messages followed by the same final translation command. Enable it with
+`GROMOZEKA_OPENAI_TEXT_TRANSLATION_SMOKE=true`; optional comparison inputs are
+`GROMOZEKA_OPENAI_TEXT_TRANSLATION_MODEL` and
+`GROMOZEKA_OPENAI_TEXT_TRANSLATION_REASONING`. Run
+`:server:test --tests '*TextTranslationOpenAiTest'` with
+`--no-daemon --no-configuration-cache`. The probe is not human translation-quality
+certification.
 
 ## Personal Message Delivery
 

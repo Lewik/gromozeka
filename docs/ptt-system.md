@@ -10,13 +10,10 @@ The PTT route depends on the selected audio source:
   transcribes the resulting WAV through the finite backend: either the model assigned
   to `SPEECH_TO_TEXT` or Local Whisper.
 
-The finite backend also applies to phrase-based continuous voice input. It does not
-select the model used by current-client PTT.
-
 The current-client source defaults to the operating system's default microphone.
 Desktop and browser clients can instead select an exact microphone in Voice settings;
 Android and iOS currently use the system default input. The device-local selection is
-shared by PTT, the Live tab, and continuous voice input. A missing selected microphone
+shared by PTT and thread voice. A missing selected microphone
 remains selected and fails explicitly; Gromozeka does not silently fall back to another
 input. Browser device identifiers are origin-scoped and may change when the browser's
 site data is reset.
@@ -158,7 +155,7 @@ provider hints rather than a local language allowlist.
   audio suppression, and source-dependent handoff.
 - `ClientStreamingDictationService` owns speculative current-client PCM, the client
   spool, realtime transport, complete-result finalization, and realtime cancellation.
-- `LiveInterpreterApplicationService` owns Server PCM ordering, the Server spool,
+- `RealtimeTranscriptionApplicationService` owns Server PCM ordering, the Server spool,
   provider lifecycle, final transcript assembly, and AI admission outcome.
 - `VoiceTranscriptionQueue` owns lane ordering and delivery; it invokes finite
   recognition only for recorded audio and awaits already-running recognition for

@@ -1,11 +1,16 @@
 package com.gromozeka.infrastructure.db.persistence
 
 import com.gromozeka.domain.model.Conversation
+import com.gromozeka.domain.model.Conversation.Message.ContentItem.ContextCompactionResult
+import com.gromozeka.domain.model.MessageDelivery
 import com.gromozeka.domain.model.Project
+import com.gromozeka.domain.model.ThreadVoiceSession
 import com.gromozeka.domain.model.User
+import com.gromozeka.domain.model.UserIdentity
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.async
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.encodeToString
@@ -14,6 +19,7 @@ import com.gromozeka.domain.model.AgentDefinition
 import com.gromozeka.domain.service.*
 import com.gromozeka.infrastructure.db.runtime.PostgresConversationRuntimeCoordinator
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import org.flywaydb.core.Flyway
 import org.jetbrains.exposed.v1.jdbc.Database
@@ -26,6 +32,12 @@ import kotlin.time.Instant
 class PostgresConversationCompactionRepositoryTest {
     private val json = Json { encodeDefaults = true; ignoreUnknownKeys = false }
     private val now = Instant.fromEpochMilliseconds(123)
+
+    private enum class AutomaticCompaction(val origin: ContextCompactionResult.Origin) {
+        PREPARED(ContextCompactionResult.Origin.GROMOZEKA_POLICY),
+        BLOCKING(ContextCompactionResult.Origin.GROMOZEKA_POLICY),
+        PROVIDER(ContextCompactionResult.Origin.PROVIDER_AUTO),
+    }
 
     @Test fun `COW copies commit-time appends retains the original archive and continues turn numbering`() = runBlocking {
         withDatabase { f ->
@@ -117,6 +129,139 @@ class PostgresConversationCompactionRepositoryTest {
         }
     }
 
+    @Test fun `prepared COW keeps claimed and queued voice steering on the current thread`() =
+        assertVoiceSteeringSurvives(AutomaticCompaction.PREPARED)
+
+    @Test fun `blocking automatic COW keeps claimed and queued voice steering on the current thread`() =
+        assertVoiceSteeringSurvives(AutomaticCompaction.BLOCKING)
+
+    @Test fun `provider COW keeps claimed and queued voice steering on the current thread`() =
+        assertVoiceSteeringSurvives(AutomaticCompaction.PROVIDER)
+
+    private fun assertVoiceSteeringSurvives(compaction: AutomaticCompaction) = runBlocking {
+        withDatabase { f ->
+            val coordinator = PostgresConversationRuntimeCoordinator(f.source, json)
+            val foreground = f.claimForeground(coordinator)
+            val preparedId = if (compaction == AutomaticCompaction.PREPARED) {
+                val ready = f.readyPreparation(foreground.id, foreground.turnId)
+                val running = ready.copy(status = ProactiveCompaction.Status.RUNNING, checkpoint = null)
+                assertTrue(coordinator.beginProactiveCompaction(running))
+                assertTrue(coordinator.updateProactiveCompaction(running, ready))
+                ready.id
+            } else null
+
+            val first = f.invocation("voice-1", f.original.id)
+            val second = f.invocation("voice-2", f.original.id)
+            assertTrue(coordinator.submitMessage(first, MessageDelivery.STEER))
+            assertTrue(coordinator.submitMessage(second, MessageDelivery.STEER))
+            suspend fun claimedSteering(owner: ConversationRuntimeTask = foreground) = coordinator.claimActiveInsertions(
+                f.conversation.id, owner.id, f.executor, QueuedMessagePlacement.AFTER_TOOL_RESULT,
+            ).single()
+            assertEquals(first.id, claimedSteering().id)
+
+            assertTrue(f.commit(preparedId = preparedId, origin = compaction.origin))
+            assertEquals(f.derived.id, f.conversations.findById(f.conversation.id)?.currentThread)
+
+            fun rebound(task: ConversationRuntimeTask) = task.copy(
+                placement = QueuedMessagePlacement.AFTER_TOOL_RESULT,
+                payload = assertIs<ConversationRuntimeTask.Payload.AgentInvocation>(task.payload).copy(expectedThreadId = f.derived.id),
+            )
+            val firstClaim = claimedSteering()
+            assertEquals(rebound(first), firstClaim)
+            assertEquals(listOf(rebound(second)), coordinator.listPending(f.conversation.id))
+            assertTrue(coordinator.submit(first, acceptPreviouslySubmitted = true))
+            assertEquals(listOf(rebound(second)), coordinator.listPending(f.conversation.id))
+
+            val history = ExposedConversationMessageBatchRepository(json, f.messages)
+            suspend fun appendSteering(task: ConversationRuntimeTask) {
+                val invocation = assertIs<ConversationRuntimeTask.Payload.AgentInvocation>(task.payload)
+                assertEquals(listOf(invocation.userMessage), history.append(
+                    f.conversation.id, requireNotNull(invocation.expectedThreadId), listOf(invocation.userMessage), now,
+                ))
+            }
+            appendSteering(firstClaim)
+            val root = assertIs<ConversationRuntimeTask.Payload.AgentInvocation>(foreground.payload)
+            val continuation = foreground.copy(
+                id = ConversationRuntimeTask.Id("continuation"),
+                parentTaskId = foreground.id,
+                payload = ConversationRuntimeTask.Payload.LlmCall(root.userMessage.id, root.agentDefinitionId, iteration = 1),
+                requirements = foreground.requirements.copy(
+                    capabilities = foreground.requirements.capabilities + ConversationRuntimeCapability.AI_REQUEST_RESPONSE,
+                ),
+                idempotencyKey = "continuation",
+            )
+            assertTrue(coordinator.completeActiveTask(
+                f.conversation.id, foreground.id, f.executor, ConversationRuntimeTaskOutcome.Continue(continuation),
+            ))
+            assertNotNull(coordinator.claimDeliveredTask(
+                f.conversation.id, continuation.id, f.executor, continuation.requirements.capabilities, emptySet(),
+            ))
+            assertTrue(coordinator.markActiveTaskStarted(f.conversation.id, continuation.id, f.executor, kotlin.time.Clock.System.now()))
+            val secondClaim = claimedSteering(continuation)
+            assertEquals(rebound(second), secondClaim)
+            appendSteering(secondClaim)
+            assertTrue(coordinator.completeActiveTask(
+                f.conversation.id, continuation.id, f.executor, ConversationRuntimeTaskOutcome.CompleteTurn,
+            ))
+            assertTrue(coordinator.listPending(f.conversation.id).isEmpty())
+            assertEquals(listOf("first", "summary", "second", "voice-1", "voice-2"), f.ids(f.derived.id))
+            assertEquals(listOf("first", "second"), f.ids(f.original.id))
+        }
+    }
+
+    @Test fun `voice admission waiting behind the prepared COW rejects the old thread`() =
+        assertVoiceAdmissionWaitsForCow(AutomaticCompaction.PREPARED)
+
+    @Test fun `voice admission waiting behind a blocking automatic COW rejects the old thread`() =
+        assertVoiceAdmissionWaitsForCow(AutomaticCompaction.BLOCKING)
+
+    @Test fun `voice admission waiting behind a provider COW rejects the old thread`() =
+        assertVoiceAdmissionWaitsForCow(AutomaticCompaction.PROVIDER)
+
+    private fun assertVoiceAdmissionWaitsForCow(compaction: AutomaticCompaction) = runBlocking {
+        withDatabase { f ->
+            val coordinator = PostgresConversationRuntimeCoordinator(f.source, json)
+            val preparedId = if (compaction == AutomaticCompaction.PREPARED) {
+                f.installPreparation().id
+            } else {
+                f.claimForeground(coordinator)
+                null
+            }
+            val stale = f.invocation("voice-after-cow", f.original.id)
+            f.source.connection.use { blocker ->
+                blocker.autoCommit = false
+                val blockerPid = blocker.prepareStatement("SELECT pg_backend_pid() FROM conversations WHERE id = ? FOR UPDATE").use { statement ->
+                    statement.setString(1, f.conversation.id.value)
+                    statement.executeQuery().use { rows -> assertTrue(rows.next()); rows.getInt(1) }
+                }
+                val committing = async(Dispatchers.IO) { f.commit(preparedId = preparedId, origin = compaction.origin) }
+                try {
+                    val committingPid = f.awaitBlockedBy(blockerPid)
+                    val submitting = async { runCatching { coordinator.submitMessage(stale, MessageDelivery.STEER) } }
+                    f.awaitBlockedBy(committingPid, submitting)
+                    blocker.rollback()
+                    assertTrue(committing.await())
+                    assertIs<IllegalArgumentException>(submitting.await().exceptionOrNull())
+                } finally {
+                    blocker.rollback()
+                }
+            }
+            assertFailsWith<IllegalArgumentException> { coordinator.submit(stale, acceptPreviouslySubmitted = true) }
+            assertTrue(coordinator.listPending(f.conversation.id).isEmpty())
+            assertTrue(coordinator.submitMessage(f.invocation("voice-from-new-thread", f.derived.id), MessageDelivery.STEER))
+        }
+    }
+
+    @Test fun `manual COW does not move a voice task to another thread`() = runBlocking {
+        withDatabase { f ->
+            val coordinator = PostgresConversationRuntimeCoordinator(f.source, json)
+            val voice = f.invocation("voice-before-manual-cow", f.original.id)
+            assertTrue(coordinator.submitMessage(voice, MessageDelivery.STEER))
+            assertTrue(f.commit())
+            assertEquals(listOf(voice), coordinator.listPending(f.conversation.id))
+        }
+    }
+
     @Test fun `COW failure rolls back the preparation receipt too`() = runBlocking {
         withDatabase { f ->
             f.installPreparation()
@@ -197,16 +342,53 @@ class PostgresConversationCompactionRepositoryTest {
         val derived = Conversation.Thread(Conversation.Thread.Id("derived"), conversation.id, originalThread = original.id, createdAt = now, updatedAt = now)
         val first = message("first")
         val second = message("second")
-        val summary = Conversation.Message(Conversation.Message.Id("summary"), conversation.id,
-            role = Conversation.Message.Role.ASSISTANT, createdAt = now,
-            content = listOf(Conversation.Message.ContentItem.ContextCompactionResult(
-                payload = Conversation.Message.ContentItem.ContextCompactionResult.Payload.ReadableSummary("A complete handoff"),
-                origin = Conversation.Message.ContentItem.ContextCompactionResult.Origin.USER_REQUESTED,
-                strategy = Conversation.Message.ContentItem.ContextCompactionResult.Strategy.COMPACT,
-                sourceMessageIds = listOf(first.id), coverage = Conversation.Message.ContentItem.ContextCompactionResult.Coverage.SELECTED_MESSAGES,
-            )))
+        val summary = checkpoint(ContextCompactionResult.Origin.USER_REQUESTED)
+        private val preparedCheckpoint = checkpoint(ContextCompactionResult.Origin.GROMOZEKA_POLICY)
+        val executor = ConversationRuntimeExecutorIdentity.Server(ConversationRuntimeServerSessionId("server"))
+        private val agentId = AgentDefinition.Id("agent")
+        private val actorId = User.Id("actor")
+
+        private fun checkpoint(origin: ContextCompactionResult.Origin): Conversation.Message {
+            val providerManaged = origin == ContextCompactionResult.Origin.PROVIDER_AUTO
+            val fullCoverage = origin != ContextCompactionResult.Origin.USER_REQUESTED
+            val result = ContextCompactionResult(
+                payload = if (providerManaged) {
+                    ContextCompactionResult.Payload.OpaqueProviderState(JsonObject(mapOf("state" to JsonPrimitive("test-checkpoint"))))
+                } else ContextCompactionResult.Payload.ReadableSummary("A complete handoff"),
+                origin = origin,
+                strategy = if (providerManaged) ContextCompactionResult.Strategy.PROVIDER_MANAGED else ContextCompactionResult.Strategy.COMPACT,
+                sourceMessageIds = if (fullCoverage) emptyList() else listOf(first.id),
+                sourceBoundaryMessageId = first.id.takeIf { fullCoverage },
+                coverage = if (fullCoverage) ContextCompactionResult.Coverage.ALL_PREVIOUS else ContextCompactionResult.Coverage.SELECTED_MESSAGES,
+                providerScope = if (providerManaged) ContextCompactionResult.ProviderScope("OPENAI_SUBSCRIPTION") else null,
+            )
+            return Conversation.Message(
+                Conversation.Message.Id("summary"), conversation.id, role = Conversation.Message.Role.ASSISTANT,
+                createdAt = now, content = listOf(result),
+            )
+        }
         fun message(id: String) = Conversation.Message(Conversation.Message.Id(id), conversation.id,
             role = Conversation.Message.Role.USER, content = listOf(Conversation.Message.ContentItem.UserMessage(id)), createdAt = now)
+
+        fun invocation(id: String, expectedThreadId: Conversation.Thread.Id? = null): ConversationRuntimeTask {
+            val input = if (expectedThreadId == null) message(id) else message(id).copy(
+                author = Conversation.Message.Author.User(User.Id("speaker"), "Speaker", UserIdentity.VoiceSpeaker("session", "1").key),
+                providerMetadata = JsonObject(mapOf(
+                    ThreadVoiceSession.METADATA_SESSION_ID to JsonPrimitive("session"),
+                    ThreadVoiceSession.METADATA_SPEAKER_ID to JsonPrimitive("1"),
+                )),
+            )
+            return ConversationRuntimeTask(
+                id = ConversationRuntimeTask.Id(id), conversationId = conversation.id, actorUserId = actorId,
+                payload = ConversationRuntimeTask.Payload.AgentInvocation(input, agentId, expectedThreadId),
+                placement = QueuedMessagePlacement.END_OF_TURN, idempotencyKey = id,
+                requirements = ConversationRuntimeTaskRequirements(
+                    setOf(ConversationRuntimeCapability.CONVERSATION_TURN, ConversationRuntimeCapability.MEMORY_PIPELINE),
+                    ConversationRuntimeTaskTarget.Server,
+                ),
+                createdAt = now,
+            )
+        }
         suspend fun initialize() {
             conversations.create(conversation)
             threads.save(original)
@@ -217,12 +399,54 @@ class PostgresConversationCompactionRepositoryTest {
             links.add(original.id, message.id, (links.getMaxPosition(original.id) ?: -1) + 1)
         }
         suspend fun ids(thread: Conversation.Thread.Id) = links.readLinksForTest(thread).map { it.messageId.value }
-        suspend fun commit(anchor: Conversation.Message.Id = first.id, preparedId: String? = null) =
-            repository.commitIfCurrent(original.id, listOf(summary), derived, anchor, preparedId)
+        suspend fun commit(
+            anchor: Conversation.Message.Id = first.id,
+            preparedId: String? = null,
+            origin: ContextCompactionResult.Origin = if (preparedId == null) ContextCompactionResult.Origin.USER_REQUESTED
+                else ContextCompactionResult.Origin.GROMOZEKA_POLICY,
+        ) = repository.commitIfCurrent(original.id, listOf(checkpoint(origin)), derived, anchor, preparedId)
+
+        suspend fun claimForeground(coordinator: PostgresConversationRuntimeCoordinator): ConversationRuntimeTask {
+            val foreground = invocation("foreground")
+            assertTrue(coordinator.submit(foreground))
+            assertNotNull(coordinator.claimDeliveredTask(
+                conversation.id, foreground.id, executor, foreground.requirements.capabilities, emptySet(),
+            ))
+            assertTrue(coordinator.markActiveTaskStarted(conversation.id, foreground.id, executor, kotlin.time.Clock.System.now()))
+            return foreground
+        }
+
+        fun readyPreparation(
+            sourceTask: ConversationRuntimeTask.Id = ConversationRuntimeTask.Id("source"),
+            sourceTurn: ConversationRuntimeTurnId = ConversationRuntimeTurnId("turn"),
+        ) = ProactiveCompaction(
+            preparedCheckpoint.id.value, conversation.id, sourceTask, sourceTurn, executor, agentId, actorId,
+            original.id, 2, "a".repeat(64), "b".repeat(64), 100_000, 1, 1, now,
+            status = ProactiveCompaction.Status.READY, checkpoint = preparedCheckpoint,
+        )
+
+        suspend fun awaitBlockedBy(backendPid: Int, waiting: Job? = null): Int = withTimeout(10_000) {
+            var blockedPid: Int?
+            do {
+                blockedPid = source.connection.use { connection ->
+                    connection.prepareStatement(
+                        "SELECT pid FROM pg_stat_activity WHERE application_name = ? AND ? = ANY(pg_blocking_pids(pid)) LIMIT 1",
+                    ).use { statement ->
+                        statement.setString(1, source.applicationName)
+                        statement.setInt(2, backendPid)
+                        statement.executeQuery().use { rows -> if (rows.next()) rows.getInt(1) else null }
+                    }
+                }
+                if (blockedPid == null) {
+                    assertFalse(waiting?.isCompleted == true, "Voice admission returned before the COW finished")
+                    delay(10)
+                }
+            } while (blockedPid == null)
+            blockedPid
+        }
+
         fun installPreparation(): ProactiveCompaction {
-            val prepared = ProactiveCompaction(summary.id.value, conversation.id, ConversationRuntimeTask.Id("source"), ConversationRuntimeTurnId("turn"),
-                ConversationRuntimeExecutorIdentity.Server(ConversationRuntimeServerSessionId("server")), AgentDefinition.Id("agent"), User.Id("actor"),
-                original.id, 2, "a".repeat(64), "b".repeat(64), 100_000, 1, 1, now, status = ProactiveCompaction.Status.READY, checkpoint = summary)
+            val prepared = readyPreparation()
             val running = prepared.copy(status = ProactiveCompaction.Status.RUNNING, checkpoint = null)
             val state = ConversationRuntimeSchedulingState(conversation.id, proactiveCompaction = running)
                 .updateProactiveCompaction(running, prepared).state

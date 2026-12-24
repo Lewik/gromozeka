@@ -25,17 +25,6 @@ data class KeyboardShortcutSettings(
                 consumeEvent = true,
             ),
             KeyboardShortcutBinding(
-                action = KeyboardShortcutAction.TOGGLE_LIVE_VOICE,
-                scope = KeyboardShortcutScope.FOCUSED,
-                key = KeyboardShortcutKey.V,
-                modifiers = setOf(
-                    KeyboardShortcutModifier.CONTROL,
-                    KeyboardShortcutModifier.ALT,
-                    KeyboardShortcutModifier.META,
-                ),
-                enabled = false,
-            ),
-            KeyboardShortcutBinding(
                 action = KeyboardShortcutAction.FIX_CLIPBOARD_TEXT,
                 scope = KeyboardShortcutScope.FOCUSED,
                 key = KeyboardShortcutKey.F,
@@ -99,10 +88,6 @@ enum class KeyboardShortcutAction(
 ) {
     PUSH_TO_TALK(
         activation = KeyboardShortcutActivation.HOLD,
-        supportedScopes = KeyboardShortcutScope.entries.toSet(),
-    ),
-    TOGGLE_LIVE_VOICE(
-        activation = KeyboardShortcutActivation.ACTIVATE,
         supportedScopes = KeyboardShortcutScope.entries.toSet(),
     ),
     FIX_CLIPBOARD_TEXT(

@@ -2,6 +2,7 @@ package com.gromozeka.infrastructure.ai.claude
 
 import com.gromozeka.infrastructure.ai.runtime.TestAiAdmission
 
+import com.gromozeka.domain.model.ai.AI_TEXT_TRANSLATION_PURPOSE
 import com.gromozeka.domain.model.ai.AiStepOutcome
 
 import com.gromozeka.domain.model.Conversation
@@ -244,6 +245,34 @@ class ClaudeCodeCliRuntimeTest {
         assertEquals("session-1", executor.commands[1].resumeSessionId)
         assertTrue(executor.commands[1].userPrompt.contains("Second prompt"))
         assertFalse(executor.commands[1].userPrompt.contains("First prompt"))
+    }
+
+    @Test
+    fun textTranslationNeverReadsOrAdvancesTheConversationSession() = runBlocking {
+        val executor = FakeClaudeCodeCliExecutor(
+            response(
+                sessionId = "translation-session-1",
+                structuredOutput = jsonObject("kind" to JsonPrimitive("final_answer"), "final_answer" to JsonPrimitive("First")),
+            ),
+            response(
+                sessionId = "translation-session-2",
+                structuredOutput = jsonObject("kind" to JsonPrimitive("final_answer"), "final_answer" to JsonPrimitive("Second")),
+            ),
+        )
+        val runtime = runtime(executor)
+        fun translation(text: String) = request(
+            messages = listOf(userMessage(text)),
+            tools = emptyList(),
+        ).let { base ->
+            base.copy(options = base.options.copy(usagePurpose = AI_TEXT_TRANSLATION_PURPOSE))
+        }
+
+        runtime.call(translation("First source"))
+        runtime.call(translation("Second source"))
+
+        assertNull(executor.commands[0].resumeSessionId)
+        assertNull(executor.commands[1].resumeSessionId)
+        assertTrue(executor.commands[1].userPrompt.contains("Second source"))
     }
 
     @Test

@@ -71,7 +71,6 @@ internal fun CustomTabRow(
     onTabHover: (Int) -> Unit,
     onTabHoverExit: () -> Unit,
     onRenameConversation: suspend (Conversation.Id, String) -> Unit,
-    liveListening: Boolean = false,
     trailingContent: @Composable RowScope.() -> Unit = {},
 ) {
     val translation = LocalTranslation.current
@@ -99,7 +98,6 @@ internal fun CustomTabRow(
         onTabHover = onTabHover,
         onTabHoverExit = onTabHoverExit,
         onRename = { renaming = it },
-        liveListening = liveListening,
         trailingContent = trailingContent,
     )
 
@@ -132,7 +130,6 @@ internal fun ConversationNavigationTabs(
     modifier: Modifier = Modifier,
     utilityTabsVisible: Boolean = true,
     onToggleUtilityTabs: () -> Unit = {},
-    liveListening: Boolean = false,
     trailingContent: @Composable RowScope.() -> Unit = {},
 ) {
     val translation = LocalTranslation.current
@@ -143,7 +140,7 @@ internal fun ConversationNavigationTabs(
     val headerIds = headers.map(ConversationTabHeader::conversationId)
     val headersById = headers.associateBy(ConversationTabHeader::conversationId)
     val displayedHeaders = dragState?.originalOrder?.mapNotNull(headersById::get) ?: headers
-    val selectedConversationId = headers.getOrNull(selectedTabIndex - 4)?.conversationId
+    val selectedConversationId = headers.getOrNull(selectedTabIndex - 3)?.conversationId
 
     LaunchedEffect(headerIds) {
         val current = dragState
@@ -179,7 +176,6 @@ internal fun ConversationNavigationTabs(
                     Triple(Icons.Default.Folder, translation.text("projectsTabTooltip"), UiTestTag.ProjectsTab.value),
                     Triple(Icons.Default.Face, translation.text("chat.navigation.agents"), UiTestTag.AgentsTab.value),
                     Triple(Icons.Default.Settings, translation.text("settingsTooltip"), UiTestTag.SettingsTab.value),
-                    Triple(Icons.Default.VoiceWave, translation.text("chat.navigation.live"), UiTestTag.LiveTab.value),
                 )
                 utilityTabs.forEachIndexed { index, (icon, title, tag) ->
                     OptionalTooltip(title) {
@@ -189,15 +185,7 @@ internal fun ConversationNavigationTabs(
                             onClick = { onTabSelect(if (index == 0) null else -index) },
                             modifier = Modifier.size(NavigationControlDefaults.size).testTag(tag),
                         ) {
-                            if (index == 3 && liveListening) {
-                                BadgedBox(badge = {
-                                    Badge(Modifier.testTag("live-microphone-active"), containerColor = MaterialTheme.colorScheme.error)
-                                }) {
-                                    Icon(icon, contentDescription = title + ": " + translation.text("interpreter.status.listening"), modifier = Modifier.size(NavigationControlDefaults.iconSize))
-                                }
-                            } else {
-                                Icon(icon, contentDescription = title, modifier = Modifier.size(NavigationControlDefaults.iconSize))
-                            }
+                            Icon(icon, contentDescription = title, modifier = Modifier.size(NavigationControlDefaults.iconSize))
                         }
                     }
                 }
@@ -342,7 +330,7 @@ private fun ConversationTabPicker(
 ) {
     val translation = LocalTranslation.current
     var expanded by remember { mutableStateOf(false) }
-    val current = headers.getOrNull(selectedTabIndex - 4)
+    val current = headers.getOrNull(selectedTabIndex - 3)
     Box(modifier) {
         // A focus-triggered picker tooltip would cover the open menu and intercept its hover.
         OptionalTooltip(current?.title?.takeUnless { expanded }) {

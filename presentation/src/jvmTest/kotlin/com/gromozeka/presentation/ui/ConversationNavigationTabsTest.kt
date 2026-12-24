@@ -33,7 +33,7 @@ class ConversationNavigationTabsTest {
     @Test
     fun utilityTabsStaySquareAndHaveNoVisibleLabels() = runComposeUiTest {
         setContent { Navigation(listOf(alpha, beta), selected = 2) }
-        for (tag in listOf(UiTestTag.ProjectsTab, UiTestTag.AgentsTab, UiTestTag.SettingsTab, UiTestTag.LiveTab)) {
+        for (tag in listOf(UiTestTag.ProjectsTab, UiTestTag.AgentsTab, UiTestTag.SettingsTab)) {
             onNodeWithTag(tag.value).assertWidthIsEqualTo(48.dp).assertHeightIsEqualTo(48.dp)
         }
         onAllNodesWithText("Settings").assertCountEquals(0)
@@ -44,13 +44,13 @@ class ConversationNavigationTabsTest {
     @Test
     fun utilityTabsStayCollapsedWhileSelectionChangesAndReleaseDesktopSpace() = runComposeUiTest {
         val utilityTabsVisible = mutableStateOf(true)
-        val selected = mutableStateOf(4)
+        val selected = mutableStateOf(3)
         setContent {
             Navigation(
                 listOf(alpha, beta), selected = selected.value,
                 utilityTabsVisible = utilityTabsVisible.value,
                 onToggleUtilityTabs = { utilityTabsVisible.value = !utilityTabsVisible.value },
-                onSelect = { index -> if (index != null && index >= 0) selected.value = index + 4 },
+                onSelect = { index -> if (index != null && index >= 0) selected.value = index + 3 },
             )
         }
         val firstTab = onNodeWithTag(UiTestTag.SessionTab(0).value)
@@ -61,7 +61,7 @@ class ConversationNavigationTabsTest {
         onNodeWithTag("utility-tabs-arrow-right", useUnmergedTree = true).assertDoesNotExist()
 
         toggle.performClick()
-        for (tag in listOf(UiTestTag.ProjectsTab, UiTestTag.AgentsTab, UiTestTag.SettingsTab, UiTestTag.LiveTab)) {
+        for (tag in listOf(UiTestTag.ProjectsTab, UiTestTag.AgentsTab, UiTestTag.SettingsTab)) {
             onNodeWithTag(tag.value).assertDoesNotExist()
         }
         onNodeWithTag("utility-tabs-arrow-left", useUnmergedTree = true).assertDoesNotExist()
@@ -71,7 +71,7 @@ class ConversationNavigationTabsTest {
         assertTrue(collapsed.width > expanded.width)
 
         onNodeWithTag(UiTestTag.SessionTab(1).value).performClick().assertIsSelected()
-        runOnIdle { assertEquals(5, selected.value) }
+        runOnIdle { assertEquals(4, selected.value) }
         onNodeWithTag(UiTestTag.ProjectsTab.value).assertDoesNotExist()
         onNodeWithTag("utility-tabs-arrow-right", useUnmergedTree = true).assertExists()
 
@@ -95,8 +95,8 @@ class ConversationNavigationTabsTest {
         val expanded = picker.fetchSemanticsNode().boundsInRoot
         onNodeWithTag(UiTestTag.UtilityTabsToggle.value).performClick()
         val collapsed = picker.fetchSemanticsNode().boundsInRoot
-        assertEquals(192f, expanded.left - collapsed.left)
-        assertEquals(192f, collapsed.width - expanded.width)
+        assertEquals(144f, expanded.left - collapsed.left)
+        assertEquals(144f, collapsed.width - expanded.width)
     }
 
     @Test
@@ -517,7 +517,7 @@ class ConversationNavigationTabsTest {
     @Composable
     private fun Navigation(
         headers: List<ConversationTabHeader>,
-        selected: Int = 4,
+        selected: Int = 3,
         hovered: Int = -1,
         width: Int = 900,
         utilityTabsVisible: Boolean = true,

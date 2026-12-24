@@ -59,6 +59,7 @@ internal fun <T> FollowLatestLazyColumn(
     onLoadNewer: () -> Unit = {},
     onLoadLatest: () -> Unit = {},
     onVisibleItemChanged: (T?) -> Unit = {},
+    onVisibleItemsChanged: (List<T>) -> Unit = {},
     modifier: Modifier = Modifier,
     contentPadding: PaddingValues = PaddingValues(0.dp),
     itemContent: @Composable LazyItemScope.(T, pauseFollowingLatest: () -> Unit) -> Unit,
@@ -185,9 +186,12 @@ internal fun <T> FollowLatestLazyColumn(
 
     LaunchedEffect(listState, items, hasOlderItems, hasNewerItems, isLoadingHistory, paginationKey) {
         snapshotFlow { listState.layoutInfo.visibleItemsInfo.map { it.key } }.distinctUntilChanged().collect { keys ->
-            val first = items.indexOfFirst { itemKey(it) in keys }
-            val last = items.indexOfLast { itemKey(it) in keys }
-            onVisibleItemChanged(items.getOrNull(first))
+            val keySet = keys.toSet()
+            val visibleItems = items.filter { itemKey(it) in keySet }
+            val first = items.indexOfFirst { itemKey(it) in keySet }
+            val last = items.indexOfLast { itemKey(it) in keySet }
+            onVisibleItemsChanged(visibleItems)
+            onVisibleItemChanged(visibleItems.firstOrNull())
             if (!isLoadingHistory && !followingLatest && first in 0..2 && hasOlderItems) onLoadOlder()
             if (!isLoadingHistory && last >= items.size - 3 && last >= 0 && hasNewerItems) onLoadNewer()
         }

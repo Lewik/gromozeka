@@ -150,6 +150,7 @@ class PostgresConversationRuntimeCoordinator(
             val transition = record.scheduling.submit(task, Clock.System.now(), acceptPreviouslySubmitted, messageDelivery, backgroundActivityAgentId)
             if (!transition.changed) return@mutateRecord transition.result
             if (!transition.result) return@mutateRecord false
+            requireCurrentSubmissionThread(task)
             record.scheduling = transition.state
             record.appendTrace(
                 conversationId = task.conversationId,
@@ -161,6 +162,19 @@ class PostgresConversationRuntimeCoordinator(
             record.bumpRevision()
             true
         }
+
+    private fun Connection.requireCurrentSubmissionThread(task: ConversationRuntimeTask) {
+        val expected = (task.payload as? ConversationRuntimeTask.Payload.AgentInvocation)?.expectedThreadId ?: return
+        // Automatic compaction takes the same Runtime row lock before switching the conversation thread.
+        val current = prepareStatement("SELECT current_thread_id FROM conversations WHERE id = ?").use { statement ->
+            statement.setString(1, task.conversationId.value)
+            statement.executeQuery().use { rows ->
+                require(rows.next()) { "Conversation is unavailable for the bound message" }
+                rows.getString(1)
+            }
+        }
+        require(current == expected.value) { "Conversation thread changed before the bound message could be accepted" }
+    }
 
     override suspend fun updatePendingMessageSubmission(
         task: ConversationRuntimeTask,
@@ -1270,7 +1284,7 @@ class PostgresConversationRuntimeCoordinator(
         createIfMissing: Boolean,
         components: Set<RuntimeComponent> = setOf(RuntimeComponent.SCHEDULING),
         commandTaskMutation: CommandTask? = null,
-        block: (RuntimeRecord) -> T,
+        block: Connection.(RuntimeRecord) -> T,
     ): T = withContext(Dispatchers.IO) {
         dataSource.connection.use { connection ->
             connection.autoCommit = false
@@ -1286,7 +1300,7 @@ class PostgresConversationRuntimeCoordinator(
                 }
                 val record = stored ?: RuntimeRecord(conversationId)
                 val before = record.copy()
-                val result = block(record)
+                val result = connection.block(record)
                 if (RuntimeComponent.COMMANDS in components) {
                     val previousTasks = before.commandTasks.associateBy { it.id }
                     val currentTasks = record.commandTasks.associateBy { it.id }

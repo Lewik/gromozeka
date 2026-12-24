@@ -6,7 +6,9 @@ import com.gromozeka.domain.model.Project
 import com.gromozeka.domain.model.ProjectMembership
 import com.gromozeka.domain.model.SecurityAuditEvent
 import com.gromozeka.domain.model.User
+import com.gromozeka.domain.model.UserIdentity
 import com.gromozeka.domain.model.UserSession
+import com.gromozeka.domain.model.VoiceSpeakerBindingResult
 import com.gromozeka.domain.service.LastActiveRuntimeOwnerException
 import com.gromozeka.domain.service.PasswordHasher
 import com.gromozeka.domain.service.SoleProjectOwnerException
@@ -16,6 +18,8 @@ import kotlin.time.Clock
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.days
@@ -89,6 +93,17 @@ class UserAdministrationApplicationServiceTest {
         assertFailsWith<UserAdministrationDeniedException> {
             service.list(member)
         }
+        assertFailsWith<UserAdministrationDeniedException> {
+            service.listVoiceSpeakers(member)
+        }
+        assertFailsWith<UserAdministrationDeniedException> {
+            service.bindVoiceSpeaker(
+                actor = member,
+                identity = UserIdentity.VoiceSpeaker("voice-session", "1"),
+                expectedOwnerId = User.Id("speaker"),
+                targetUserId = member.id,
+            )
+        }
     }
 
     @Test
@@ -125,6 +140,45 @@ class UserAdministrationApplicationServiceTest {
         assertFailsWith<IllegalArgumentException> {
             service.update(owner, observed.id, observed.displayName, observed.status, observed.role, loginAllowed = true)
         }
+    }
+
+    @Test
+    fun `runtime owner lists and binds voice speakers without duplicate audit events`() = runUserAdministrationTest {
+        val identity = UserIdentity.VoiceSpeaker("voice-session", "1")
+        val speaker = identityRepository.observeVoiceSpeakerIdentity(identity, Clock.System.now())
+        val target = service.create(
+            actor = owner,
+            username = "voice-target",
+            displayName = "Voice Target",
+            password = "sufficiently long password".toCharArray(),
+            role = User.Role.MEMBER,
+        )
+        securityAuditRecorder.records.clear()
+
+        val before = service.listVoiceSpeakers(owner).single()
+        assertEquals(identity, before.identity)
+        assertEquals(speaker.id, before.user.id)
+        val bound = assertIs<VoiceSpeakerBindingResult.Bound>(service.bindVoiceSpeaker(
+            actor = owner,
+            identity = identity,
+            expectedOwnerId = speaker.id,
+            targetUserId = target.id,
+        ))
+
+        assertTrue(bound.changed)
+        assertEquals(target.id, bound.user.id)
+        assertEquals(target.id, service.listVoiceSpeakers(owner).single().user.id)
+        assertEquals(SecurityAuditEvent.Action.VOICE_SPEAKER_BOUND, securityAuditRecorder.records.single().action)
+        assertEquals(speaker.id.value, securityAuditRecorder.records.single().attributes["previousOwnerId"])
+
+        val retried = assertIs<VoiceSpeakerBindingResult.Bound>(service.bindVoiceSpeaker(
+            actor = owner,
+            identity = identity,
+            expectedOwnerId = speaker.id,
+            targetUserId = target.id,
+        ))
+        assertFalse(retried.changed)
+        assertEquals(1, securityAuditRecorder.records.size)
     }
 
     @Test

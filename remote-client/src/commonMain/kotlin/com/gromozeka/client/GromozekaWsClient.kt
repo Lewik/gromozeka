@@ -5,11 +5,13 @@ import io.ktor.client.request.header
 import com.gromozeka.domain.model.SpeechAvailabilityException
 
 import com.gromozeka.domain.model.Conversation
+import com.gromozeka.domain.model.ThreadVoiceSession
 import com.gromozeka.domain.model.Artifact
 import com.gromozeka.domain.model.ArtifactUpload
 import com.gromozeka.domain.service.ActiveGenerationSnapshot
 import com.gromozeka.domain.service.ConversationRuntimeEvent
-import com.gromozeka.remote.protocol.CancelLiveInterpreterCommand
+import com.gromozeka.remote.protocol.CancelRealtimeTranscriptionCommand
+import com.gromozeka.remote.protocol.CancelThreadVoiceSessionCommand
 import com.gromozeka.remote.protocol.ClientActivityKind
 import com.gromozeka.remote.protocol.ClientInstanceId
 import com.gromozeka.remote.protocol.ClientPayload
@@ -27,23 +29,18 @@ import com.gromozeka.remote.protocol.ActiveGenerationStateQuery
 import com.gromozeka.remote.protocol.ErrorResponse
 import com.gromozeka.remote.protocol.GromozekaClientEnvelope
 import com.gromozeka.remote.protocol.GromozekaServerEnvelope
-import com.gromozeka.remote.protocol.LiveInterpreterAudioChunkCommand
-import com.gromozeka.remote.protocol.LiveInterpreterFailedEvent
-import com.gromozeka.remote.protocol.LiveInterpreterNativeTranslationEvent
-import com.gromozeka.remote.protocol.LiveInterpreterStartedResponse
-import com.gromozeka.remote.protocol.LiveInterpreterStatusEvent
-import com.gromozeka.remote.protocol.LiveInterpreterStoppedEvent
-import com.gromozeka.remote.protocol.LiveInterpreterTranscriptEvent
+import com.gromozeka.remote.protocol.RealtimeTranscriptionAudioChunkCommand
+import com.gromozeka.remote.protocol.RealtimeTranscriptionFailedEvent
+import com.gromozeka.remote.protocol.RealtimeTranscriptionStartedResponse
+import com.gromozeka.remote.protocol.RealtimeTranscriptionStatusEvent
+import com.gromozeka.remote.protocol.RealtimeTranscriptionStoppedEvent
+import com.gromozeka.remote.protocol.RealtimeTranscriptionTranscriptEvent
+import com.gromozeka.remote.protocol.ThreadVoiceSegmentFinalizedEvent
+import com.gromozeka.remote.protocol.ThreadVoiceSessionAudioChunkCommand
+import com.gromozeka.remote.protocol.ThreadVoiceSessionEvent
+import com.gromozeka.remote.protocol.ThreadVoiceSessionStartedResponse
+import com.gromozeka.remote.protocol.ThreadVoiceSessionStateEvent
 import com.gromozeka.remote.protocol.RealtimeTranscriptionCompletedEvent
-import com.gromozeka.remote.protocol.LiveVoiceProviderVadAudioChunkCommand
-import com.gromozeka.remote.protocol.LiveVoiceProviderVadFailedEvent
-import com.gromozeka.remote.protocol.LiveVoiceProviderVadSpeechStartedEvent
-import com.gromozeka.remote.protocol.LiveVoiceProviderVadSpeechStoppedEvent
-import com.gromozeka.remote.protocol.LiveVoiceProviderVadStartedResponse
-import com.gromozeka.remote.protocol.LiveVoiceProviderVadStatusEvent
-import com.gromozeka.remote.protocol.LiveVoiceProviderVadStoppedEvent
-import com.gromozeka.remote.protocol.LiveVoiceProviderVadTranscriptCompletedEvent
-import com.gromozeka.remote.protocol.LiveVoiceProviderVadTranscriptDeltaEvent
 import com.gromozeka.remote.protocol.MessageUpsertedEvent
 import com.gromozeka.remote.protocol.ObserveConversationCommand
 import com.gromozeka.remote.protocol.ObserveStateSyncCommand
@@ -63,10 +60,10 @@ import com.gromozeka.remote.protocol.SpeechSynthesisChunkEvent
 import com.gromozeka.remote.protocol.SpeechSynthesisCompletedEvent
 import com.gromozeka.remote.protocol.SpeechSynthesisFailedEvent
 import com.gromozeka.remote.protocol.SpeechSynthesisStartedEvent
-import com.gromozeka.remote.protocol.StartLiveInterpreterRequest
-import com.gromozeka.remote.protocol.StartLiveVoiceProviderVadRequest
-import com.gromozeka.remote.protocol.StopLiveInterpreterCommand
-import com.gromozeka.remote.protocol.StopLiveVoiceProviderVadCommand
+import com.gromozeka.remote.protocol.StartRealtimeTranscriptionRequest
+import com.gromozeka.remote.protocol.StartThreadVoiceSessionRequest
+import com.gromozeka.remote.protocol.StopRealtimeTranscriptionCommand
+import com.gromozeka.remote.protocol.StopThreadVoiceSessionCommand
 import com.gromozeka.remote.protocol.StopObserveConversationCommand
 import com.gromozeka.remote.protocol.StopObserveStateSyncCommand
 import com.gromozeka.remote.protocol.StateSyncInvalidatedEvent
@@ -96,7 +93,7 @@ import io.ktor.http.isSuccess
 import io.ktor.websocket.Frame
 import io.ktor.websocket.readBytes
 import io.ktor.websocket.readText
-import com.gromozeka.domain.service.LiveTranscriptionException
+import com.gromozeka.domain.service.RealtimeTranscriptionException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -162,7 +159,7 @@ internal class GromozekaWsClient(
     private val conversationEventSequences = mutableMapOf<Conversation.Id, Long>()
     private val stateSubscriptions = mutableMapOf<String, RemoteStateSubscription>()
     private val realtimeTranscriptionSessions = mutableMapOf<String, RealtimeTranscriptionClientSession>()
-    private val liveVoiceProviderVadSessions = mutableMapOf<String, Channel<ServerPayload>>()
+    private val threadVoiceSessions = mutableMapOf<ThreadVoiceSession.Id, ThreadVoiceSessionClientRegistration>()
 
     fun reportActivity(kind: ClientActivityKind) {
         scope.launch {
@@ -525,16 +522,97 @@ internal class GromozekaWsClient(
         }
     }
 
-    suspend fun startRealtimeTranscription(request: StartLiveInterpreterRequest): RealtimeTranscriptionClientSession {
+    suspend fun startThreadVoiceSession(request: StartThreadVoiceSessionRequest): ThreadVoiceSessionClientSession {
+        val connection = ensureConnected().session
+        val registration = ThreadVoiceSessionClientRegistration(
+            request.sessionId,
+            Channel(Channel.UNLIMITED),
+            connection,
+        )
+        registryMutex.withLock {
+            check(request.sessionId !in threadVoiceSessions) { "Thread voice session id is already registered" }
+            threadVoiceSessions[request.sessionId] = registration
+        }
+        try {
+            val started = when (val response = this.request(request, connection)) {
+                is ThreadVoiceSessionStartedResponse -> response
+                is ErrorResponse -> response.speechFailure?.let { throw SpeechAvailabilityException(it) }
+                    ?: error(response.message)
+                else -> error("Unexpected thread voice start response: ${response::class.simpleName}")
+            }
+            check(started.session.id == request.sessionId) { "Thread voice session response id mismatch" }
+            return ThreadVoiceSessionClientSession(started.session, registration.channel)
+        } catch (error: Throwable) {
+            withContext(NonCancellable) {
+                try {
+                    withTimeout(2_000) { cancelThreadVoiceSession(request.sessionId) }
+                } catch (cleanupError: Exception) {
+                    log.warn { "Thread voice start cancellation could not be sent: type=${cleanupError::class.simpleName}" }
+                } finally {
+                    closeThreadVoiceSession(request.sessionId)
+                }
+            }
+            throw error
+        }
+    }
+
+    suspend fun sendThreadVoiceAudioChunk(sessionId: ThreadVoiceSession.Id, chunk: PcmAudioChunk) {
+        val registered = registryMutex.withLock { threadVoiceSessions[sessionId] }
+            ?: error("Thread voice session is no longer connected")
+        try {
+            withTimeout(10_000) {
+                sendEnvelope(
+                    registered.connection,
+                    GromozekaClientEnvelope(uuid7(), ThreadVoiceSessionAudioChunkCommand(sessionId, chunk)),
+                )
+            }
+        } catch (error: CancellationException) {
+            if (error is TimeoutCancellationException && currentCoroutineContext().isActive) {
+                throw IllegalStateException("Thread voice audio connection to Gromozeka timed out", error)
+            }
+            throw error
+        } catch (error: Exception) {
+            throw IllegalStateException("Thread voice audio connection to Gromozeka failed", error)
+        }
+    }
+
+    suspend fun stopThreadVoiceSession(sessionId: ThreadVoiceSession.Id) {
+        val registered = registryMutex.withLock { threadVoiceSessions[sessionId] } ?: return
+        sendEnvelope(
+            registered.connection,
+            GromozekaClientEnvelope(uuid7(), StopThreadVoiceSessionCommand(sessionId)),
+        )
+    }
+
+    suspend fun cancelThreadVoiceSession(sessionId: ThreadVoiceSession.Id) {
+        val registered = registryMutex.withLock { threadVoiceSessions[sessionId] } ?: return
+        try {
+            sendEnvelope(
+                registered.connection,
+                GromozekaClientEnvelope(uuid7(), CancelThreadVoiceSessionCommand(sessionId)),
+            )
+        } catch (error: CancellationException) {
+            withContext(NonCancellable) {
+                handleConnectionLoss(registered.connection, error)
+            }
+            throw error
+        }
+    }
+
+    suspend fun closeThreadVoiceSession(sessionId: ThreadVoiceSession.Id) {
+        registryMutex.withLock { threadVoiceSessions.remove(sessionId) }?.channel?.close()
+    }
+
+    suspend fun startRealtimeTranscription(request: StartRealtimeTranscriptionRequest): RealtimeTranscriptionClientSession {
         val connection = ensureConnected().session
         val registered = RealtimeTranscriptionClientSession(request.sessionId, Channel(64), connection)
         registryMutex.withLock {
-            check(request.sessionId !in realtimeTranscriptionSessions) { "Live session id is already registered" }
+            check(request.sessionId !in realtimeTranscriptionSessions) { "Realtime transcription session id is already registered" }
             realtimeTranscriptionSessions[request.sessionId] = registered
         }
         try {
             when (val response = this.request(request, connection)) {
-                is LiveInterpreterStartedResponse -> check(response.sessionId == request.sessionId) { "Live session response id mismatch" }
+                is RealtimeTranscriptionStartedResponse -> check(response.sessionId == request.sessionId) { "Realtime transcription session response id mismatch" }
                 is ErrorResponse -> error(response.message)
                 else -> error("Unexpected Live start response: ${response::class.simpleName}")
             }
@@ -555,27 +633,27 @@ internal class GromozekaWsClient(
 
     suspend fun sendRealtimeTranscriptionAudioChunk(sessionId: String, chunk: PcmAudioChunk) {
         val registered = registryMutex.withLock { realtimeTranscriptionSessions[sessionId] }
-            ?: throw LiveTranscriptionException("Live remote session is no longer connected", retryable = true)
+            ?: throw RealtimeTranscriptionException("Realtime transcription session is no longer connected", retryable = true)
         try {
             withTimeout(10_000) {
                 sendEnvelope(
                     registered.connection,
-                    GromozekaClientEnvelope(uuid7(), LiveInterpreterAudioChunkCommand(sessionId, chunk)),
+                    GromozekaClientEnvelope(uuid7(), RealtimeTranscriptionAudioChunkCommand(sessionId, chunk)),
                 )
             }
         } catch (error: CancellationException) {
             if (error is TimeoutCancellationException && currentCoroutineContext().isActive) {
-                throw LiveTranscriptionException("Live audio connection to Gromozeka timed out", retryable = true, cause = error)
+                throw RealtimeTranscriptionException("Realtime audio connection to Gromozeka timed out", retryable = true, cause = error)
             }
             throw error
         } catch (error: Exception) {
-            throw LiveTranscriptionException("Live audio connection to Gromozeka failed", retryable = true, cause = error)
+            throw RealtimeTranscriptionException("Realtime audio connection to Gromozeka failed", retryable = true, cause = error)
         }
     }
 
     suspend fun stopRealtimeTranscription(sessionId: String) {
         val registered = registryMutex.withLock { realtimeTranscriptionSessions[sessionId] } ?: return
-        sendEnvelope(registered.connection, GromozekaClientEnvelope(uuid7(), StopLiveInterpreterCommand(sessionId)))
+        sendEnvelope(registered.connection, GromozekaClientEnvelope(uuid7(), StopRealtimeTranscriptionCommand(sessionId)))
     }
 
     suspend fun cancelRealtimeTranscription(sessionId: String) {
@@ -583,7 +661,7 @@ internal class GromozekaWsClient(
         try {
             sendEnvelope(
                 registered.connection,
-                GromozekaClientEnvelope(uuid7(), CancelLiveInterpreterCommand(sessionId)),
+                GromozekaClientEnvelope(uuid7(), CancelRealtimeTranscriptionCommand(sessionId)),
             )
         } catch (error: CancellationException) {
             withContext(NonCancellable) {
@@ -595,36 +673,6 @@ internal class GromozekaWsClient(
 
     suspend fun closeRealtimeTranscriptionSession(sessionId: String) {
         registryMutex.withLock { realtimeTranscriptionSessions.remove(sessionId) }?.channel?.close()
-    }
-
-    suspend fun startLiveVoiceProviderVad(
-        request: StartLiveVoiceProviderVadRequest,
-    ): LiveVoiceProviderVadClientSession {
-        val response = requestTyped<StartLiveVoiceProviderVadRequest, LiveVoiceProviderVadStartedResponse>(request)
-        val channel = Channel<ServerPayload>(Channel.UNLIMITED)
-        registryMutex.withLock {
-            liveVoiceProviderVadSessions[response.sessionId] = channel
-        }
-        return LiveVoiceProviderVadClientSession(response.sessionId, channel)
-    }
-
-    suspend fun sendLiveVoiceProviderVadAudioChunk(
-        sessionId: String,
-        chunk: PcmAudioChunk,
-    ) {
-        send(LiveVoiceProviderVadAudioChunkCommand(sessionId, chunk))
-    }
-
-    suspend fun stopLiveVoiceProviderVad(sessionId: String) {
-        send(StopLiveVoiceProviderVadCommand(sessionId))
-    }
-
-    fun closeLiveVoiceProviderVadSession(sessionId: String) {
-        scope.launch {
-            registryMutex.withLock {
-                liveVoiceProviderVadSessions.remove(sessionId)
-            }?.close()
-        }
     }
 
     private suspend fun send(payload: ClientPayload) {
@@ -753,35 +801,17 @@ internal class GromozekaWsClient(
                     is SpeechSynthesisChunkEvent -> routeStreamEvent(payload.streamId, payload)
                     is SpeechSynthesisCompletedEvent -> routeStreamEvent(payload.streamId, payload)
                     is SpeechSynthesisFailedEvent -> routeStreamEvent(payload.streamId, payload)
-                    is LiveInterpreterStatusEvent -> routeRealtimeTranscriptionEvent(payload.sessionId, payload)
-                    is LiveInterpreterTranscriptEvent -> routeRealtimeTranscriptionEvent(payload.sessionId, payload)
+                    is ThreadVoiceSessionEvent -> routeThreadVoiceSessionEvent(payload)
+                    is RealtimeTranscriptionStatusEvent -> routeRealtimeTranscriptionEvent(payload.sessionId, payload)
+                    is RealtimeTranscriptionTranscriptEvent -> routeRealtimeTranscriptionEvent(payload.sessionId, payload)
                     is RealtimeTranscriptionCompletedEvent -> routeRealtimeTranscriptionEvent(payload.sessionId, payload)
-                    is LiveInterpreterNativeTranslationEvent -> routeRealtimeTranscriptionEvent(payload.sessionId, payload)
-                    is LiveInterpreterStoppedEvent -> {
+                    is RealtimeTranscriptionStoppedEvent -> {
                         routeRealtimeTranscriptionEvent(payload.sessionId, payload)
                         closeRealtimeTranscriptionSession(payload.sessionId)
                     }
-                    is LiveInterpreterFailedEvent -> {
+                    is RealtimeTranscriptionFailedEvent -> {
                         routeRealtimeTranscriptionEvent(payload.sessionId, payload)
                         closeRealtimeTranscriptionSession(payload.sessionId)
-                    }
-                    is LiveVoiceProviderVadStatusEvent ->
-                        routeLiveVoiceProviderVadEvent(payload.sessionId, payload)
-                    is LiveVoiceProviderVadSpeechStartedEvent ->
-                        routeLiveVoiceProviderVadEvent(payload.sessionId, payload)
-                    is LiveVoiceProviderVadSpeechStoppedEvent ->
-                        routeLiveVoiceProviderVadEvent(payload.sessionId, payload)
-                    is LiveVoiceProviderVadTranscriptDeltaEvent ->
-                        routeLiveVoiceProviderVadEvent(payload.sessionId, payload)
-                    is LiveVoiceProviderVadTranscriptCompletedEvent ->
-                        routeLiveVoiceProviderVadEvent(payload.sessionId, payload)
-                    is LiveVoiceProviderVadStoppedEvent -> {
-                        routeLiveVoiceProviderVadEvent(payload.sessionId, payload)
-                        closeLiveVoiceProviderVadSession(payload.sessionId)
-                    }
-                    is LiveVoiceProviderVadFailedEvent -> {
-                        routeLiveVoiceProviderVadEvent(payload.sessionId, payload)
-                        closeLiveVoiceProviderVadSession(payload.sessionId)
                     }
                 }
             }
@@ -911,7 +941,7 @@ internal class GromozekaWsClient(
         val pendingRequests: List<CompletableDeferred<ServerResponse>>
         val activeStreams: List<Channel<ServerPayload>>
         val activeRealtimeTranscriptionSessions: List<Channel<ServerPayload>>
-        val activeLiveVoiceProviderVadSessions: List<Channel<ServerPayload>>
+        val activeThreadVoiceSessions: List<Channel<ThreadVoiceSessionEvent>>
         registryMutex.withLock {
             pendingRequests = pending.values.toList()
             pending.clear()
@@ -919,14 +949,14 @@ internal class GromozekaWsClient(
             streams.clear()
             activeRealtimeTranscriptionSessions = realtimeTranscriptionSessions.values.map { it.channel }
             realtimeTranscriptionSessions.clear()
-            activeLiveVoiceProviderVadSessions = liveVoiceProviderVadSessions.values.toList()
-            liveVoiceProviderVadSessions.clear()
+            activeThreadVoiceSessions = threadVoiceSessions.values.map { it.channel }
+            threadVoiceSessions.clear()
         }
         val connectionError = RemoteConnectionLostException(error)
         pendingRequests.forEach { it.completeExceptionally(connectionError) }
         activeStreams.forEach { it.close(error) }
         activeRealtimeTranscriptionSessions.forEach { it.close(connectionError) }
-        activeLiveVoiceProviderVadSessions.forEach { it.close(error) }
+        activeThreadVoiceSessions.forEach { it.close(connectionError) }
     }
 
     private suspend fun scheduleReconnect() {
@@ -997,19 +1027,30 @@ internal class GromozekaWsClient(
         }?.send(payload)
     }
 
+    private suspend fun routeThreadVoiceSessionEvent(event: ThreadVoiceSessionEvent) {
+        val sessionId = when (event) {
+            is ThreadVoiceSessionStateEvent -> event.session.id
+            is ThreadVoiceSegmentFinalizedEvent -> event.segment.sessionId
+        }
+        val registered = registryMutex.withLock { threadVoiceSessions[sessionId] } ?: return
+        registered.channel.send(event)
+        if (event is ThreadVoiceSessionStateEvent && event.session.isTerminal) {
+            registryMutex.withLock {
+                if (threadVoiceSessions[sessionId] === registered) {
+                    threadVoiceSessions.remove(sessionId)
+                }
+            }
+            registered.channel.close()
+        }
+    }
+
     private suspend fun routeRealtimeTranscriptionEvent(sessionId: String, payload: ServerPayload) {
         val registered = registryMutex.withLock { realtimeTranscriptionSessions[sessionId] } ?: return
         val result = registered.channel.trySend(payload)
         if (!result.isSuccess && !result.isClosed) {
-            registered.channel.close(LiveTranscriptionException("Live event buffer overflow", retryable = true))
+            registered.channel.close(RealtimeTranscriptionException("Realtime event buffer overflow", retryable = true))
             withTimeout(2_000) { cancelRealtimeTranscription(sessionId) }
         }
-    }
-
-    private suspend fun routeLiveVoiceProviderVadEvent(sessionId: String, payload: ServerPayload) {
-        registryMutex.withLock {
-            liveVoiceProviderVadSessions[sessionId]
-        }?.send(payload)
     }
 
     fun close() {
@@ -1069,15 +1110,21 @@ private fun StateSyncCursor.toRemoteStateSyncCursor(): RemoteStateSyncCursor = R
     generation = generation,
 )
 
+internal class ThreadVoiceSessionClientSession(
+    val session: ThreadVoiceSession,
+    internal val channel: Channel<ThreadVoiceSessionEvent>,
+)
+
+private class ThreadVoiceSessionClientRegistration(
+    val sessionId: ThreadVoiceSession.Id,
+    val channel: Channel<ThreadVoiceSessionEvent>,
+    val connection: DefaultClientWebSocketSession,
+)
+
 internal class RealtimeTranscriptionClientSession(
     val sessionId: String,
     internal val channel: Channel<ServerPayload>,
     internal val connection: DefaultClientWebSocketSession,
-)
-
-internal class LiveVoiceProviderVadClientSession(
-    val sessionId: String,
-    internal val channel: Channel<ServerPayload>,
 )
 
 internal suspend inline fun <reified TRequest : ClientRequest, reified TResponse : ServerResponse> GromozekaWsClient.requestTyped(

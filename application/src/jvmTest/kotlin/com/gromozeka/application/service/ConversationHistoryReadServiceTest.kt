@@ -4,7 +4,9 @@ import com.gromozeka.domain.model.Conversation
 import com.gromozeka.domain.model.ConversationHistoryCursor
 import com.gromozeka.domain.model.ConversationHistoryPageRequest
 import com.gromozeka.domain.model.Project
+import com.gromozeka.domain.model.ThreadVoiceSession
 import com.gromozeka.domain.model.User
+import com.gromozeka.domain.model.UserIdentity
 import com.gromozeka.domain.model.ConversationUserActivity
 import com.gromozeka.domain.model.ai.AI_PROVIDER_MANAGED_TOOL_METADATA_KEY
 import com.gromozeka.domain.repository.ConversationHistoryRepository
@@ -14,6 +16,8 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import java.lang.reflect.Proxy
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -85,6 +89,48 @@ class ConversationHistoryReadServiceTest {
         assertEquals(activity, oldest.lastUserActivity)
         assertTrue(oldest.messages.none { it.position == activity.position })
         kotlin.test.assertNull(service(140).page(conversationId, ConversationHistoryPageRequest(), readerId).lastUserActivity)
+    }
+
+    @Test
+    fun threadVoicePresentationMetadataMatchesBetweenLiveEventAndHistoryReload() = runBlocking {
+        val identity = UserIdentity.VoiceSpeaker("voice-session", "speaker-1")
+        val stored = message(
+            "voice-message",
+            Conversation.Message.Role.USER,
+            Conversation.Message.ContentItem.UserMessage("Spoken message"),
+        ).copy(
+            author = Conversation.Message.Author.User(User.Id("speaker-user"), "Speaker 1", identity.key),
+            providerMetadata = buildJsonObject {
+                put(ThreadVoiceSession.METADATA_SESSION_ID, identity.voiceSessionId)
+                put(ThreadVoiceSession.METADATA_SEGMENT_ID, "segment-1")
+                put(ThreadVoiceSession.METADATA_SPEAKER_ID, identity.speakerId)
+                put(ThreadVoiceSession.METADATA_SEQUENCE_NUMBER, 1)
+                put(ThreadVoiceSession.METADATA_LANGUAGE, "en")
+                put(ThreadVoiceSession.METADATA_START_MILLIS, 100)
+                put(ThreadVoiceSession.METADATA_END_MILLIS, 900)
+                put("providerReplay", "private-replay")
+            },
+        )
+        val service = service(listOf(PositionedConversationMessage(0, stored)))
+
+        val reloaded = service.page(conversationId, ConversationHistoryPageRequest(), readerId)
+            .messages.single().message
+        val live = requireNotNull(service.eventMessage(conversationId, stored)).second.message
+
+        assertEquals(live, reloaded)
+        assertEquals(
+            setOf(
+                ThreadVoiceSession.METADATA_SESSION_ID,
+                ThreadVoiceSession.METADATA_SEGMENT_ID,
+                ThreadVoiceSession.METADATA_SPEAKER_ID,
+                ThreadVoiceSession.METADATA_SEQUENCE_NUMBER,
+                ThreadVoiceSession.METADATA_LANGUAGE,
+                ThreadVoiceSession.METADATA_START_MILLIS,
+                ThreadVoiceSession.METADATA_END_MILLIS,
+            ),
+            reloaded.providerMetadata.keys,
+        )
+        assertFalse(Json.encodeToString(reloaded).contains("private-replay"))
     }
 
     @Test

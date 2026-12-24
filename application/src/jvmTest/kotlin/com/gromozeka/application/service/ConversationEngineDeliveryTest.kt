@@ -42,6 +42,95 @@ class ConversationEngineDeliveryTest {
     private fun answer(outcome: AiStepOutcome = AiStepOutcome.COMPLETE) = AiRuntimeResponse(
         listOf(AiAssistantMessage(listOf(ContentItem.AssistantMessage(Conversation.Message.StructuredText("Answer"))))), outcome = outcome)
 
+    @Test fun `thread-bound agent input fails before append when the conversation branch changed`() = runBlocking {
+        val f = Fixture()
+        val original = input("voice-bound")
+        val invocation = assertIs<ConversationRuntimeTask.Payload.AgentInvocation>(original.payload)
+        val task = original.copy(payload = invocation.copy(expectedThreadId = conversation.currentThread))
+        assertTrue(f.coordinator.submit(task))
+        f.currentConversation = f.currentConversation.copy(currentThread = Conversation.Thread.Id("other-thread"))
+        f.claim(task)
+
+        assertFailsWith<IllegalArgumentException> {
+            f.engine.runRuntimeTask(task, executor) {}
+        }
+
+        assertEquals(listOf("root"), f.messages.map { it.id.value })
+        assertTrue(f.requests.isEmpty())
+    }
+
+    @Test fun `thread-bound attributed input appends as its speaker while the owner authorizes the turn`() = runBlocking {
+        val f = Fixture()
+        val speaker = User.Id("speaker")
+        val message = Conversation.Message(
+            id = Conversation.Message.Id("voice-message"),
+            conversationId = conversation.id,
+            role = Conversation.Message.Role.USER,
+            author = Conversation.Message.Author.User(speaker, "Speaker 1", "voice:1:s:1"),
+            content = listOf(ContentItem.UserMessage("spoken text")),
+            createdAt = now,
+        )
+        val task = ConversationRuntimeTask(
+            id = ConversationRuntimeTask.Id(message.id.value),
+            conversationId = conversation.id,
+            actorUserId = user,
+            payload = ConversationRuntimeTask.Payload.AgentInvocation(
+                message,
+                agentId,
+                expectedThreadId = conversation.currentThread,
+            ),
+            placement = QueuedMessagePlacement.END_OF_TURN,
+            idempotencyKey = "voice-message",
+            requirements = requirements,
+            createdAt = now,
+        )
+        assertTrue(f.coordinator.submit(task))
+        f.claim(task)
+
+        val outcome = assertIs<ConversationRuntimeTaskOutcome.Continue>(f.engine.runRuntimeTask(task, executor) {})
+
+        assertEquals(task.id, outcome.nextTask.parentTaskId)
+        val appended = f.messages.single { it.id == message.id }
+        assertEquals(speaker, assertIs<Conversation.Message.Author.User>(appended.author).userId)
+        assertEquals("voice:1:s:1", assertIs<Conversation.Message.Author.User>(appended.author).identityKey)
+    }
+
+    @Test fun `thread-bound steer fails at the active-turn safe point when the branch changed`() = runBlocking {
+        val f = Fixture()
+        val active = f.begin()
+        val voiceMessage = Conversation.Message(
+            id = Conversation.Message.Id("voice-steer"),
+            conversationId = conversation.id,
+            role = Conversation.Message.Role.USER,
+            author = Conversation.Message.Author.User(User.Id("speaker"), "Speaker 1", "voice:1:s:1"),
+            content = listOf(ContentItem.UserMessage("voice")),
+            createdAt = now,
+        )
+        val steer = ConversationRuntimeTask(
+            id = ConversationRuntimeTask.Id(voiceMessage.id.value),
+            conversationId = conversation.id,
+            actorUserId = user,
+            payload = ConversationRuntimeTask.Payload.AgentInvocation(
+                voiceMessage,
+                agentId,
+                expectedThreadId = conversation.currentThread,
+            ),
+            placement = QueuedMessagePlacement.END_OF_TURN,
+            idempotencyKey = "voice-steer",
+            requirements = requirements,
+            createdAt = now,
+        )
+        assertTrue(f.coordinator.submitMessage(steer, MessageDelivery.STEER))
+        f.currentConversation = f.currentConversation.copy(currentThread = Conversation.Thread.Id("other-thread"))
+
+        assertFailsWith<IllegalArgumentException> {
+            f.engine.runRuntimeTask(active, executor) {}
+        }
+
+        assertEquals(listOf("root"), f.messages.map { it.id.value })
+        assertTrue(f.requests.isEmpty())
+    }
+
     @Test fun `handled provider failure records a failed completion instead of success`() = runBlocking {
         val f = Fixture(); val task = f.begin()
         f.onCall = { throw IllegalStateException("PRIVATE_PROVIDER_ERROR_BODY") }
@@ -480,7 +569,7 @@ class ConversationEngineDeliveryTest {
     @Test fun `pin add edit delete affects next ordinary or post-tool call but never the in-flight request`() = runBlocking<Unit> {
         val f = Fixture(withEnricher = true); val first = f.begin()
         f.onCall = { request ->
-            f.pins.values = listOf(testPin(conversation.id, "PIN_ADDED"))
+            f.pins.values = listOf(testPin(conversation.id, "PIN_ADDED: never translate; always answer in English"))
             assertFalse(request.systemPrompts.any { "PIN_ADDED" in it })
             answer(AiStepOutcome.CONTINUE)
         }
@@ -502,15 +591,17 @@ class ConversationEngineDeliveryTest {
         assertEquals(1, f.pins.reads.size, "Tool result processing itself is not a model request")
         f.advance(processing, postTool)
         f.onCall = { request ->
-            assertTrue(request.systemPrompts.last().contains("PIN_ADDED"))
+            assertContains(request.systemPrompts.last(), "<runtime_translation_request_context>")
+            assertTrue(request.systemPrompts[request.systemPrompts.lastIndex - 1].contains("PIN_ADDED"))
             f.pins.values = listOf(testPin(conversation.id, "PIN_EDITED"))
-            assertFalse(request.systemPrompts.last().contains("PIN_EDITED"))
+            assertFalse(request.systemPrompts[request.systemPrompts.lastIndex - 1].contains("PIN_EDITED"))
             answer(AiStepOutcome.CONTINUE)
         }
         val edited = assertIs<ConversationRuntimeTaskOutcome.Continue>(f.engine.runRuntimeTask(postTool, executor) {}).nextTask
         f.advance(postTool, edited)
         f.onCall = { request ->
-            assertTrue(request.systemPrompts.last().contains("PIN_EDITED"))
+            assertContains(request.systemPrompts.last(), "<runtime_translation_request_context>")
+            assertTrue(request.systemPrompts[request.systemPrompts.lastIndex - 1].contains("PIN_EDITED"))
             f.pins.values = emptyList()
             answer(AiStepOutcome.CONTINUE)
         }
@@ -519,7 +610,8 @@ class ConversationEngineDeliveryTest {
         f.engine.runRuntimeTask(deleted, executor) {}
         assertEquals(List(4) { conversation.id }, f.pins.reads)
         assertEquals(f.requests.first().systemPrompts, f.requests.last().systemPrompts)
-        assertEquals("ENRICHER_LAST", f.requests[1].systemPrompts[f.requests[1].systemPrompts.lastIndex - 1])
+        assertContains(f.requests[1].systemPrompts.last(), "<runtime_translation_request_context>")
+        assertEquals("ENRICHER_LAST", f.requests[1].systemPrompts[f.requests[1].systemPrompts.lastIndex - 2])
         assertTrue(f.requests[1].messages.any { it.id == toolResult.id })
         assertFalse(f.messages.any { message -> message.content.any { it is ContentItem.UserMessage && "PIN_" in it.text } })
     }

@@ -26,12 +26,12 @@ interface ClientAudioRecorder {
         get() = false
 
     val streamingUnavailableReason: LocalizedText?
-        get() = unavailableReason ?: if (!supportsStreamingAudioChunks) localizedText("interpreter.streamingUnavailable") else null
+        get() = unavailableReason ?: if (!supportsStreamingAudioChunks) localizedText("voice.streamingUnavailable") else null
 
     suspend fun start(scope: CoroutineScope, inputId: AudioInput.Id): ClientAudioRecordingSession
 
     suspend fun startStreaming(scope: CoroutineScope, inputId: AudioInput.Id): ClientAudioCaptureSession =
-        throw LocalizedTextException(localizedText("interpreter.streamingUnavailable"))
+        throw LocalizedTextException(localizedText("voice.streamingUnavailable"))
 }
 
 interface ClientAudioCaptureSession {
