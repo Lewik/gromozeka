@@ -209,8 +209,8 @@ complete schema maps. Each request gets a fresh authenticated native catalog;
 there is no second tool registry or Spring AI tool scan. Callback coroutine jobs
 belong to that HTTP request and are cancelled/joined with it. SDK errors are
 serialized as bounded protocol errors, never Throwable beans with causes or
-stack traces. The removed `/mcp/control` route and external memory publication
-are not restored. WebSocket callbacks feed a bounded coroutine channel; overload,
+stack traces. The removed `/mcp/control` route and legacy memory tools are not
+exposed. WebSocket callbacks feed a bounded coroutine channel; overload,
 failed sends, disconnects, and shutdown close that connection and its owned work.
 
 HTTP regression tests use actual MVC dispatch and the production Security filter
@@ -1729,21 +1729,34 @@ security-audit events.
 
 ## Memory Banks
 
-A `MemoryNamespace` is an internal memory-bank boundary selected by trusted
-runtime context, not by model or client input.
+A `MemoryNamespace` is an internal memory-bank boundary. Tools do not accept a
+raw namespace. Conversations use their bound Project bank, `project:<project-id>`.
+`global` is reserved for explicit tests and benchmarks, not a production fallback.
 
-- Conversation memory uses the Conversation Project bank:
-  `project:<project-id>`. Existing Project permissions govern access.
-- External memory MCP uses the authenticated User's personal bank:
-  `user:<user-id>`.
-- Tool arguments and hidden MCP context cannot select or override a bank.
-- Run status, queue status, maintenance, embeddings, reads, and writes remain
-  inside the same selected bank.
-- `global` is reserved for explicit tests and benchmarks. Production code must
-  never fall back to it implicitly.
+### Manual semantic memory
 
-Adding shared or cross-project memory later requires an explicit grant model.
-Do not infer access from a supplied namespace string.
+`memory_entity_create`, `memory_entity_rename`, `memory_entity_get`, and
+`memory_entity_search` use the same project bank from a conversation or from
+`/mcp`. Direct MCP clients select an authorized project with `_grz.project_id`;
+managed command scripts use their bound project. The server checks project
+`READ` for lookups and `WRITE` for mutations. Publication identity comes from
+trusted runtime context, not tool arguments.
+
+These tools do not run an AI pipeline and do not depend on automatic remember
+or recall. Reads return the bank `revision`; pass it to another read to reuse
+that snapshot. Reads can instead take `known_at`, an instant with an explicit
+UTC offset. Use at most one of them. Revision `0` is the empty bank, and an
+unknown positive revision is an error. Without either selector, a new read uses
+the latest published revision.
+
+A rename keeps the Entity ID, closes the previous name version, and publishes
+the new version atomically. The old canonical name is not added as an alias. If
+an existing alias becomes the canonical name, it is no longer listed as an
+alias. Renaming to the current name does not publish a revision.
+
+Semantic records use a separate store from legacy memory. The legacy tools
+for runs, maintenance, embeddings, and AI-based reads and writes are not
+exposed through `/mcp`.
 
 ## Development Model
 

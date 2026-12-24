@@ -1,0 +1,255 @@
+package com.gromozeka.infrastructure.db.memory.semantic
+
+import com.gromozeka.domain.model.AgentDefinition
+import com.gromozeka.domain.model.User
+import com.gromozeka.domain.model.memory.MemoryNamespace
+import com.gromozeka.domain.model.memory.semantic.Entity
+import com.gromozeka.domain.model.memory.semantic.EntityRepository
+import com.gromozeka.domain.model.memory.semantic.EntitySearchHit
+import com.gromozeka.domain.model.memory.semantic.MemoryRevision
+import com.gromozeka.domain.model.memory.semantic.MemoryRevisionRepository
+import com.gromozeka.domain.model.memory.semantic.MemorySnapshot
+import com.gromozeka.domain.model.memory.semantic.entityNameKey
+import java.sql.Connection
+import java.sql.ResultSet
+import java.sql.Timestamp
+import javax.sql.DataSource
+import kotlin.time.Instant
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import org.springframework.stereotype.Service
+
+@Service
+class PostgresSemanticMemoryStore(private val dataSource: DataSource) : EntityRepository, MemoryRevisionRepository {
+    override suspend fun create(
+        namespace: MemoryNamespace,
+        id: Entity.Id,
+        canonicalName: String,
+        aliases: Set<String>,
+        actor: MemoryRevision.Actor,
+    ): EntityRepository.WriteResult = write(namespace) { head ->
+        val number = nextRevision(head)
+        val version = Entity.Version(namespace, id, canonicalName, aliases, fromRevision = number)
+        publishRevision(namespace, number, head?.publishedAt, actor)
+        prepareStatement("""
+            INSERT INTO semantic_memory_entities (namespace, entity_id, created_in_revision) VALUES (?, ?, ?)
+        """.trimIndent()).use { statement ->
+            statement.setString(1, namespace.value)
+            statement.setString(2, id.value)
+            statement.setLong(3, number)
+            check(statement.executeUpdate() == 1) { "Entity creation must insert one identity" }
+        }
+        insertVersion(version)
+        writtenEntity(MemorySnapshot(namespace, number), id)
+    }
+
+    override suspend fun rename(
+        namespace: MemoryNamespace,
+        id: Entity.Id,
+        canonicalName: String,
+        actor: MemoryRevision.Actor,
+    ): EntityRepository.WriteResult = write(namespace) { head ->
+        val snapshot = MemorySnapshot(namespace, head?.number ?: 0)
+        val current = requireNotNull(findEntity(snapshot, id)) { "Entity not found in this memory bank" }
+        if (current.canonicalName == canonicalName) {
+            return@write EntityRepository.WriteResult(snapshot, current, changed = false)
+        }
+        val number = nextRevision(head)
+        val newNameKey = canonicalName.entityNameKey()
+        val aliases = current.aliases.filterNot { it.entityNameKey() == newNameKey }.toSet()
+        val version = Entity.Version(namespace, id, canonicalName, aliases, fromRevision = number)
+
+        publishRevision(namespace, number, head?.publishedAt, actor)
+        prepareStatement("""
+            UPDATE semantic_memory_entity_versions SET to_revision = ?
+            WHERE namespace = ? AND entity_id = ? AND from_revision = ? AND to_revision IS NULL
+        """.trimIndent()).use { statement ->
+            statement.setLong(1, number)
+            statement.setString(2, namespace.value)
+            statement.setString(3, id.value)
+            statement.setLong(4, current.fromRevision)
+            check(statement.executeUpdate() == 1) { "Entity rename must close exactly one current version" }
+        }
+        insertVersion(version)
+        writtenEntity(MemorySnapshot(namespace, number), id)
+    }
+
+    override suspend fun findRevision(namespace: MemoryNamespace, selection: MemorySnapshot.Selection): MemoryRevision? =
+        withContext(Dispatchers.IO) { dataSource.connection.use { it.selectRevision(namespace, selection) } }
+
+    override suspend fun find(snapshot: MemorySnapshot, id: Entity.Id): Entity.State? =
+        withContext(Dispatchers.IO) { dataSource.connection.use { it.findEntity(snapshot, id) } }
+
+    override suspend fun search(snapshot: MemorySnapshot, query: String, limit: Int): List<EntitySearchHit> =
+        withContext(Dispatchers.IO) {
+            dataSource.connection.use { connection ->
+                connection.prepareStatement(SEARCH_SQL).use { statement ->
+                    statement.setString(1, snapshot.namespace.value)
+                    statement.setLong(2, snapshot.revision)
+                    statement.setString(3, query)
+                    statement.setInt(4, limit)
+                    statement.executeQuery().use { rows ->
+                        buildList { while (rows.next()) add(EntitySearchHit(rows.toEntity(), rows.toMatch())) }
+                    }
+                }
+            }
+        }
+
+    private suspend fun <T> write(namespace: MemoryNamespace, operation: Connection.(MemoryRevision?) -> T): T =
+        withContext(Dispatchers.IO) {
+            dataSource.connection.use { connection ->
+                // A writer waiting for the bank lock must read the head after the preceding writer commits.
+                connection.transactionIsolation = Connection.TRANSACTION_READ_COMMITTED
+                connection.autoCommit = false
+                try {
+                    connection.prepareStatement("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))").use { statement ->
+                        statement.setString(1, "semantic-memory:${namespace.value}")
+                        statement.executeQuery().use { check(it.next()) }
+                    }
+                    ensureActive()
+                    val result = connection.operation(connection.selectRevision(namespace, MemorySnapshot.Selection()))
+                    ensureActive()
+                    connection.commit()
+                    result
+                } catch (error: Throwable) {
+                    try {
+                        connection.rollback()
+                    } catch (rollbackFailure: Exception) {
+                        error.addSuppressed(rollbackFailure)
+                    }
+                    throw error
+                }
+            }
+        }
+
+    private fun Connection.selectRevision(namespace: MemoryNamespace, selection: MemorySnapshot.Selection): MemoryRevision? {
+        val condition = when {
+            selection.revision != null -> "AND number = ?"
+            selection.knownAt != null -> "AND published_at <= ?"
+            else -> ""
+        }
+        val order = if (selection.knownAt == null) "number DESC" else "published_at DESC, number DESC"
+        return prepareStatement("""
+            SELECT namespace, number, published_at, actor_user_id, agent_definition_id
+            FROM semantic_memory_revisions WHERE namespace = ? $condition
+            ORDER BY $order LIMIT 1
+        """.trimIndent()).use { statement ->
+            statement.setString(1, namespace.value)
+            selection.revision?.let { statement.setLong(2, it) }
+            selection.knownAt?.let { statement.setTimestamp(2, it.floorToSqlTimestamp()) }
+            statement.executeQuery().use { rows -> if (rows.next()) rows.toRevision() else null }
+        }
+    }
+
+    private fun Connection.publishRevision(
+        namespace: MemoryNamespace,
+        number: Long,
+        previousPublishedAt: Instant?,
+        actor: MemoryRevision.Actor,
+    ) {
+        prepareStatement("""
+            INSERT INTO semantic_memory_revisions (namespace, number, published_at, actor_user_id, agent_definition_id)
+            VALUES (?, ?, greatest(clock_timestamp(), ?::timestamptz), ?, ?)
+        """.trimIndent()).use { statement ->
+            statement.setString(1, namespace.value)
+            statement.setLong(2, number)
+            statement.setTimestamp(3, previousPublishedAt?.floorToSqlTimestamp())
+            statement.setString(4, actor.userId.value)
+            statement.setString(5, actor.agentDefinitionId?.value)
+            check(statement.executeUpdate() == 1) { "Memory publication must insert one revision" }
+        }
+    }
+
+    private fun Connection.insertVersion(version: Entity.Version) {
+        prepareStatement("""
+            INSERT INTO semantic_memory_entity_versions (namespace, entity_id, canonical_name, aliases, from_revision)
+            VALUES (?, ?, ?, ?, ?)
+        """.trimIndent()).use { statement ->
+            val aliases = createArrayOf("text", version.aliases.sorted().toTypedArray())
+            try {
+                statement.setString(1, version.namespace.value)
+                statement.setString(2, version.entityId.value)
+                statement.setString(3, version.canonicalName)
+                statement.setArray(4, aliases)
+                statement.setLong(5, version.fromRevision)
+                check(statement.executeUpdate() == 1) { "Memory publication must insert one Entity version" }
+            } finally {
+                aliases.free()
+            }
+        }
+    }
+
+    private fun Connection.writtenEntity(snapshot: MemorySnapshot, id: Entity.Id): EntityRepository.WriteResult =
+        EntityRepository.WriteResult(snapshot, checkNotNull(findEntity(snapshot, id)), changed = true)
+
+    private fun Connection.findEntity(snapshot: MemorySnapshot, id: Entity.Id): Entity.State? =
+        prepareStatement("SELECT * FROM semantic_memory_entities_at(?, ?) WHERE entity_id = ?").use { statement ->
+            statement.setString(1, snapshot.namespace.value)
+            statement.setLong(2, snapshot.revision)
+            statement.setString(3, id.value)
+            statement.executeQuery().use { rows ->
+                if (!rows.next()) null else rows.toEntity().also {
+                    check(!rows.next()) { "An Entity has overlapping versions at the requested revision" }
+                }
+            }
+        }
+
+    private fun ResultSet.toRevision() = MemoryRevision(
+        namespace = MemoryNamespace(getString("namespace")),
+        number = getLong("number"),
+        publishedAt = getTimestamp("published_at").toKotlinInstant(),
+        actorUserId = User.Id(getString("actor_user_id")),
+        agentDefinitionId = getString("agent_definition_id")?.let(AgentDefinition::Id),
+    )
+
+    private fun ResultSet.toEntity() = Entity.State(
+        entity = Entity(MemoryNamespace(getString("namespace")), Entity.Id(getString("entity_id")), getLong("created_in_revision")),
+        canonicalName = getString("canonical_name"),
+        aliases = getArray("aliases").let { sqlArray ->
+            try { (sqlArray.array as Array<*>).map { it as String }.toSet() } finally { sqlArray.free() }
+        },
+        fromRevision = getLong("from_revision"),
+        createdAt = getTimestamp("created_at").toKotlinInstant(),
+    )
+
+    private fun ResultSet.toMatch(): EntitySearchHit.Match = when (getInt("match_rank")) {
+        0 -> EntitySearchHit.Match.EXACT_CANONICAL_NAME
+        1 -> EntitySearchHit.Match.EXACT_ALIAS
+        2, 3 -> EntitySearchHit.Match.PREFIX
+        4 -> EntitySearchHit.Match.SUBSTRING
+        else -> error("Unknown Entity search rank")
+    }
+
+    private fun nextRevision(head: MemoryRevision?): Long = Math.addExact(head?.number ?: 0, 1)
+
+    private companion object {
+        const val SEARCH_SQL = """
+            SELECT e.*, ranking.match_rank
+            FROM semantic_memory_entities_at(?, ?) AS e
+            CROSS JOIN (SELECT lower(?::text) AS value) AS needle
+            CROSS JOIN LATERAL (
+                SELECT min(CASE
+                    WHEN name = needle.value THEN priority
+                    WHEN strpos(name, needle.value) = 1 THEN 2 + priority
+                    WHEN strpos(name, needle.value) > 1 THEN 4
+                END) AS match_rank
+                FROM (
+                    SELECT lower(e.canonical_name) AS name, 0 AS priority
+                    UNION ALL
+                    SELECT lower(alias), 1 FROM unnest(e.aliases) AS labels(alias)
+                ) AS names
+            ) AS ranking
+            WHERE ranking.match_rank IS NOT NULL
+            ORDER BY ranking.match_rank, lower(e.canonical_name), e.entity_id
+            LIMIT ?
+        """
+    }
+}
+
+// PostgreSQL stores microseconds. Rounding a cutoff up could include a future publication.
+private fun Instant.floorToSqlTimestamp(): Timestamp = Timestamp.from(
+    java.time.Instant.ofEpochSecond(epochSeconds, nanosecondsOfSecond / 1_000 * 1_000L),
+)
+
+private fun Timestamp.toKotlinInstant(): Instant = toInstant().let { Instant.fromEpochSeconds(it.epochSecond, it.nano) }

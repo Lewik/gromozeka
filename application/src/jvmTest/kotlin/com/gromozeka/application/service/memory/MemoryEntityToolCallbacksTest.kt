@@ -1,0 +1,145 @@
+package com.gromozeka.application.service.memory
+
+import com.gromozeka.application.service.isAvailableForConversation
+import com.gromozeka.application.service.memory.semantic.EntityApplicationService
+import com.gromozeka.application.service.memory.semantic.MemoryRevisionService
+import com.gromozeka.domain.model.AgentDefinition
+import com.gromozeka.domain.model.Project
+import com.gromozeka.domain.model.ProjectPermission
+import com.gromozeka.domain.model.User
+import com.gromozeka.domain.model.memory.MemoryNamespace
+import com.gromozeka.domain.model.memory.semantic.*
+import com.gromozeka.domain.service.ProjectAccessDeniedException
+import com.gromozeka.domain.service.ProjectAccessService
+import com.gromozeka.domain.tool.*
+import kotlin.test.*
+import kotlin.time.Instant
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.*
+import org.mockito.Mockito
+
+class MemoryEntityToolCallbacksTest {
+    private val user = User.Id("operator")
+    private val agent = AgentDefinition.Id("agent")
+    private val project = Project.Id("atlas")
+    private val namespace = MemoryNamespace.forProject(project)
+    private val id = Entity.Id("entity:atlas")
+    private val publishedAt = Instant.parse("2026-12-24T10:11:12Z")
+    private val version = MemoryRevision(namespace, 2, publishedAt, user, agent)
+    private val requestedRevisions = mutableListOf<MemorySnapshot.Selection>()
+    private val projects = Mockito.mock(ProjectAccessService::class.java)
+    private val repository = RecordingRepository()
+    private val service = EntityApplicationService(entities = repository, projects = projects,
+        revisions = MemoryRevisionService { bank, selection ->
+            assertEquals(namespace, bank)
+            requestedRevisions += selection
+            version.takeIf { (selection.revision == null || selection.revision == it.number) &&
+                (selection.knownAt == null || it.publishedAt <= checkNotNull(selection.knownAt)) }
+        },
+    )
+    private val context = ToolExecutionContext(mapOf(
+        TOOL_CONTEXT_USER_ID to user.value,
+        TOOL_CONTEXT_PROJECT_ID to project.value,
+        TOOL_CONTEXT_AGENT_DEFINITION_ID to agent.value,
+    ))
+
+    @Test
+    fun `manual tools are available without enabling the legacy AI pipeline`() {
+        val tools = listOf(MemoryEntityCreateToolCallback(service), MemoryEntityRenameToolCallback(service),
+            MemoryEntityGetToolCallback(service), MemoryEntitySearchToolCallback(service))
+        assertTrue(tools.all { it.isAvailableForConversation(memoryEnabled = false) })
+        assertEquals(emptyList(), tools.forMemoryPipeline())
+    }
+
+    @Test
+    fun `writes use trusted project and record the actual operator and agent`() = runBlocking<Unit> {
+        val create = MemoryEntityCreateToolCallback(service).callResult("""{"canonical_name":"Atlas","aliases":["Lab"]}""", context).json()
+        val rename = MemoryEntityRenameToolCallback(service).callResult("""{"entity_id":"${id.value}","canonical_name":"Atlas Lab"}""", context).json()
+        assertEquals("created", create.getValue("status").jsonPrimitive.content)
+        assertEquals(JsonPrimitive(3), rename["revision"])
+        assertEquals(listOf(namespace to MemoryRevision.Actor(user, agent), namespace to MemoryRevision.Actor(user, agent)), repository.writes)
+        Mockito.verify(projects, Mockito.times(2)).requirePermission(user, project, ProjectPermission.WRITE)
+    }
+
+    @Test
+    fun `denied writes and conflicting read selectors never reach storage`() = runBlocking<Unit> {
+        Mockito.`when`(projects.requirePermission(user, project, ProjectPermission.WRITE)).thenThrow(ProjectAccessDeniedException())
+        assertFailsWith<ProjectAccessDeniedException> {
+            MemoryEntityCreateToolCallback(service).callResult("""{"canonical_name":"Atlas"}""", context)
+        }
+        assertFailsWith<IllegalArgumentException> {
+            MemoryEntitySearchToolCallback(service).callResult("""{"query":"Atlas","revision":2,"known_at":"$publishedAt"}""", context)
+        }
+        assertTrue(repository.writes.isEmpty() && repository.reads.isEmpty() && requestedRevisions.isEmpty())
+    }
+
+    @Test
+    fun `historical get and lexical search return the selected bank revision`() = runBlocking<Unit> {
+        val get = MemoryEntityGetToolCallback(service).callResult("""{"entity_id":"${id.value}","known_at":"$publishedAt"}""", context).json()
+        val search = MemoryEntitySearchToolCallback(service).callResult("""{"query":"  Atlas   Lab ","revision":2}""", context).json()
+        assertEquals(listOf(MemorySnapshot.Selection(knownAt = publishedAt), MemorySnapshot.Selection(revision = 2)), requestedRevisions)
+        assertEquals(listOf(MemorySnapshot(namespace, 2) to id.value, MemorySnapshot(namespace, 2) to "Atlas Lab"), repository.reads)
+        assertEquals(JsonPrimitive(2), get["revision"])
+        assertEquals(JsonPrimitive(2), search["revision"])
+        assertFalse("to_revision" in get.getValue("entity").jsonObject)
+        assertEquals("exact_alias", search.getValue("matches").jsonArray.single().jsonObject.getValue("match").jsonPrimitive.content)
+        Mockito.verify(projects, Mockito.times(2)).requirePermission(user, project, ProjectPermission.READ)
+    }
+
+    @Test
+    fun `revision zero is a stable empty snapshot and unknown explicit revisions fail`() = runBlocking<Unit> {
+        val tool = MemoryEntityGetToolCallback(service)
+        val result = tool.callResult("""{"entity_id":"${id.value}","revision":0}""", context).json()
+        assertEquals(JsonPrimitive(0), result["revision"])
+        assertEquals("not_found", result.getValue("status").jsonPrimitive.content)
+        assertTrue(requestedRevisions.isEmpty())
+        assertFailsWith<IllegalArgumentException> {
+            tool.callResult("""{"entity_id":"${id.value}","revision":9}""", context)
+        }
+        assertEquals(1, repository.reads.size)
+    }
+
+    @Test
+    fun `invalid names and search limits cannot change the bank`() = runBlocking<Unit> {
+        assertFailsWith<IllegalArgumentException> {
+            MemoryEntityCreateToolCallback(service).callResult("""{"canonical_name":"Atlas","aliases":["Lab","Lab"]}""", context)
+        }
+        assertFailsWith<IllegalArgumentException> {
+            MemoryEntitySearchToolCallback(service).callResult("""{"query":"Atlas","limit":0}""", context)
+        }
+        assertTrue(repository.writes.isEmpty() && repository.reads.isEmpty())
+    }
+
+    private fun AiToolCallResult.json(): JsonObject = checkNotNull(structuredContent)
+
+    private inner class RecordingRepository : EntityRepository {
+        val writes = mutableListOf<Pair<MemoryNamespace, MemoryRevision.Actor>>()
+        val reads = mutableListOf<Pair<MemorySnapshot, String>>()
+
+        override suspend fun create(namespace: MemoryNamespace, id: Entity.Id, canonicalName: String, aliases: Set<String>,
+            actor: MemoryRevision.Actor): EntityRepository.WriteResult {
+            writes += namespace to actor
+            return EntityRepository.WriteResult(MemorySnapshot(namespace, 1),
+                Entity.State(Entity(namespace, id, 1), canonicalName, aliases, 1, publishedAt), changed = true)
+        }
+
+        override suspend fun rename(namespace: MemoryNamespace, id: Entity.Id, canonicalName: String,
+            actor: MemoryRevision.Actor): EntityRepository.WriteResult {
+            writes += namespace to actor
+            return EntityRepository.WriteResult(MemorySnapshot(namespace, 3),
+                Entity.State(Entity(namespace, id, 1), canonicalName, emptySet(), 3, publishedAt), changed = true)
+        }
+
+        override suspend fun find(snapshot: MemorySnapshot, id: Entity.Id): Entity.State? {
+            reads += snapshot to id.value
+            return state.takeIf { snapshot.revision > 0 }
+        }
+
+        override suspend fun search(snapshot: MemorySnapshot, query: String, limit: Int): List<EntitySearchHit> {
+            reads += snapshot to query
+            return listOf(EntitySearchHit(state, EntitySearchHit.Match.EXACT_ALIAS))
+        }
+
+        private val state get() = Entity.State(Entity(namespace, id, 1), "Atlas", setOf("Atlas Lab"), 1, publishedAt)
+    }
+}

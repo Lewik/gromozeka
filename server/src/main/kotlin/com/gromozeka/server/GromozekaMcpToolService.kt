@@ -5,6 +5,7 @@ import com.gromozeka.application.service.AuthenticatedAiTool
 import com.gromozeka.application.service.ParallelToolExecutor
 import com.gromozeka.application.service.ToolInvocationContextResolver
 import com.gromozeka.application.service.ToolSecretResolutionService
+import com.gromozeka.application.service.memory.semanticMemoryEntityToolNames
 import com.gromozeka.domain.model.User
 import com.gromozeka.domain.model.AgentDefinition
 import com.gromozeka.domain.model.Conversation.Message.ContentItem
@@ -167,7 +168,13 @@ private fun AuthenticatedMcpCaller.contextBindings(): AiToolContextBindings =
     if (this is AuthenticatedMcpCaller.CommandScript) AiToolContextBindings.CommandScript
     else AiToolContextBindings.ExternalMcp
 
-/** The retired memory-specific HTTP adapter/configuration cannot reopen publication. Native memory is untouched. */
-internal fun isMcpExposed(descriptor: AiToolDescriptor): Boolean =
-    !(descriptor.definition.source == "gromozeka" && descriptor.definition.name.startsWith("memory_")) &&
-        AiToolContextField.MEMORY_NAMESPACE !in descriptor.metadata.contextRequirements.fields
+/** Legacy callbacks use a different store and must not become reachable through MCP. */
+internal fun isMcpExposed(descriptor: AiToolDescriptor): Boolean {
+    val metadata = descriptor.metadata
+    if (AiToolContextField.MEMORY_NAMESPACE in metadata.contextRequirements.fields) return false
+    val definition = descriptor.definition
+    if (definition.source != "gromozeka" || !definition.name.startsWith("memory_")) return true
+    return definition.name in semanticMemoryEntityToolNames &&
+        metadata.executionScope == AiToolExecutionScope.SERVER &&
+        metadata.contextRequirements.required.containsAll(setOf(AiToolContextField.USER, AiToolContextField.PROJECT))
+}
