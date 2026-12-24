@@ -91,6 +91,28 @@ class ConversationTabSwitcherE2eTest {
             assertEquals(listOf(tabs.first().id, current.id), app.tabState.value.tabs.map { it.conversationId })
         }
 
+    @Test
+    fun cancellingTheSwitcherDoesNotEditTheFocusedDraft() =
+        runGromozekaUiTest("conversation-tab-switcher-draft", isolatedServer = true) { client ->
+            val current = client.openConversations(count = 2).last()
+            val draft = "Keep this WORD"
+            composer().performClick().performTextInput(draft)
+            composer().assertTextContains(draft)
+            val keys = onNodeWithTag(UiTestTag.AppRoot.value)
+
+            keys.performKeyInput { keyDown(switchModifier); pressKey(Key.Tab) }
+            onNodeWithTag("conversation-tab-switcher").assertExists()
+            composer().assertIsFocused()
+            keys.performKeyInput { pressKey(Key.Backspace); pressKey(Key.Escape); keyUp(switchModifier) }
+
+            onNodeWithTag("conversation-tab-switcher").assertDoesNotExist()
+            assertEquals(current.id, client.components.appViewModel.tabState.value.currentTab?.conversationId)
+            composer().assertTextContains(draft)
+
+            keys.performKeyInput { pressKey(Key.Backspace) }
+            composer().assertTextContains(draft.dropLast(1))
+        }
+
     private val switchModifier: Key
         get() = if (System.getProperty("os.name").startsWith("Mac", ignoreCase = true)) Key.AltLeft else Key.CtrlLeft
 

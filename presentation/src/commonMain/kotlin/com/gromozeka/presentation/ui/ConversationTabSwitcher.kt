@@ -109,14 +109,19 @@ internal class ConversationTabSwitcher(private val modifier: KeyboardShortcutMod
             choose(highlight, tabs, select)
             return true
         }
-        if (type != KeyEventType.KeyDown) return false
+        // The composer keeps focus, and Desktop can deliver typed text separately from the key press.
+        if (type != KeyEventType.KeyDown) return type == KeyEventType.Unknown && selecting != null
         if (key in capturedKeys) return true
         if (key == Key.Escape && selecting != null) {
             cancel()
             capturedKeys += Key.Escape
             return true
         }
-        if (key != Key.Tab || modifiers - KeyboardShortcutModifier.SHIFT != setOf(modifier)) return false
+        if (key != Key.Tab || modifiers - KeyboardShortcutModifier.SHIFT != setOf(modifier)) {
+            if (selecting == null) return false
+            if (key !in modifierKeys) capturedKeys += key
+            return true
+        }
         if (modifiers in reserved) {
             cancel()
             return false
