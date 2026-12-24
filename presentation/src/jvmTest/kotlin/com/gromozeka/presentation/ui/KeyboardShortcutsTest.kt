@@ -8,7 +8,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
 import androidx.compose.ui.text.TextRange
@@ -169,11 +168,8 @@ class KeyboardShortcutsTest {
         setContent {
             val scope = rememberCoroutineScope()
             MaterialTheme {
-                val handleShortcut = rememberFocusedKeyboardShortcutHandler(
-                    settings, true, enabled.value, UnifiedGestureDetector(NoOpPttEventHandler, scope),
-                    onActivate = { activations++ },
-                )
-                Box(Modifier.onPreviewKeyEvent { handleShortcut(it) == true }) {
+                Box(Modifier.focusedKeyboardShortcuts(settings, true, enabled.value,
+                    UnifiedGestureDetector(NoOpPttEventHandler, scope), { activations++ })) {
                     OutlinedTextField(value.value, { value.value = it }, modifier = Modifier.testTag("input"))
                 }
             }
@@ -213,11 +209,9 @@ class KeyboardShortcutsTest {
             val scope = rememberCoroutineScope()
             val detector = androidx.compose.runtime.remember { UnifiedGestureDetector(handler, scope) }
             MaterialTheme {
-                val settings = KeyboardShortcutSettings(bindings = KeyboardShortcutSettings.defaultBindings().map {
+                Box(Modifier.focusedKeyboardShortcuts(KeyboardShortcutSettings(bindings = KeyboardShortcutSettings.defaultBindings().map {
                     if (it.action == KeyboardShortcutAction.PUSH_TO_TALK) it.copy(enabled = true) else it
-                })
-                val handleShortcut = rememberFocusedKeyboardShortcutHandler(settings, true, true, detector, onActivate = {})
-                Box(Modifier.onPreviewKeyEvent { handleShortcut(it) == true }) {
+                }), true, true, detector, {})) {
                     OutlinedTextField("draft", {}, modifier = Modifier.testTag("input"))
                 }
             }

@@ -252,7 +252,7 @@ class AppViewModelConversationSyncTest {
     }
 
     @Test
-    fun desktopTabGestureYieldsToAssignedHotkeysAndCompositionAndCancelsOnBlur() = runTest {
+    fun desktopTabGestureHonorsOtherBindingsOnlyBeforeOpeningAndCancelsOnBlur() = runTest {
         val fixture = Fixture(backgroundScope)
         fixture.open(fixture.add("one", "project-a"))
         fixture.open(fixture.add("two", "project-a"))
@@ -270,13 +270,19 @@ class AppViewModelConversationSyncTest {
                 reserved: Set<Set<KeyboardShortcutModifier>> = emptySet(),
             ) = switcher.handleKey(key, type, modifiers, tabs, true, reserved) { _, _ -> error("Should not switch") }
 
+            val reverse = chord + KeyboardShortcutModifier.SHIFT
+            val reserved = setOf(reverse)
             assertFalse(handle(modifiers = emptySet()))
             assertFalse(handle(reserved = setOf(chord)))
+            assertFalse(handle(modifiers = reverse, reserved = reserved))
             switcher.composerIsComposing = { true }
             assertFalse(handle())
             switcher.composerIsComposing = null
             assertTrue(handle())
             assertTrue(handle(type = KeyEventType.KeyUp))
+            assertTrue(handle(modifiers = reverse, reserved = reserved))
+            assertEquals(tabs.currentTab?.conversationId, switcher.selection(tabs)?.highlighted)
+            assertTrue(handle(type = KeyEventType.KeyUp, modifiers = reverse))
             switcher.reset()
             val modifierKey = if (expected == KeyboardShortcutModifier.ALT) Key.AltLeft else Key.CtrlLeft
             assertFalse(handle(modifierKey, KeyEventType.KeyUp, emptySet()))

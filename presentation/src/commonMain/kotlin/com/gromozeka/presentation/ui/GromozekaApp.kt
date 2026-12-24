@@ -359,40 +359,16 @@ fun GromozekaAppContent(
             appComponents.appViewModel.selectOpenConversation(id, previous)
         }
     }
-    val handleFocusedShortcut = rememberFocusedKeyboardShortcutHandler(
-        settings = shortcuts,
-        globalShortcutsAreLocal = clientPlatform.isBrowser,
-        enabled = !recordingShortcut,
-        pttGestureDetector = keyboardPttController,
-        onActivate = { action ->
-            when (action) {
-                KeyboardShortcutAction.TOGGLE_LIVE_VOICE -> coroutineScope.launch {
-                    appComponents.liveVoiceInputService.toggle()
-                }
-                KeyboardShortcutAction.FIX_CLIPBOARD_TEXT -> coroutineScope.launch {
-                    appComponents.quickTextActionRunner.run(QuickTextAction.FIX_TEXT_ID)
-                }
-                KeyboardShortcutAction.TRANSLATE_CLIPBOARD_TEXT -> coroutineScope.launch {
-                    appComponents.quickTextActionRunner.run(QuickTextAction.TRANSLATE_INTERFACE_LANGUAGE_ID)
-                }
-                KeyboardShortcutAction.NEW_CONVERSATION -> createNewSessionInCurrentProject()
-                else -> Unit
-            }
-        },
-        capturePress = { tabSwitcher?.cancelForShortcut() == true },
-    )
-    val desktopKeyboardHandler by rememberUpdatedState<(KeyEvent) -> Boolean> { event ->
-        // Repeats and releases still belong to whoever captured the original press.
-        val shortcut = if (tabSwitcher?.ownsKey(event.key) == true) null else handleFocusedShortcut(event)
-        val handled = shortcut ?: (tabSwitcher?.handleKey(
+    val tabSwitcherKeyHandler by rememberUpdatedState<(KeyEvent) -> Boolean> { event ->
+        val handled = tabSwitcher?.handleKey(
             event.key, event.type, event.keyboardShortcutModifiers(), appComponents.appViewModel.tabState.value,
             tabSwitcherEnabled && windowInfo.isWindowFocused, reservedTabChords, selectConversation,
-        ) == true)
+        ) == true
         if (handled && event.type == KeyEventType.KeyDown) appComponents.clientPresentationService.reportUserInteraction()
         handled
     }
     DisposableEffect(windowTabSwitcher) {
-        windowTabSwitcher?.windowPreview = { event -> desktopKeyboardHandler(event) }
+        windowTabSwitcher?.windowPreview = { event -> tabSwitcherKeyHandler(event) }
         onDispose {
             windowTabSwitcher?.windowPreview = null
             windowTabSwitcher?.reset()
@@ -420,7 +396,7 @@ fun GromozekaAppContent(
                 .fillMaxSize()
                 .background(MaterialTheme.colorScheme.background)
                 .then(if (tabSwitcher != null && windowTabSwitcher == null) {
-                    Modifier.onPreviewKeyEvent { desktopKeyboardHandler(it) }
+                    Modifier.onPreviewKeyEvent { tabSwitcherKeyHandler(it) }
                 } else Modifier)
                 .focusTarget()
                 .pointerInput(appComponents.clientPresentationService) {
@@ -432,9 +408,27 @@ fun GromozekaAppContent(
                         appComponents.clientPresentationService.reportUserInteraction()
                     }
                 }
-                .then(if (tabSwitcher == null) {
-                    Modifier.onPreviewKeyEvent { handleFocusedShortcut(it) == true }
-                } else Modifier)
+                .focusedKeyboardShortcuts(
+                    settings = currentSettings.userProfile.keyboardShortcuts,
+                    globalShortcutsAreLocal = clientPlatform.isBrowser,
+                    enabled = !recordingShortcut,
+                    pttGestureDetector = keyboardPttController,
+                    onActivate = { action ->
+                        when (action) {
+                            KeyboardShortcutAction.TOGGLE_LIVE_VOICE -> coroutineScope.launch {
+                                appComponents.liveVoiceInputService.toggle()
+                            }
+                            KeyboardShortcutAction.FIX_CLIPBOARD_TEXT -> coroutineScope.launch {
+                                appComponents.quickTextActionRunner.run(QuickTextAction.FIX_TEXT_ID)
+                            }
+                            KeyboardShortcutAction.TRANSLATE_CLIPBOARD_TEXT -> coroutineScope.launch {
+                                appComponents.quickTextActionRunner.run(QuickTextAction.TRANSLATE_INTERFACE_LANGUAGE_ID)
+                            }
+                            KeyboardShortcutAction.NEW_CONVERSATION -> createNewSessionInCurrentProject()
+                            else -> Unit
+                        }
+                    },
+                )
                 .testTag(UiTestTag.AppRoot.value)
                 .onPreviewKeyEvent { event ->
                     if (event.type == KeyEventType.KeyDown) {
