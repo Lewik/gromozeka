@@ -1,6 +1,7 @@
 package com.gromozeka.client
 
 import com.gromozeka.remote.protocol.ConversationMessageTranslatedResponse
+import com.gromozeka.remote.protocol.TextTranslationTimeouts
 import com.gromozeka.remote.protocol.TranslateConversationMessageRequest
 import kotlinx.coroutines.withTimeout
 
@@ -13,7 +14,7 @@ class RemoteTextTranslationService internal constructor(
 ) : TextTranslationClient {
     override suspend fun translate(
         request: TranslateConversationMessageRequest,
-    ): ConversationMessageTranslatedResponse = withTimeout(200_000) {
+    ): ConversationMessageTranslatedResponse = withTimeout(TextTranslationTimeouts.CLIENT_REQUEST_MILLIS) {
         client.requestTyped<TranslateConversationMessageRequest, ConversationMessageTranslatedResponse>(request)
     }
 }

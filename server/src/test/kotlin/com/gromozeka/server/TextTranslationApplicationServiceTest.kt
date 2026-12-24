@@ -41,21 +41,30 @@ import com.gromozeka.remote.protocol.TranslateConversationMessageRequest
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
 import org.mockito.Mockito
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Instant
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class TextTranslationApplicationServiceTest {
     @Test
     fun `translation reuses the normal agent snapshot and appends only a final command`() = runBlocking {
@@ -149,6 +158,91 @@ class TextTranslationApplicationServiceTest {
             assertEquals("Перевод", first.await().text)
             assertEquals("Перевод", second.await().text)
             assertEquals(3, fixture.runtime.requests.size)
+        }
+    }
+
+    @Test
+    fun `waiting behind a slow translation does not reduce the next model deadline`() = runTest {
+        supervisorScope {
+            val fixture = Fixture(this)
+            val modelStarts = mutableListOf<Long>()
+            fixture.runtime.beforeResponse = {
+                modelStarts += testScheduler.currentTime
+                delay(100_000)
+            }
+
+            val first = async { fixture.service.translate(fixture.user, fixture.request) }
+            runCurrent()
+            val second = async { fixture.service.translate(fixture.otherUser, fixture.request) }
+            runCurrent()
+            assertEquals(listOf(0L), modelStarts)
+
+            advanceTimeBy(100_000)
+            runCurrent()
+            assertEquals("Перевод", first.await().text)
+            assertEquals(listOf(0L, 100_000L), modelStarts)
+            assertFalse(second.isCompleted)
+
+            advanceTimeBy(100_000)
+            runCurrent()
+            assertEquals("Перевод", second.await().text)
+        }
+    }
+
+    @Test
+    fun `a queue timeout skips the model and leaves the slot usable`() = runTest {
+        supervisorScope {
+            val fixture = Fixture(this)
+            fixture.runtime.beforeResponse = { delay(100_000) }
+            val first = async { fixture.service.translate(fixture.user, fixture.request) }
+            runCurrent()
+            val second = async { fixture.service.translate(fixture.otherUser, fixture.request) }
+            runCurrent()
+            val queuedRequest = fixture.request.copy(targetLanguage = "he")
+            val expiring = async { fixture.service.translate(fixture.user, queuedRequest) }
+            runCurrent()
+
+            advanceTimeBy(180_000)
+            runCurrent()
+            assertEquals("Перевод", first.await().text)
+            val failure = assertFailsWith<IllegalStateException> { expiring.await() }
+            assertEquals("Timed out waiting for a translation slot", failure.message)
+            assertEquals(2, fixture.runtime.requests.size)
+            assertFalse(second.isCompleted)
+
+            val later = async { fixture.service.translate(fixture.user, queuedRequest) }
+            runCurrent()
+            assertEquals(2, fixture.runtime.requests.size)
+            advanceTimeBy(20_000)
+            runCurrent()
+            assertEquals("Перевод", second.await().text)
+            assertEquals(3, fixture.runtime.requests.size)
+            advanceTimeBy(100_000)
+            runCurrent()
+            assertEquals("Перевод", later.await().text)
+        }
+    }
+
+    @Test
+    fun `a model timeout releases the slot for a queued translation`() = runTest {
+        supervisorScope {
+            val fixture = Fixture(this)
+            fixture.runtime.beforeResponse = {
+                if (fixture.runtime.requests.size == 1) awaitCancellation()
+            }
+            val first = async { fixture.service.translate(fixture.user, fixture.request) }
+            runCurrent()
+            advanceTimeBy(1)
+            val second = async { fixture.service.translate(fixture.otherUser, fixture.request) }
+            runCurrent()
+            assertEquals(1, fixture.runtime.requests.size)
+
+            advanceTimeBy(179_999)
+            runCurrent()
+            val failure = assertFailsWith<IllegalStateException> { first.await() }
+            assertEquals("Text translation timed out", failure.message)
+            assertEquals("Перевод", second.await().text)
+            assertEquals(2, fixture.runtime.requests.size)
         }
     }
 

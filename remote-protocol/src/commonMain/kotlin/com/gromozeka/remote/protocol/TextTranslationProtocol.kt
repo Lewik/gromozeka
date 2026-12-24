@@ -9,6 +9,13 @@ import kotlinx.serialization.Serializable
 private val textTranslationLanguagePattern = Regex("[a-z]{2,3}(-[a-z0-9]{2,8})*")
 private val validatorPattern = Regex("[a-f0-9]{64}")
 
+object TextTranslationTimeouts {
+    const val QUEUE_WAIT_MILLIS = 180_000L
+    const val MODEL_CALL_MILLIS = 180_000L
+    private const val CLIENT_MARGIN_MILLIS = 20_000L
+    const val CLIENT_REQUEST_MILLIS = QUEUE_WAIT_MILLIS + MODEL_CALL_MILLIS + CLIENT_MARGIN_MILLIS
+}
+
 @Serializable
 @SerialName("translate_conversation_message")
 data class TranslateConversationMessageRequest(

@@ -473,7 +473,10 @@ removes hidden messages from its unsent queue. A request that was already sent c
 and fill the cache before that client sends its next request.
 
 The Server runs only one translation model call at a time across all clients. Cache hits
-and not-modified responses do not wait for that slot.
+and not-modified responses do not wait for that slot. Waiting for a slot and running the
+model call each have a separate 180-second limit. If no slot becomes available in time,
+the request fails without calling the model. The client allows both limits plus 20 seconds
+for request preparation and transport.
 
 The client sends only the conversation, thread, target message, context agent, and target
 language. After rechecking current project, participant, branch, Agent, catalog, and Worker

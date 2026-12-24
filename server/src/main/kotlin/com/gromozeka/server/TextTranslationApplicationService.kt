@@ -36,12 +36,13 @@ import com.gromozeka.domain.tool.TOOL_CONTEXT_THREAD_ID
 import com.gromozeka.domain.tool.TOOL_CONTEXT_USER_ID
 import com.gromozeka.domain.tool.ToolAccessPolicy
 import com.gromozeka.remote.protocol.ConversationMessageTranslatedResponse
+import com.gromozeka.remote.protocol.TextTranslationTimeouts
 import com.gromozeka.remote.protocol.TranslateConversationMessageRequest
 import com.gromozeka.shared.utils.sha256
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.springframework.beans.factory.annotation.Qualifier
@@ -156,14 +157,12 @@ class TextTranslationApplicationService(
         }
 
         val translation = cache.getOrLoad(fingerprint) {
-            val response = withTimeout(180_000) {
-                translationSlots.withPermit {
-                    check(configuration.snapshot == catalogSnapshot) {
-                        "AI catalog changed while preparing text translation; retry"
-                    }
-                    requireWorkerAccess(user, configuration.resolveAiRuntime(selection))
-                    runtimes.getRuntime(selection, workspaceRootPath = null).call(runtimeRequest)
+            val response = withTranslationSlot {
+                check(configuration.snapshot == catalogSnapshot) {
+                    "AI catalog changed while preparing text translation; retry"
                 }
+                requireWorkerAccess(user, configuration.resolveAiRuntime(selection))
+                runtimes.getRuntime(selection, workspaceRootPath = null).call(runtimeRequest)
             }
             check(response.outcome == AiStepOutcome.COMPLETE && response.toolCalls.isEmpty()) {
                 "Text translation did not complete: ${response.outcome}"
@@ -181,6 +180,20 @@ class TextTranslationApplicationService(
             validator = fingerprint,
             usage = translation.usage,
         )
+    }
+
+    private suspend fun <T> withTranslationSlot(call: suspend () -> T): T {
+        var acquired = false
+        try {
+            withTimeoutOrNull(TextTranslationTimeouts.QUEUE_WAIT_MILLIS) {
+                translationSlots.acquire()
+                // The timeout can still win after acquire returns, so record ownership here.
+                acquired = true
+            } ?: error("Timed out waiting for a translation slot")
+            return withTimeout(TextTranslationTimeouts.MODEL_CALL_MILLIS) { call() }
+        } finally {
+            if (acquired) translationSlots.release()
+        }
     }
 
     private suspend fun requireWorkerAccess(user: User, runtime: ResolvedAiRuntime) {
