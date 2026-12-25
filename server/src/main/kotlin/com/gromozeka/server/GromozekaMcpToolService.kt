@@ -5,7 +5,7 @@ import com.gromozeka.application.service.AuthenticatedAiTool
 import com.gromozeka.application.service.ParallelToolExecutor
 import com.gromozeka.application.service.ToolInvocationContextResolver
 import com.gromozeka.application.service.ToolSecretResolutionService
-import com.gromozeka.application.service.memory.semanticMemoryEntityToolNames
+import com.gromozeka.application.service.memory.semanticMemoryToolNames
 import com.gromozeka.domain.model.User
 import com.gromozeka.domain.model.AgentDefinition
 import com.gromozeka.domain.model.Conversation.Message.ContentItem
@@ -174,7 +174,7 @@ internal fun isMcpExposed(descriptor: AiToolDescriptor): Boolean {
     if (AiToolContextField.MEMORY_NAMESPACE in metadata.contextRequirements.fields) return false
     val definition = descriptor.definition
     if (definition.source != "gromozeka" || !definition.name.startsWith("memory_")) return true
-    return definition.name in semanticMemoryEntityToolNames &&
+    return definition.name in semanticMemoryToolNames &&
         metadata.executionScope == AiToolExecutionScope.SERVER &&
         metadata.contextRequirements.required.containsAll(setOf(AiToolContextField.USER, AiToolContextField.PROJECT))
 }

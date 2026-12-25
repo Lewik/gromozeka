@@ -41,19 +41,6 @@ internal fun String.requireValidEntityText(subject: String) {
     require(isWellFormedUtf16()) { "Entity $subject contains malformed UTF-16" }
 }
 
-private fun String.isWellFormedUtf16(): Boolean {
-    var index = 0
-    while (index < length) {
-        val char = this[index++]
-        if (char.isLowSurrogate()) return false
-        if (char.isHighSurrogate()) {
-            if (index == length || !this[index].isLowSurrogate()) return false
-            index++
-        }
-    }
-    return true
-}
-
 internal fun String.hasValidEntityNameSpacing(): Boolean {
     if (isEmpty() || this != trim() || first().isEntityLookupWhitespace() || last().isEntityLookupWhitespace()) {
         return false

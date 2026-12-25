@@ -3,6 +3,8 @@ package com.gromozeka.infrastructure.db.memory.semantic
 import com.gromozeka.domain.model.AgentDefinition
 import com.gromozeka.domain.model.User
 import com.gromozeka.domain.model.memory.MemoryNamespace
+import com.gromozeka.domain.model.memory.semantic.Assertion
+import com.gromozeka.domain.model.memory.semantic.AssertionRepository
 import com.gromozeka.domain.model.memory.semantic.Entity
 import com.gromozeka.domain.model.memory.semantic.EntityRepository
 import com.gromozeka.domain.model.memory.semantic.EntitySearchHit
@@ -26,7 +28,7 @@ import org.springframework.stereotype.Service
 class PostgresSemanticMemoryStore internal constructor(
     private val dataSource: DataSource,
     private val clock: Clock,
-) : EntityRepository, MemoryRevisionRepository {
+) : EntityRepository, AssertionRepository, MemoryRevisionRepository {
     @Autowired
     constructor(dataSource: DataSource) : this(dataSource, Clock.System)
 
@@ -82,6 +84,25 @@ class PostgresSemanticMemoryStore internal constructor(
         insertVersion(version)
         writtenEntity(MemorySnapshot(namespace, number), id)
     }
+
+    override suspend fun record(
+        namespace: MemoryNamespace,
+        recording: AssertionRepository.Recording,
+        actor: MemoryRevision.Actor,
+    ): AssertionRepository.WriteResult = write(namespace) { head ->
+        val current = MemorySnapshot(namespace, head?.number ?: 0)
+        val snapshot = MemorySnapshot(namespace, nextRevision(head))
+        val records = PostgresSemanticAssertionRecords(this)
+        val evidence = records.prepare(current, snapshot.revision, recording)
+        publishRevision(namespace, snapshot.revision, head?.recordedAt, actor)
+        records.insert(evidence)
+        AssertionRepository.WriteResult(snapshot, evidence)
+    }
+
+    override suspend fun list(snapshot: MemorySnapshot, entityId: Entity.Id, limit: Int): List<Assertion.Evidence> =
+        withContext(Dispatchers.IO) {
+            dataSource.connection.use { PostgresSemanticAssertionRecords(it).list(snapshot, entityId, limit) }
+        }
 
     override suspend fun findRevision(namespace: MemoryNamespace, selection: MemorySnapshot.Selection): MemoryRevision? =
         withContext(Dispatchers.IO) { dataSource.connection.use { it.selectRevision(namespace, selection) } }
@@ -259,15 +280,15 @@ class PostgresSemanticMemoryStore internal constructor(
     }
 }
 
-private inline fun <T> java.sql.Array.useSqlArray(block: (java.sql.Array) -> T): T = try {
+internal inline fun <T> java.sql.Array.useSqlArray(block: (java.sql.Array) -> T): T = try {
     block(this)
 } finally {
     free()
 }
 
 // PostgreSQL stores microseconds. Rounding a cutoff up could include a future publication.
-private fun Instant.floorToSqlTimestamp(): Timestamp = Timestamp.from(
+internal fun Instant.floorToSqlTimestamp(): Timestamp = Timestamp.from(
     java.time.Instant.ofEpochSecond(epochSeconds, nanosecondsOfSecond / 1_000 * 1_000L),
 )
 
-private fun Timestamp.toKotlinInstant(): Instant = toInstant().let { Instant.fromEpochSeconds(it.epochSecond, it.nano) }
+internal fun Timestamp.toKotlinInstant(): Instant = toInstant().let { Instant.fromEpochSeconds(it.epochSecond, it.nano) }

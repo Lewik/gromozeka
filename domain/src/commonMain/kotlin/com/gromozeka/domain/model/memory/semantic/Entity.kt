@@ -23,6 +23,7 @@ data class Entity(
         init {
             require(value.isNotBlank() && value == value.trim() && '\u0000' !in value) { "Invalid Entity id" }
             require(value.length <= MAX_ENTITY_ID_LENGTH) { "Entity id is too long" }
+            require(value.isWellFormedUtf16()) { "Entity ID contains malformed UTF-16" }
         }
     }
 

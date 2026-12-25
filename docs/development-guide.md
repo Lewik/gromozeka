@@ -1762,6 +1762,27 @@ whitespace in lookup keys. It does not change stored display names. Invalid
 UTF-16 is rejected before an Entity version is written. After deployment, a
 change to the lookup-key rules requires rebuilding the stored keys.
 
+`memory_assertion_record` stores an Assertion with an exact excerpt from an
+immutable Source. Pass `source.content` (with an optional `locator` and
+`observed_at`) or `source.id`. Use `anchor.quote` for a unique exact match, or
+`anchor.start_offset` and `anchor.end_offset` for a half-open UTF-16 range. The
+server does not rewrite the text, resolve named-secret references in these
+arguments, or fetch or verify an external locator.
+
+Pass `frame.id` to reuse immutable content, or pass `frame.definition` and
+`frame.role_values` to create a Frame using existing Entity IDs. The definition
+can be an existing `id` or a new schema with `name`, `description`, and `roles`
+(role IDs mapped to descriptions). `role_values` maps those role IDs to lists
+of Entity IDs. The service publishes all new records in one bank revision. Two
+sources may present the same Frame through separate Assertions; neither record
+is a judgment that the content is true.
+
+`memory_assertion_list` finds Assertions that reference an Entity in any role
+on the selected revision. It returns each Frame, its definition, the Source
+locator when supplied, and the exact quote, not the full Source text. Source
+`observed_at` describes the original material and does not control visibility;
+all records in a read come from the selected bank revision.
+
 Semantic records use a separate store from legacy memory. The legacy tools
 for runs, maintenance, embeddings, and AI-based reads and writes are not
 exposed through `/mcp`.

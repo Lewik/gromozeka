@@ -1,6 +1,7 @@
 package com.gromozeka.server
 
 import com.gromozeka.application.service.memory.*
+import com.gromozeka.application.service.memory.semantic.AssertionApplicationService
 import com.gromozeka.application.service.memory.semantic.EntityApplicationService
 import com.gromozeka.application.service.memory.semantic.MemoryRevisionService
 import com.gromozeka.domain.model.AuthenticatedUser
@@ -20,10 +21,10 @@ import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post
 
 class GromozekaMcpSemanticMemoryTest {
     @Test
-    fun `only Entity tools are listed and their external context requires a project`() = runBlocking<Unit> {
+    fun `only manual semantic memory tools are listed and require a project`() = runBlocking<Unit> {
         val (fixture, _) = fixture()
         val tools = fixture.service.list(fixture.caller)
-        assertEquals(semanticMemoryEntityToolNames, tools.map { it.name }.toSet())
+        assertEquals(semanticMemoryToolNames, tools.map { it.name }.toSet())
         for (tool in tools) {
             val properties = Json.parseToJsonElement(tool.inputSchema).jsonObject.getValue("properties").jsonObject
             val envelope = properties.getValue("_grz").jsonObject
@@ -86,13 +87,42 @@ class GromozekaMcpSemanticMemoryTest {
         Mockito.verifyNoInteractions(repository)
     }
 
-    private suspend fun fixture(): Pair<UnifiedMcpTestFixture, EntityRepository> {
+    @Test
+    fun `assertion tools require project READ for list and WRITE for record`() = runBlocking<Unit> {
+        val assertions = UnifiedMcpTestFixture.mock<AssertionRepository>()
+        val (fixture, _) = fixture(assertions)
+        Mockito.`when`(fixture.projects.requirePermission(fixture.user.id, fixture.project.id, ProjectPermission.WRITE))
+            .thenThrow(ProjectAccessDeniedException())
+        assertTrue(fixture.call(MEMORY_ASSERTION_RECORD_TOOL_NAME, """{
+            "source": {"content":"Atlas uses PostgreSQL."},
+            "anchor": {"quote":"Atlas uses PostgreSQL."},
+            "frame": {"id":"frame:existing"},
+            "_grz": {"project_id":"${fixture.project.id.value}"}
+        }""").isError)
+        Mockito.verify(fixture.projects).requirePermission(fixture.user.id, fixture.project.id, ProjectPermission.WRITE)
+        Mockito.verifyNoInteractions(assertions)
+
+        Mockito.clearInvocations(fixture.projects)
+        Mockito.`when`(fixture.projects.requirePermission(fixture.user.id, fixture.project.id, ProjectPermission.READ))
+            .thenReturn(null).thenThrow(ProjectAccessDeniedException())
+        assertTrue(fixture.call(MEMORY_ASSERTION_LIST_TOOL_NAME,
+            """{"entity_id":"entity:atlas","_grz":{"project_id":"${fixture.project.id.value}"}}""").isError)
+        Mockito.verify(fixture.projects, Mockito.times(2)).requirePermission(fixture.user.id, fixture.project.id, ProjectPermission.READ)
+        Mockito.verifyNoInteractions(assertions)
+    }
+
+    private suspend fun fixture(
+        assertions: AssertionRepository = UnifiedMcpTestFixture.mock(),
+    ): Pair<UnifiedMcpTestFixture, EntityRepository> {
         var callbacks = emptyList<AiToolCallback>()
         val fixture = UnifiedMcpTestFixture(object : AiToolProvider { override fun getTools() = callbacks }).initialize()
         val repository = UnifiedMcpTestFixture.mock<EntityRepository>()
-        val service = EntityApplicationService(repository, MemoryRevisionService { _, _ -> null }, fixture.projects)
+        val revisions = MemoryRevisionService { _, _ -> null }
+        val service = EntityApplicationService(repository, revisions, fixture.projects)
+        val assertionService = AssertionApplicationService(assertions, revisions, fixture.projects)
         callbacks = listOf(MemoryEntityCreateToolCallback(service), MemoryEntityGetToolCallback(service),
             MemoryEntitySearchToolCallback(service), MemoryEntityRenameToolCallback(service),
+            MemoryAssertionRecordToolCallback(assertionService), MemoryAssertionListToolCallback(assertionService),
             mcpTestTool("memory_remember"), mcpTestTool("memory_maintenance"))
         return fixture to repository
     }

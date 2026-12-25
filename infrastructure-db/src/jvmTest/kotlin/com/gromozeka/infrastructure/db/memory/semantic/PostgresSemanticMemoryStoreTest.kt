@@ -234,6 +234,131 @@ class PostgresSemanticMemoryStoreTest {
         assertEquals(first.entity, store.find(first.snapshot, atlas))
     }
 
+    @Test
+    fun `assertion evidence is visible on its publication revision and two sources share a Frame`() = withDatabase { source ->
+        val before = Instant.parse("2026-01-01T10:00:00Z")
+        val firstAt = before + 10.seconds
+        val secondAt = before + 20.seconds
+        val entities = PostgresSemanticMemoryStore(source, fixedClock(before))
+        val postgres = Entity.Id("entity:postgres")
+        entities.create(project, atlas, "Atlas", emptySet(), actor)
+        val basis = entities.create(project, postgres, "PostgreSQL", emptySet(), actor).snapshot
+        val recording = recording(postgres)
+        val first = PostgresSemanticMemoryStore(source, fixedClock(firstAt)).record(project, recording, agent)
+        val second = PostgresSemanticMemoryStore(source, fixedClock(secondAt)).record(project, recording.copy(
+            source = AssertionRepository.SourceInput.New("Second source: Atlas runs on PostgreSQL.", null, before - 200.seconds),
+            anchor = AssertionRepository.AnchorInput.Quote("Atlas runs on PostgreSQL."),
+            frame = AssertionRepository.FrameInput.Existing(first.evidence.frame.id),
+        ), actor)
+        assertEquals(listOf(2L, 3L, 4L), listOf(basis.revision, first.snapshot.revision, second.snapshot.revision))
+        assertEquals(first.snapshot.revision, first.evidence.source.createdInRevision)
+        assertEquals(first.snapshot.revision, first.evidence.definition.createdInRevision)
+        assertEquals(first.snapshot.revision, first.evidence.frame.createdInRevision)
+        assertEquals(second.snapshot.revision, second.evidence.assertion.createdInRevision)
+        assertEquals(first.evidence.frame, second.evidence.frame)
+        assertNotEquals(first.evidence.source.id, second.evidence.source.id)
+        assertNotEquals(first.evidence.assertion.id, second.evidence.assertion.id)
+        assertEquals("Atlas uses PostgreSQL.", first.evidence.quote)
+        assertEquals("Atlas runs on PostgreSQL.", second.evidence.quote)
+        assertTrue(entities.list(basis, atlas, 10).isEmpty())
+        assertEquals(listOf(first.evidence), entities.list(first.snapshot, atlas, 10))
+        assertEquals(listOf(second.evidence, first.evidence), entities.list(second.snapshot, postgres, 10))
+        assertEquals(listOf(second.evidence), entities.list(second.snapshot, atlas, 1))
+        val historical = assertNotNull(entities.findRevision(project, MemorySnapshot.Selection(knownAt = firstAt)))
+        assertEquals(first.snapshot.revision, historical.number)
+        assertEquals(agent.userId, historical.actorUserId)
+        assertEquals(agent.agentDefinitionId, historical.agentDefinitionId)
+        assertEquals(listOf(first.evidence), entities.list(MemorySnapshot(project, historical.number), atlas, 10))
+        assertTrue(entities.list(MemorySnapshot(otherProject, 0), atlas, 10).isEmpty())
+    }
+
+    @Test
+    fun `an existing Source and Definition can be reused without changing their revisions`() = database { store ->
+        val postgres = Entity.Id("entity:postgres")
+        store.create(project, atlas, "Atlas", emptySet(), actor)
+        store.create(project, postgres, "PostgreSQL", emptySet(), actor)
+        val first = store.record(project, recording(postgres), actor)
+        val second = store.record(project, AssertionRepository.Recording(
+            AssertionRepository.SourceInput.Existing(first.evidence.source.id),
+            AssertionRepository.AnchorInput.Range(first.evidence.assertion.sourceAnchor.startOffset, first.evidence.assertion.sourceAnchor.endOffset),
+            AssertionRepository.FrameInput.New(AssertionRepository.DefinitionInput.Existing(first.evidence.definition.id),
+                mapOf(usersRole to listOf(atlas), toolRole to listOf(postgres, atlas))),
+        ), actor)
+        assertEquals(first.evidence.source, second.evidence.source)
+        assertEquals(first.evidence.definition, second.evidence.definition)
+        assertNotEquals(first.evidence.frame.id, second.evidence.frame.id)
+        assertEquals(listOf(postgres, atlas), second.evidence.frame.roleValues[toolRole])
+        assertEquals(listOf(second.evidence, first.evidence), store.list(second.snapshot, atlas, 10))
+    }
+
+    @Test
+    fun `foreign bank references unknown roles and invalid quotes cannot publish an Assertion`() = database { store ->
+        val postgres = Entity.Id("entity:postgres")
+        val foreign = Entity.Id("entity:foreign")
+        store.create(project, atlas, "Atlas", emptySet(), actor)
+        val basis = store.create(project, postgres, "PostgreSQL", emptySet(), actor).snapshot
+        val otherBasis = store.create(otherProject, atlas, "Another Atlas", emptySet(), actor).snapshot
+        store.create(otherProject, foreign, "Other Database", emptySet(), actor)
+        val input = recording(postgres)
+        val frame = assertIs<AssertionRepository.FrameInput.New>(input.frame)
+        val invalid = listOf(
+            recording(foreign),
+            input.copy(frame = frame.copy(roleValues = mapOf(FrameDefinition.Role.Id("unknown") to listOf(atlas)))),
+            input.copy(anchor = AssertionRepository.AnchorInput.Quote("Atlas uses MySQL.")),
+            input.copy(anchor = AssertionRepository.AnchorInput.Range(1, 2)),
+            input.copy(source = AssertionRepository.SourceInput.New("Malformed\uD800", null, null)),
+        )
+        for (record in invalid) assertFailsWith<IllegalArgumentException> { store.record(project, record, actor) }
+        assertNull(store.findRevision(project, MemorySnapshot.Selection(revision = basis.revision + 1)))
+        assertTrue(store.list(basis, atlas, 10).isEmpty())
+        val valid = store.record(project, input, actor)
+        assertEquals(basis.revision + 1, valid.snapshot.revision)
+        val existingSource = AssertionRepository.SourceInput.Existing(valid.evidence.source.id)
+        val existingFrame = AssertionRepository.FrameInput.Existing(valid.evidence.frame.id)
+        assertFailsWith<IllegalArgumentException> { store.record(otherProject, input.copy(frame = existingFrame), actor) }
+        assertFailsWith<IllegalArgumentException> { store.record(otherProject, input.copy(source = existingSource), actor) }
+        assertFailsWith<IllegalArgumentException> { store.record(otherProject, input.copy(frame = frame.copy(
+            definition = AssertionRepository.DefinitionInput.Existing(valid.evidence.definition.id))), actor) }
+        val otherHead = assertNotNull(store.findRevision(otherProject, MemorySnapshot.Selection()))
+        assertEquals(otherBasis.revision + 1, otherHead.number)
+        assertTrue(store.list(MemorySnapshot(otherProject, otherHead.number), atlas, 10).isEmpty())
+    }
+
+    @Test
+    fun `a late write failure rolls back every Assertion record and the revision`() = withDatabase { source ->
+        val store = PostgresSemanticMemoryStore(source)
+        val postgres = Entity.Id("entity:postgres")
+        store.create(project, atlas, "Atlas", emptySet(), actor)
+        val basis = store.create(project, postgres, "PostgreSQL", emptySet(), actor).snapshot
+        val failing = PostgresSemanticMemoryStore(source.beforeCommit { error("Synthetic late failure") }, Clock.System)
+        assertFailsWith<IllegalStateException> { failing.record(project, recording(postgres), actor) }
+        assertNull(store.findRevision(project, MemorySnapshot.Selection(revision = basis.revision + 1)))
+        source.connection.use { connection ->
+            for (table in listOf("sources", "frame_definitions", "frame_definition_roles", "frames", "frame_role_values", "assertions")) {
+                connection.createStatement().use { statement ->
+                    statement.executeQuery("SELECT count(*) FROM semantic_memory_$table").use { rows ->
+                        assertTrue(rows.next())
+                        assertEquals(0, rows.getInt(1), table)
+                    }
+                }
+            }
+        }
+        assertEquals(basis.revision + 1, store.record(project, recording(postgres), actor).snapshot.revision)
+    }
+
+    private val usersRole = FrameDefinition.Role.Id("user")
+    private val toolRole = FrameDefinition.Role.Id("tool")
+
+    private fun recording(tool: Entity.Id) = AssertionRepository.Recording(
+        AssertionRepository.SourceInput.New("📌 Note: Atlas uses PostgreSQL.\n",
+            Source.Locator("document", "atlas-notes"), Instant.parse("2025-12-31T23:55:00Z")),
+        AssertionRepository.AnchorInput.Quote("Atlas uses PostgreSQL."),
+        AssertionRepository.FrameInput.New(AssertionRepository.DefinitionInput.New("uses", "A system uses a technology.", mapOf(
+            usersRole to FrameDefinition.Role(usersRole, "The user of the technology."),
+            toolRole to FrameDefinition.Role(toolRole, "The technology used."),
+        )), mapOf(usersRole to listOf(atlas), toolRole to listOf(tool))),
+    )
+
     private fun database(block: suspend (PostgresSemanticMemoryStore) -> Unit) = withDatabase { source ->
         block(PostgresSemanticMemoryStore(source))
     }
@@ -245,8 +370,12 @@ class PostgresSemanticMemoryStoreTest {
         admin.connection.use { connection -> connection.createStatement().use { it.execute("CREATE SCHEMA $schema") } }
         try {
             val source = dataSource(schema)
-            val migration = checkNotNull(javaClass.getResource("/db/migration/postgres/V114__semantic_memory_entities.sql"))
-            source.connection.use { connection -> connection.createStatement().use { it.execute(migration.readText()) } }
+            source.connection.use { connection -> connection.createStatement().use { statement ->
+                for (file in listOf("V114__semantic_memory_entities.sql", "V115__semantic_memory_assertions.sql")) {
+                    val migration = checkNotNull(javaClass.getResource("/db/migration/postgres/$file"))
+                    statement.execute(migration.readText())
+                }
+            } }
             block(source)
         } finally {
             admin.connection.use { connection -> connection.createStatement().use { it.execute("DROP SCHEMA $schema CASCADE") } }
