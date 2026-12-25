@@ -3,6 +3,7 @@ package com.gromozeka.application.service.memory
 import com.gromozeka.application.service.memory.semantic.EntityApplicationService
 import com.gromozeka.application.service.memory.semantic.SemanticMemoryCaller
 import com.gromozeka.domain.model.memory.semantic.Entity
+import com.gromozeka.domain.model.memory.semantic.EntitySearchHit
 import com.gromozeka.domain.model.memory.semantic.MemorySnapshot
 import com.gromozeka.domain.tool.AiToolAnnotations
 import com.gromozeka.domain.tool.AiToolDefinition
@@ -103,7 +104,7 @@ class MemoryEntityGetToolCallback(private val entities: EntityApplicationService
 class MemoryEntitySearchToolCallback(private val entities: EntityApplicationService) : SemanticMemoryToolCallback() {
     override val definition = AiToolDefinition(
         name = MEMORY_ENTITY_SEARCH_TOOL_NAME,
-        description = "Search Entity names and aliases in one snapshot of the selected project's semantic memory. Matches are lexical, not evidence of identical referents. Use revision or known_at, or omit both for the latest snapshot.",
+        description = "Search Entity names and aliases in one snapshot of the selected project's semantic memory. Results contain IDs, canonical names, and match kinds. Use memory_entity_get at the returned revision for aliases. If truncated_by_size is true, narrow the query. Matches are lexical, not evidence of identical referents. Use revision or known_at, or omit both for the latest snapshot.",
         inputSchema = semanticMemoryToolSchema(listOf("query"), snapshot = true) {
             put("query", semanticMemoryStringSchema(Entity.MAX_ENTITY_NAME_LENGTH, "Name or alias search text."))
             putJsonObject("limit") {
@@ -119,19 +120,7 @@ class MemoryEntitySearchToolCallback(private val entities: EntityApplicationServ
     override suspend fun invoke(toolInput: String, caller: SemanticMemoryCaller): JsonObject {
         val input = Json.decodeFromString<Input>(toolInput)
         val result = entities.search(caller, input.query, input.limit, MemorySnapshot.Selection(input.revision, input.knownAt))
-        return buildJsonObject {
-            put("query", input.query)
-            put("revision", result.snapshot.revision)
-            put("count", result.value.size)
-            putJsonArray("matches") {
-                result.value.forEach { hit ->
-                    add(buildJsonObject {
-                        put("match", hit.match.name.lowercase())
-                        put("entity", hit.entity.toToolJson())
-                    })
-                }
-            }
-        }
+        return result.toSearchToolJson(input.query)
     }
 
     @Serializable
@@ -144,6 +133,34 @@ class MemoryEntitySearchToolCallback(private val entities: EntityApplicationServ
 }
 
 private val canonicalNameSchema = semanticMemoryStringSchema(Entity.MAX_ENTITY_NAME_LENGTH, "Primary lookup and display name, not a fact.")
+
+private fun EntityApplicationService.Read<List<EntitySearchHit>>.toSearchToolJson(query: String): JsonObject {
+    val revision = snapshot.revision
+    if (value.isEmpty()) return entitySearchJson(query, revision, emptyList(), truncatedBySize = false)
+    val matches = mutableListOf<JsonObject>()
+    var bounded: JsonObject? = null
+    for ((index, hit) in value.withIndex()) {
+        matches.add(buildJsonObject {
+            put("match", hit.match.name.lowercase())
+            putJsonObject("entity") {
+                put("id", hit.entity.entity.id.value)
+                put("canonical_name", hit.entity.canonicalName)
+            }
+        })
+        val candidate = entitySearchJson(query, revision, matches.toList(), truncatedBySize = index + 1 < value.size)
+        if (!candidate.fitsToolPreview()) break
+        bounded = candidate
+    }
+    return checkNotNull(bounded) { "A compact Entity match must fit the tool preview" }
+}
+
+private fun entitySearchJson(query: String, revision: Long, matches: List<JsonObject>, truncatedBySize: Boolean) = buildJsonObject {
+    put("query", query)
+    put("revision", revision)
+    put("count", matches.size)
+    put("matches", JsonArray(matches))
+    if (truncatedBySize) put("truncated_by_size", true)
+}
 
 private fun Entity.State.toToolJson() = buildJsonObject {
     put("id", entity.id.value)

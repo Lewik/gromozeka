@@ -175,6 +175,23 @@ class PostgresSemanticMemoryStoreTest {
     }
 
     @Test
+    fun `PostgreSQL enforces the ten alias limit`() = withDatabase { source ->
+        val store = PostgresSemanticMemoryStore(source)
+        val aliases = (1..10).map { "Alias $it" }.toSet()
+        val created = store.create(project, atlas, "Atlas", aliases, actor)
+        val failure = assertFailsWith<SQLException> {
+            source.connection.use { connection -> connection.createStatement().use { statement ->
+                statement.executeUpdate("""
+                    UPDATE semantic_memory_entity_versions
+                    SET aliases = array_append(aliases, 'Another name'), alias_keys = array_append(alias_keys, 'another name')
+                """.trimIndent())
+            } }
+        }
+        assertEquals("23514", failure.sqlState)
+        assertEquals(created.entity, store.find(created.snapshot, atlas))
+    }
+
+    @Test
     fun `concurrent publications see the latest committed head under the bank lock`() = database { store ->
         val writes = coroutineScope {
             (1L..8).map { i -> async { store.create(project, Entity.Id("entity:$i"), "Item $i", emptySet(), actor) } }.awaitAll()

@@ -1,6 +1,5 @@
 package com.gromozeka.application.service.memory
 
-import com.gromozeka.application.service.ConversationArtifactApplicationService.Companion.MAX_TOOL_PREVIEW_CHARACTERS
 import com.gromozeka.application.service.memory.semantic.AssertionApplicationService
 import com.gromozeka.domain.model.Project
 import com.gromozeka.domain.model.safeToolOutputText
@@ -45,8 +44,6 @@ internal fun assertionPageJson(
     }
     return checkNotNull(accepted) { "Stored Assertion evidence is too large for one tool result" }
 }
-
-private fun JsonObject.fitsToolPreview() = toString().safeToolOutputText().length <= MAX_TOOL_PREVIEW_CHARACTERS
 
 private fun Assertion.Evidence.cursorAfter(projectId: Project.Id, entityId: Entity.Id, revision: Long) =
     AssertionApplicationService.Cursor(projectId, entityId, revision, AssertionRepository.Position(assertion.createdInRevision, assertion.id))

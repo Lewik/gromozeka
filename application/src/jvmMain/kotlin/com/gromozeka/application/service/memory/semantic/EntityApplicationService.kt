@@ -20,7 +20,9 @@ class EntityApplicationService(
 
     suspend fun create(caller: SemanticMemoryCaller, canonicalName: String, aliases: List<String>): EntityRepository.WriteResult {
         val namespace = caller.bank(projects, ProjectPermission.WRITE)
-        require(aliases.size <= Entity.MAX_ENTITY_ALIASES) { "Entity has too many aliases" }
+        require(aliases.size <= Entity.MAX_ENTITY_ALIASES) {
+            "Entity can have at most ${Entity.MAX_ENTITY_ALIASES} aliases"
+        }
         val names = aliases.toSet()
         require(names.size == aliases.size) { "Entity aliases must not contain duplicates" }
         Entity.requireValidNames(canonicalName, names)

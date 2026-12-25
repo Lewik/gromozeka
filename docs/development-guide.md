@@ -1757,6 +1757,13 @@ the new version atomically. The old canonical name is not added as an alias. If
 an existing alias becomes the canonical name, it is no longer listed as an
 alias. Renaming to the current name does not publish a revision.
 
+An Entity can have up to ten aliases, not counting its canonical name.
+`memory_entity_search` matches both names and aliases but only returns each
+match's ID, canonical name, and match kind. Use `memory_entity_get` at the same
+revision to read all aliases. If `truncated_by_size` is true in a search result,
+the result contains only the highest-ranked matches that fit. Refine the query
+for more specific results.
+
 Name matching uses Unicode 17.0 default case folding and collapses Unicode
 whitespace in lookup keys. It does not change stored display names. Invalid
 UTF-16 is rejected before an Entity version is written. After deployment, a

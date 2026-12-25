@@ -4,11 +4,14 @@ import com.gromozeka.application.service.ConversationArtifactApplicationService
 import com.gromozeka.application.service.memory.MEMORY_ASSERTION_LIST_TOOL_NAME
 import com.gromozeka.application.service.memory.MEMORY_ASSERTION_RECORD_TOOL_NAME
 import com.gromozeka.application.service.memory.MEMORY_ENTITY_CREATE_TOOL_NAME
+import com.gromozeka.application.service.memory.MEMORY_ENTITY_GET_TOOL_NAME
+import com.gromozeka.application.service.memory.MEMORY_ENTITY_SEARCH_TOOL_NAME
 import com.gromozeka.domain.model.Conversation
 import com.gromozeka.domain.model.Conversation.Message.ContentItem
 import com.gromozeka.domain.model.Project
 import com.gromozeka.domain.model.Settings
 import com.gromozeka.domain.model.User
+import com.gromozeka.domain.model.safeToolOutputText
 import com.gromozeka.domain.service.AuthenticationService
 import com.gromozeka.domain.service.ConversationDomainService
 import com.gromozeka.domain.service.FirstUserBootstrapToken
@@ -143,6 +146,39 @@ class PostgresSemanticMemoryMcpTest {
         val bank = api.page(atlas).body
         assertEquals(JsonPrimitive(2), bank["revision"])
         assertEquals(JsonArray(emptyList()), bank["assertions"])
+    }
+
+    @Test
+    fun `MCP finds an Entity by alias without returning aliases in search`() = withGateway { api, _, _ ->
+        val aliases = (1..10).map { index ->
+            val label = "Atlas alias $index"
+            label + "\u0080".repeat(512 - label.length)
+        }
+        fun request(name: String, inputAliases: List<String>) = buildJsonObject {
+            put("canonical_name", name)
+            put("aliases", JsonArray(inputAliases.map(::JsonPrimitive)))
+        }.toString()
+        val created = api.success(MEMORY_ENTITY_CREATE_TOOL_NAME, request("Atlas", aliases))
+        val rejected = api.call(MEMORY_ENTITY_CREATE_TOOL_NAME, request("Other", aliases + "Another name"))
+        assertTrue(rejected.getValue("isError").jsonPrimitive.boolean)
+
+        val search = api.success(MEMORY_ENTITY_SEARCH_TOOL_NAME, buildJsonObject {
+            put("query", aliases.first())
+        }.toString())
+        assertEquals(created["revision"], search["revision"])
+        val hit = search.getValue("matches").jsonArray.single().jsonObject
+        assertEquals(JsonPrimitive("exact_alias"), hit["match"])
+        val match = hit.getValue("entity").jsonObject
+        assertEquals(buildJsonObject { put("id", created.record("entity", "id")); put("canonical_name", "Atlas") }, match)
+        assertFalse("truncated_by_size" in search)
+
+        val get = api.success(MEMORY_ENTITY_GET_TOOL_NAME, buildJsonObject {
+            put("entity_id", match.getValue("id"))
+            put("revision", search.getValue("revision"))
+        }.toString())
+        val returnedAliases = get.getValue("entity").jsonObject.getValue("aliases").jsonArray.map { it.jsonPrimitive.content }
+        assertEquals(aliases.sorted(), returnedAliases)
+        assertTrue(get.toString().safeToolOutputText().length <= 65_536)
     }
 
     private fun withGateway(block: suspend (Caller, ConfigurableApplicationContext, User.Id) -> Unit) = runBlocking<Unit> {

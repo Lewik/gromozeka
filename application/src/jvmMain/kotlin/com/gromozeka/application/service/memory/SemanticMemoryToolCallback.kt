@@ -1,10 +1,12 @@
 package com.gromozeka.application.service.memory
 
+import com.gromozeka.application.service.ConversationArtifactApplicationService.Companion.MAX_TOOL_PREVIEW_CHARACTERS
 import com.gromozeka.application.service.memory.semantic.SemanticMemoryCaller
 import com.gromozeka.domain.model.memory.semantic.Entity
 import com.gromozeka.domain.model.AgentDefinition
 import com.gromozeka.domain.model.Project
 import com.gromozeka.domain.model.User
+import com.gromozeka.domain.model.safeToolOutputText
 import com.gromozeka.domain.model.memory.semantic.MemoryRevision
 import com.gromozeka.domain.tool.AiToolAccessPolicy
 import com.gromozeka.domain.tool.AiToolCallResult
@@ -50,6 +52,8 @@ abstract class SemanticMemoryToolCallback : AiToolCallback {
 }
 
 internal val semanticMemoryEntityIdSchema = semanticMemoryStringSchema(Entity.MAX_ENTITY_ID_LENGTH, "Stable Entity ID returned by memory tools.")
+
+internal fun JsonObject.fitsToolPreview() = toString().safeToolOutputText().length <= MAX_TOOL_PREVIEW_CHARACTERS
 
 internal fun semanticMemoryStringSchema(maxLength: Int, description: String) = buildJsonObject {
     put("type", "string")

@@ -63,7 +63,7 @@ data class Entity(
     companion object {
         const val MAX_ENTITY_ID_LENGTH = 256
         const val MAX_ENTITY_NAME_LENGTH = 512
-        const val MAX_ENTITY_ALIASES = 64
+        const val MAX_ENTITY_ALIASES = 10
 
         fun requireValidName(value: String, subject: String = "canonical name") {
             require(value.isNotBlank()) { "Entity $subject must not be blank" }
@@ -76,7 +76,7 @@ data class Entity(
 
         fun requireValidNames(canonicalName: String, aliases: Set<String>) {
             requireValidName(canonicalName)
-            require(aliases.size <= MAX_ENTITY_ALIASES) { "Entity has too many aliases" }
+            require(aliases.size <= MAX_ENTITY_ALIASES) { "Entity can have at most $MAX_ENTITY_ALIASES aliases" }
             aliases.forEach { requireValidName(it, "alias") }
             val keys = aliases.map(String::entityNameKey)
             require(keys.distinct().size == keys.size) { "Entity aliases must be unique ignoring case" }

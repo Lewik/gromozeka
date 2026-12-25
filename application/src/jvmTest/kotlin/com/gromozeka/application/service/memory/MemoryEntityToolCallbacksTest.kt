@@ -1,5 +1,6 @@
 package com.gromozeka.application.service.memory
 
+import com.gromozeka.application.service.ConversationArtifactApplicationService.Companion.MAX_TOOL_PREVIEW_CHARACTERS
 import com.gromozeka.application.service.isAvailableForConversation
 import com.gromozeka.application.service.memory.semantic.EntityApplicationService
 import com.gromozeka.application.service.memory.semantic.MemoryRevisionService
@@ -9,6 +10,7 @@ import com.gromozeka.domain.model.ProjectPermission
 import com.gromozeka.domain.model.User
 import com.gromozeka.domain.model.memory.MemoryNamespace
 import com.gromozeka.domain.model.memory.semantic.*
+import com.gromozeka.domain.model.safeToolOutputText
 import com.gromozeka.domain.service.ProjectAccessDeniedException
 import com.gromozeka.domain.service.ProjectAccessService
 import com.gromozeka.domain.tool.*
@@ -82,7 +84,11 @@ class MemoryEntityToolCallbacksTest {
         assertEquals(JsonPrimitive(2), get["revision"])
         assertEquals(JsonPrimitive(2), search["revision"])
         assertFalse("to_revision" in get.getValue("entity").jsonObject)
-        assertEquals("exact_alias", search.getValue("matches").jsonArray.single().jsonObject.getValue("match").jsonPrimitive.content)
+        assertEquals(JsonArray(listOf(JsonPrimitive("Atlas Lab"))), get.getValue("entity").jsonObject["aliases"])
+        val match = search.getValue("matches").jsonArray.single().jsonObject
+        assertEquals(JsonPrimitive("exact_alias"), match["match"])
+        assertEquals(buildJsonObject { put("id", id.value); put("canonical_name", "Atlas") }, match["entity"])
+        assertFalse("truncated_by_size" in search)
         Mockito.verify(projects, Mockito.times(2)).requirePermission(user, project, ProjectPermission.READ)
     }
 
@@ -129,11 +135,53 @@ class MemoryEntityToolCallbacksTest {
         assertTrue(repository.writes.isEmpty() && repository.reads.isEmpty() && requestedRevisions.isEmpty())
     }
 
+    @Test
+    fun `Entity creation accepts ten aliases and rejects eleven before storage`() = runBlocking<Unit> {
+        val tool = MemoryEntityCreateToolCallback(service)
+        fun request(aliasCount: Int) = buildJsonObject {
+            put("canonical_name", "Atlas")
+            put("aliases", JsonArray((1..aliasCount).map { JsonPrimitive("Atlas $it") }))
+        }.toString()
+        val created = tool.callResult(request(10), context).json()
+        assertEquals(10, created.getValue("entity").jsonObject.getValue("aliases").jsonArray.size)
+        val error = assertFailsWith<IllegalArgumentException> { tool.callResult(request(11), context) }
+        assertContains(error.message.orEmpty(), "10 aliases")
+        assertEquals(1, repository.writes.size)
+        val aliasesSchema = Json.parseToJsonElement(tool.definition.inputSchema).jsonObject.getValue("properties").jsonObject
+            .getValue("aliases").jsonObject
+        assertEquals(JsonPrimitive(10), aliasesSchema["maxItems"])
+    }
+
+    @Test
+    fun `compact matches fit Runtime after escaping and keep the ranked prefix`() = runBlocking<Unit> {
+        val hits = (1..100).map { index ->
+            val label = "Atlas $index"
+            val entityId = Entity.Id("entity:atlas-$index")
+            val name = label + "\u0080".repeat(Entity.MAX_ENTITY_NAME_LENGTH - label.length)
+            EntitySearchHit(Entity.State(Entity(namespace, entityId, 1), name, setOf(label), 1, recordedAt),
+                EntitySearchHit.Match.PREFIX)
+        }
+        repository.searchHits = hits
+        val result = MemoryEntitySearchToolCallback(service).callResult("""{"query":"Atlas","limit":100}""", context)
+        val output = result.json()
+        val preview = result.renderText().safeToolOutputText()
+        assertTrue(preview.length <= MAX_TOOL_PREVIEW_CHARACTERS, "Too large for a complete Runtime preview")
+        assertEquals(output, Json.parseToJsonElement(preview))
+        assertEquals(JsonPrimitive(true), output["truncated_by_size"])
+        val matches = output.getValue("matches").jsonArray
+        assertTrue(matches.size in 1 until hits.size)
+        assertEquals(JsonPrimitive(matches.size), output["count"])
+        val entities = matches.map { it.jsonObject.getValue("entity").jsonObject }
+        assertEquals(hits.take(matches.size).map { JsonPrimitive(it.entity.entity.id.value) }, entities.map { it["id"] })
+        assertTrue(entities.all { it.keys == setOf("id", "canonical_name") })
+    }
+
     private fun AiToolCallResult.json(): JsonObject = checkNotNull(structuredContent)
 
     private inner class RecordingRepository : EntityRepository {
         val writes = mutableListOf<Pair<MemoryNamespace, MemoryRevision.Actor>>()
         val reads = mutableListOf<Pair<MemorySnapshot, String>>()
+        var searchHits = listOf(EntitySearchHit(state, EntitySearchHit.Match.EXACT_ALIAS))
 
         override suspend fun create(namespace: MemoryNamespace, id: Entity.Id, canonicalName: String, aliases: Set<String>,
             actor: MemoryRevision.Actor): EntityRepository.WriteResult {
@@ -156,7 +204,7 @@ class MemoryEntityToolCallbacksTest {
 
         override suspend fun search(snapshot: MemorySnapshot, query: String, limit: Int): List<EntitySearchHit> {
             reads += snapshot to query
-            return listOf(EntitySearchHit(state, EntitySearchHit.Match.EXACT_ALIAS))
+            return searchHits.take(limit)
         }
 
         private val state get() = Entity.State(Entity(namespace, id, 1), "Atlas", setOf("Atlas Lab"), 1, recordedAt)

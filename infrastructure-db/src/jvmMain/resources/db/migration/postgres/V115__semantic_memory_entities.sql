@@ -22,7 +22,7 @@ CREATE TABLE semantic_memory_entity_versions (
     namespace TEXT NOT NULL,
     entity_id TEXT NOT NULL,
     canonical_name TEXT NOT NULL CHECK (canonical_name <> '' AND canonical_name = btrim(canonical_name)),
-    aliases TEXT[] NOT NULL CHECK (cardinality(aliases) <= 64),
+    aliases TEXT[] NOT NULL CHECK (cardinality(aliases) <= 10),
     canonical_name_key TEXT NOT NULL CHECK (canonical_name_key <> ''),
     alias_keys TEXT[] NOT NULL CHECK (cardinality(alias_keys) = cardinality(aliases)),
     from_revision BIGINT NOT NULL,
