@@ -14,6 +14,8 @@ import kotlinx.coroutines.CancellationException
 import klog.KLoggers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlin.time.Clock
 import org.springframework.stereotype.Service
 
@@ -148,12 +150,12 @@ class ConversationCompactionService internal constructor(
                 prepared = null
             } else if (prepared.status == ProactiveCompaction.Status.RUNNING && thresholdExceeded) {
                 log.info { "COMPACTION phase=waiting id=${prepared.id} inputTokens=$occupied threshold=$threshold" }
-                val awaitedId = prepared.id
-                preparations.await(prepared)
+                val awaited = prepared
+                reportCompactionWait(task, conversation.currentThread) { preparations.await(awaited) }
                 currentCoroutineContext().ensureActive()
                 beforeCommit()
                 prepared = runtimeCoordinator.proactiveCompaction(conversation.id)
-                if (prepared?.id != awaitedId || prepared.status in setOf(ProactiveCompaction.Status.CANCELLED, ProactiveCompaction.Status.DISCARDED)) {
+                if (prepared?.id != awaited.id || prepared.status in setOf(ProactiveCompaction.Status.CANCELLED, ProactiveCompaction.Status.DISCARDED)) {
                     throw CancellationException("Compaction preparation was stopped or invalidated")
                 }
             }
@@ -196,33 +198,35 @@ class ConversationCompactionService internal constructor(
         }
         currentCoroutineContext().ensureActive()
         beforeCommit()
-        val started = System.nanoTime()
-        log.info { "COMPACTION phase=start id=${checkpointId.value} mode=blocking inputTokens=$occupied sources=${prefix.size} retained=${sources.size - prefix.size}" }
-        val pins = preparationScope.pinPrompts(conversation)
-        val scope = task.actorUserId?.let { preparationScope.fingerprint(conversation, agent, it, promptScope, pins) }
-        val message = generateCheckpoint(
-            conversation,
-            agent,
-            runtime,
-            request.copy(systemPrompts = unpinnedPrompts + pins),
-            window,
-            prefix,
-            checkpointId,
-            pins,
-            Checkpoint.Origin.GROMOZEKA_POLICY,
-            nativeProvider = resolved.connection.kind.nativeCompactionProvider(),
-        )
-        currentCoroutineContext().ensureActive()
-        beforeCommit()
-        check(configurations.resolveAiRuntime(agent.runtimeSelection) == resolved) { "Model configuration changed during compaction" }
-        if (scope != null) check(preparationScope.fingerprint(conversation, agent, requireNotNull(task.actorUserId), promptScope) == scope) {
-            "Compaction scope changed during blocking preparation"
+        return reportCompactionWait(task, conversation.currentThread) {
+            val started = System.nanoTime()
+            log.info { "COMPACTION phase=start id=${checkpointId.value} mode=blocking inputTokens=$occupied sources=${prefix.size} retained=${sources.size - prefix.size}" }
+            val pins = preparationScope.pinPrompts(conversation)
+            val scope = task.actorUserId?.let { preparationScope.fingerprint(conversation, agent, it, promptScope, pins) }
+            val message = generateCheckpoint(
+                conversation,
+                agent,
+                runtime,
+                request.copy(systemPrompts = unpinnedPrompts + pins),
+                window,
+                prefix,
+                checkpointId,
+                pins,
+                Checkpoint.Origin.GROMOZEKA_POLICY,
+                nativeProvider = resolved.connection.kind.nativeCompactionProvider(),
+            )
+            currentCoroutineContext().ensureActive()
+            beforeCommit()
+            check(configurations.resolveAiRuntime(agent.runtimeSelection) == resolved) { "Model configuration changed during compaction" }
+            if (scope != null) check(preparationScope.fingerprint(conversation, agent, requireNotNull(task.actorUserId), promptScope) == scope) {
+                "Compaction scope changed during blocking preparation"
+            }
+            val updated = committer.commit(conversation.currentThread, message)
+            prepared?.takeIf { it.status == ProactiveCompaction.Status.FAILED }?.let { preparations.finish(it, ProactiveCompaction.Status.DISCARDED) }
+            publishHistoryChange(task)
+            log.info { "COMPACTION phase=applied id=${checkpointId.value} mode=blocking elapsedMs=${(System.nanoTime() - started) / 1_000_000}" }
+            updated
         }
-        val updated = committer.commit(conversation.currentThread, message)
-        prepared?.takeIf { it.status == ProactiveCompaction.Status.FAILED }?.let { preparations.finish(it, ProactiveCompaction.Status.DISCARDED) }
-        publishHistoryChange(task)
-        log.info { "COMPACTION phase=applied id=${checkpointId.value} mode=blocking elapsedMs=${(System.nanoTime() - started) / 1_000_000}" }
-        return updated
     }
 
     suspend fun prepareAfterResponse(
@@ -539,6 +543,20 @@ class ConversationCompactionService internal constructor(
             sourceBoundaryMessageId = sources[sourcePositions.last()].id,
             continuationState = continuationStates.captureHeaders(sources.take(sourcePositions.last() + 1)),
         )))
+    }
+
+    private suspend fun <T> reportCompactionWait(
+        task: ConversationRuntimeTask,
+        threadId: Conversation.Thread.Id,
+        wait: suspend () -> T,
+    ): T {
+        val event = ConversationRuntimeEvent.CompactionWaitChanged(task.conversationId, threadId, task.id, waiting = true)
+        events.publish(event)
+        try {
+            return wait()
+        } finally {
+            withContext(NonCancellable) { events.publish(event.copy(waiting = false)) }
+        }
     }
 
     private suspend fun publishHistoryChange(task: ConversationRuntimeTask) {

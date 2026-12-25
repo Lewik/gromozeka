@@ -107,6 +107,7 @@ class GromozekaRemoteServices(
     val userNotificationService: com.gromozeka.domain.service.UserNotificationService =
         RemoteUserNotificationService(client, authenticatedUserId)
     val conversationRuntimeService: ConversationRuntimeService = RemoteConversationRuntimeService(client)
+    val liveVoiceService = RemoteLiveVoiceService(client, conversationRuntimeService)
     val aiRequestActivityService: com.gromozeka.domain.service.AiRequestActivityService = RemoteAiRequestActivityService(client)
     val visualService: com.gromozeka.domain.visual.VisualService = RemoteVisualService(client)
     val conversationPinService: com.gromozeka.domain.service.ConversationPinService = RemoteConversationPinService(client)

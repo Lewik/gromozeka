@@ -70,6 +70,7 @@ data class ConversationRuntimeTask(
             val userMessage: Conversation.Message,
             val autoRespondAgentIds: Set<AgentDefinition.Id> = emptySet(),
             val replaceExternalOriginalId: Conversation.Message.Id? = null,
+            val expectedThreadId: Conversation.Thread.Id? = null,
         ) : Payload
 
         @Serializable
@@ -909,6 +910,15 @@ sealed interface ConversationRuntimeEvent {
     ) : ConversationRuntimeEvent
 
     @Serializable
+    data class CompactionWaitChanged(
+        override val conversationId: Conversation.Id,
+        val threadId: Conversation.Thread.Id,
+        val taskId: ConversationRuntimeTask.Id,
+        val waiting: Boolean,
+        override val cursorSequence: Long? = null,
+    ) : ConversationRuntimeEvent
+
+    @Serializable
     data class ExecutionCompleted(
         override val conversationId: Conversation.Id,
         val shouldNotifyUser: Boolean = true,
@@ -951,6 +961,7 @@ fun ConversationRuntimeEvent.forDurableJournal(): ConversationRuntimeEvent = whe
     is ConversationRuntimeEvent.SnapshotUpdated,
     is ConversationRuntimeEvent.ReplayCompleted,
     is ConversationRuntimeEvent.HistoryChanged,
+    is ConversationRuntimeEvent.CompactionWaitChanged,
     is ConversationRuntimeEvent.ExecutionCompleted,
     is ConversationRuntimeEvent.ExecutionFailed,
     -> this

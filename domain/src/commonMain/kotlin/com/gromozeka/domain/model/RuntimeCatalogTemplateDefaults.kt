@@ -13,6 +13,7 @@ import com.gromozeka.domain.model.ai.AiRuntimeSelection
 
 object RuntimeCatalogTemplateDefaults {
     val defaultAgentId = AgentDefinition.Id("global:default-gromozeka")
+    val operatorAgentId = AgentDefinition.Id("global:operator")
 
     fun catalog(modelSpecs: List<AiModelSpec>): AiCatalog = AiCatalog(
         connections = connections(),
@@ -211,6 +212,12 @@ object RuntimeCatalogTemplateDefaults {
             providerModelId = "whisper-1",
             displayName = "OpenAI Whisper",
             assistantResponseFormat = AiModelConfiguration.AssistantResponseFormat.TEXT,
+        ),
+        AiModelConfiguration(
+            id = AiModelConfiguration.Id("openai-api-gpt-live-1.2"),
+            connectionId = AiConnection.Id("openai-api"),
+            providerModelId = "gpt-live-1.2",
+            displayName = "GPT-Live-1.2 API",
         ),
         AiModelConfiguration(
             id = AiModelConfiguration.Id("openai-api-gpt-live-transcribe"),

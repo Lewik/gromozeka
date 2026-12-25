@@ -93,6 +93,9 @@ class GromozekaRemoteAuthorization(
             is SynthesizeSpeechRequest,
             GetRealtimeTranscriptionAvailabilityRequest,
             GetThreadVoiceSessionAvailabilityRequest,
+            is SubmitLiveVoiceTextRequest,
+            is CloseLiveVoiceRequest,
+            is SubmitLiveScreenRequest,
             is StartRealtimeTranscriptionRequest,
             is CreateProjectRequest,
             ListWorkersRequest,
@@ -297,6 +300,7 @@ class GromozekaRemoteAuthorization(
             is ForkConversationRequest,
             is SubmitMessageRequest,
             is StartThreadVoiceSessionRequest,
+            is StartLiveVoiceRequest,
             is CancelQueuedMessageRequest,
             is ControlConversationRuntimeRequest,
             is CancelCommandTaskRequest,
@@ -506,6 +510,7 @@ private fun ClientRequest.conversationId(): Conversation.Id = when (this) {
     is GetMemoryActionItemsRequest -> conversationId
     is SubmitMessageRequest -> conversationId
     is StartThreadVoiceSessionRequest -> conversationId
+    is StartLiveVoiceRequest -> conversationId
     is TranslateConversationMessageRequest -> conversationId
     is CancelQueuedMessageRequest -> conversationId
     is ControlConversationRuntimeRequest -> conversationId

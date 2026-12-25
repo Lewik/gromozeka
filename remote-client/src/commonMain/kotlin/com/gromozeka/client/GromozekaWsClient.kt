@@ -18,6 +18,7 @@ import com.gromozeka.remote.protocol.ClientPayload
 import com.gromozeka.remote.protocol.ClientPresentationDirective
 import com.gromozeka.remote.protocol.ClientRequest
 import com.gromozeka.remote.protocol.ClientSessionId
+import com.gromozeka.remote.protocol.ConversationCompactionWaitChangedEvent
 import com.gromozeka.remote.protocol.ConversationExecutionCompletedEvent
 import com.gromozeka.remote.protocol.ConversationExecutionFailedEvent
 import com.gromozeka.remote.protocol.ConversationHistoryChangedEvent
@@ -354,6 +355,9 @@ internal class GromozekaWsClient(
                             cursorSequence = event.cursorSequence,
                         )
                     )
+                    is ConversationCompactionWaitChangedEvent -> emit(ConversationRuntimeEvent.CompactionWaitChanged(
+                        event.conversationId, event.threadId, event.taskId, event.waiting,
+                    ))
                     is ConversationHistoryChangedEvent -> emit(
                         ConversationRuntimeEvent.HistoryChanged(
                             conversationId = event.conversationId,
@@ -785,6 +789,7 @@ internal class GromozekaWsClient(
                 when (val payload = envelope.payload) {
                     is ServerResponse -> registryMutex.withLock { pending.remove(envelope.id) }?.complete(payload)
                     is MessageUpsertedEvent -> routeConversationEvent(payload.subscriptionId, payload)
+                    is ConversationCompactionWaitChangedEvent -> routeConversationEvent(payload.subscriptionId, payload)
                     is ConversationHistoryChangedEvent -> routeConversationEvent(payload.subscriptionId, payload)
                     is ConversationExecutionCompletedEvent -> routeConversationEvent(payload.subscriptionId, payload)
                     is ConversationReplayCompletedEvent -> routeConversationEvent(payload.subscriptionId, payload)

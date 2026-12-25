@@ -609,6 +609,7 @@ class ConversationRuntimeExecutor(
             is ConversationRuntimeEvent.ReplayCompleted -> copy(cursorSequence = sequence)
             is ConversationRuntimeEvent.MessageEmitted -> copy(cursorSequence = sequence)
             is ConversationRuntimeEvent.HistoryChanged -> copy(cursorSequence = sequence)
+            is ConversationRuntimeEvent.CompactionWaitChanged -> copy(cursorSequence = sequence)
             is ConversationRuntimeEvent.ExecutionCompleted -> copy(cursorSequence = sequence)
             is ConversationRuntimeEvent.ExecutionFailed -> copy(cursorSequence = sequence)
         }

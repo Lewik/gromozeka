@@ -6,7 +6,7 @@ import com.gromozeka.domain.model.SpeechAvailabilityException
 import com.gromozeka.domain.model.SpeechAvailabilityFailure
 import com.gromozeka.domain.model.ThreadVoiceSession
 import com.gromozeka.domain.model.User
-import com.gromozeka.domain.model.requireThreadVoiceTarget
+import com.gromozeka.domain.model.requireVoiceConversationTarget
 import com.gromozeka.domain.repository.ConversationRepository
 import com.gromozeka.domain.repository.ThreadRepository
 import com.gromozeka.domain.service.ThreadVoiceSegmentIngressService
@@ -204,7 +204,7 @@ class ThreadVoiceSessionApplicationService internal constructor(
             "Thread voice conversation is unavailable"
         }
         val thread = requireNotNull(threads.findById(request.threadId)) { "Thread voice thread is unavailable" }
-        requireThreadVoiceTarget(
+        requireVoiceConversationTarget(
             conversation = conversation,
             thread = thread,
             userId = user.id,

@@ -1675,6 +1675,16 @@ data class ConversationHistoryChangedEvent(
 ) : ServerPayload
 
 @Serializable
+@SerialName("conversation_compaction_wait_changed")
+data class ConversationCompactionWaitChangedEvent(
+    val subscriptionId: String,
+    val conversationId: Conversation.Id,
+    val threadId: Conversation.Thread.Id,
+    val taskId: ConversationRuntimeTask.Id,
+    val waiting: Boolean,
+) : ServerPayload
+
+@Serializable
 @SerialName("conversation_replay_completed")
 data class ConversationReplayCompletedEvent(
     val subscriptionId: String,

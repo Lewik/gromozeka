@@ -226,6 +226,7 @@ suspend fun createRemoteAppComponents(
             realtimeTranscriptionService = remoteServices.realtimeTranscriptionService,
             textTranslationService = remoteServices.textTranslationService,
             threadVoiceService = remoteServices.threadVoiceService,
+            liveVoiceService = remoteServices.liveVoiceService,
             clientSideSpeechToTextService = clientSideSpeechToTextService,
             pcmAudioStreamer = pcmAudioStreamer,
             globalHotkeyController = globalHotkeyController,
