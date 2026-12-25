@@ -371,7 +371,7 @@ class PostgresSemanticMemoryStoreTest {
         try {
             val source = dataSource(schema)
             source.connection.use { connection -> connection.createStatement().use { statement ->
-                for (file in listOf("V114__semantic_memory_entities.sql", "V115__semantic_memory_assertions.sql")) {
+                for (file in listOf("V115__semantic_memory_entities.sql", "V116__semantic_memory_assertions.sql")) {
                     val migration = checkNotNull(javaClass.getResource("/db/migration/postgres/$file"))
                     statement.execute(migration.readText())
                 }
