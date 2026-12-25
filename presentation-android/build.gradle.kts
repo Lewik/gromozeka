@@ -20,7 +20,7 @@ android {
 
     defaultConfig {
         applicationId = "com.gromozeka.app"
-        minSdk = 24
+        minSdk = 29
         targetSdk = 35
         val parts = rootProject.version.toString().substringBefore('-').split('.').map(String::toInt)
         require(parts.size == 3 && parts[0] in 0..2000 && parts[1] in 0..999 && parts[2] in 0..999)

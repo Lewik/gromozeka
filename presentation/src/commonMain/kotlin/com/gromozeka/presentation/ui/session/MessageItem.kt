@@ -72,6 +72,8 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import org.intellij.markdown.ast.ASTNode
 import com.gromozeka.presentation.ui.GromozekaLoadingIndicator
+import kotlin.time.Clock
+import kotlin.time.Instant
 
 internal data class MessageListEntry(
     val message: Conversation.Message,
@@ -454,6 +456,7 @@ internal fun MessageItem(
     translationSettings: com.gromozeka.domain.model.UserDeviceSettings.MessageTranslationSettings.Resolved? = null,
     translationState: MessageTranslationState? = null,
     onResumeChatGptPlanUsage: (suspend () -> Unit)? = null,
+    timestampNow: () -> Instant = Clock.System::now,
     loadArtifactContent: suspend (com.gromozeka.domain.model.Artifact.Id) -> ByteArray,
 ) {
     val message = entry.message
@@ -553,11 +556,11 @@ internal fun MessageItem(
                             voice.language?.let { add(it.uppercase()) }
                             voice.timelineLabel()?.let(::add)
                         }.joinToString(" · ").takeIf(String::isNotBlank) }
-                        Text(
-                            text = listOfNotNull(authorName, details).joinToString(" · "),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(top = 4.dp, bottom = 2.dp),
+                        MessageAuthorLine(
+                            author = listOfNotNull(authorName, details).joinToString(" · "),
+                            createdAt = message.createdAt,
+                            now = timestampNow,
+                            detailsEnabled = !messageSelectionEnabled,
                         )
                     }
                 }

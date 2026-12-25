@@ -5243,17 +5243,14 @@
   },
   "common.daysAgo": {
     "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/ThreadDisplayExtensions.kt:22",
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/ThreadDisplayExtensions.kt:44"
+      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/ThreadDisplayExtensions.kt"
     ],
-    "description": "Relative age of a conversation/update in whole elapsed days; choose the locale's plural category for count.",
+    "description": "Relative age of a message or conversation update in whole elapsed days. Use the plural form for the count.",
     "args": [
       "count"
     ],
-    "usageStatus": "plannedReplacement",
-    "usageNotes": "New catalog key awaiting integration. The source shows the existing literal/helper or corresponding old typed field that this key is intended to replace.",
     "argumentDescriptions": {
-      "count": "Elapsed whole days since the displayed conversation/update timestamp; also selects the plural category."
+      "count": "Whole elapsed days since the displayed timestamp; also selects the plural category."
     },
     "argumentExamples": {
       "count": 2
@@ -5278,17 +5275,14 @@
   },
   "common.hoursAgo": {
     "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/ThreadDisplayExtensions.kt:21",
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/ThreadDisplayExtensions.kt:43"
+      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/ThreadDisplayExtensions.kt"
     ],
-    "description": "Relative age of a conversation/update in whole elapsed hours; choose the locale's plural category for count.",
+    "description": "Relative age of a message or conversation update in whole elapsed hours. Use the plural form for the count.",
     "args": [
       "count"
     ],
-    "usageStatus": "plannedReplacement",
-    "usageNotes": "New catalog key awaiting integration. The source shows the existing literal/helper or corresponding old typed field that this key is intended to replace.",
     "argumentDescriptions": {
-      "count": "Elapsed whole hours since the displayed conversation/update timestamp; also selects the plural category."
+      "count": "Whole elapsed hours since the displayed timestamp; also selects the plural category."
     },
     "argumentExamples": {
       "count": 3
@@ -5313,17 +5307,14 @@
   },
   "common.minutesAgo": {
     "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/ThreadDisplayExtensions.kt:20",
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/ThreadDisplayExtensions.kt:42"
+      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/ThreadDisplayExtensions.kt"
     ],
-    "description": "Relative age of a conversation/update in whole elapsed minutes; choose the locale's plural category for count.",
+    "description": "Relative age of a message or conversation update in whole elapsed minutes. Use the plural form for the count.",
     "args": [
       "count"
     ],
-    "usageStatus": "plannedReplacement",
-    "usageNotes": "New catalog key awaiting integration. The source shows the existing literal/helper or corresponding old typed field that this key is intended to replace.",
     "argumentDescriptions": {
-      "count": "Elapsed whole minutes since the displayed conversation/update timestamp; also selects the plural category."
+      "count": "Whole elapsed minutes since the displayed timestamp; also selects the plural category."
     },
     "argumentExamples": {
       "count": 5
@@ -5340,13 +5331,10 @@
   },
   "common.now": {
     "source": [
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/ThreadDisplayExtensions.kt:19",
-      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/ThreadDisplayExtensions.kt:41"
+      "presentation/src/commonMain/kotlin/com/gromozeka/presentation/ui/ThreadDisplayExtensions.kt"
     ],
-    "description": "Relative-time label when the conversation/update occurred less than one minute ago.",
-    "args": [],
-    "usageStatus": "plannedReplacement",
-    "usageNotes": "New catalog key awaiting integration. The source shows the existing literal/helper or corresponding old typed field that this key is intended to replace."
+    "description": "Relative age of a message or conversation update from less than one minute ago.",
+    "args": []
   },
   "common.searchResultsCount": {
     "source": [
