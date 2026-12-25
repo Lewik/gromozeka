@@ -333,6 +333,48 @@ class PostgresSemanticMemoryMcpTest {
         assertEquals(revision, api.page(server).body["revision"])
     }
 
+    @Test
+    fun `HTTP MCP validates Frame integers without rounding`() = withGateway { api, _, _ ->
+        val component = api.createEntity("Gromozeka Server")
+        val schema = """{"name":"reported_offset","description":"A component reports a byte offset.",
+            "roles":{"component":"The component.","offset":"The byte offset."}}"""
+        fun recording(definition: String, number: String) = """{
+            "source":{"content":"The reported byte offset is $number."},
+            "anchor":{"quote":"The reported byte offset is $number."},
+            "frame":{"definition":$definition,"role_values":{"component":[$component],"offset":[{"integer":$number}]}}
+        }"""
+        fun offset(evidence: JsonObject) = evidence.getValue("frame").jsonObject
+            .getValue("role_values").jsonObject.getValue("offset").jsonArray.single().jsonObject.getValue("integer")
+
+        val first = api.success(MEMORY_ASSERTION_RECORD_TOOL_NAME, recording(schema, "9007199254740993.0"))
+        val evidence = first.getValue("evidence").jsonObject
+        assertEquals(JsonPrimitive(9_007_199_254_740_993L), offset(evidence))
+        val definition = """{"id":${evidence.record("definition", "id")}}"""
+        fun correction(assertion: JsonPrimitive, number: String) = """{
+            "assertion_id":$assertion,"action":"revise","replacement":${recording(definition, number)}
+        }"""
+        val revised = api.success(MEMORY_ASSERTION_CHANGE_TOOL_NAME,
+            correction(evidence.record("assertion", "id"), "9223372036854775807.0"))
+        val replacement = api.list(component).single().jsonObject
+        assertEquals(JsonPrimitive(Long.MAX_VALUE), offset(replacement))
+        assertEquals(evidence, api.list(component, first.getValue("revision").jsonPrimitive.long).single())
+
+        val assertion = replacement.record("assertion", "id")
+        for (invalid in listOf("1.00000000000000001", "9223372036854775808.0")) {
+            val results = listOf(
+                api.call(MEMORY_ASSERTION_RECORD_TOOL_NAME, recording(definition, invalid)),
+                api.call(MEMORY_ASSERTION_CHANGE_TOOL_NAME, correction(assertion, invalid)),
+            )
+            for (result in results) {
+                assertTrue(result.getValue("isError").jsonPrimitive.boolean, "Expected $invalid to fail: $result")
+                assertContains(result.getValue("content").jsonArray.single().jsonObject.getValue("text").jsonPrimitive.content,
+                    "expected a signed 64-bit integer")
+            }
+            assertEquals(revised["revision"], api.page(component).body["revision"])
+            assertEquals(listOf(replacement), api.list(component))
+        }
+    }
+
     private fun withGateway(block: suspend (Caller, ConfigurableApplicationContext, User.Id) -> Unit) = runBlocking<Unit> {
         val url = requireNotNull(System.getenv("GROMOZEKA_POSTGRES_URL"))
         val username = requireNotNull(System.getenv("GROMOZEKA_POSTGRES_USER"))
