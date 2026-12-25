@@ -35,7 +35,7 @@ internal class PostgresSemanticAssertionRecords(private val connection: Connecti
                 }
                 val created = Frame(head.namespace, Frame.Id("frame:${uuid7()}"), schema.id, input.roleValues, revision)
                 created.requireDefinedRoles(schema)
-                requireEntities(head, created.roleValues.values.flatten().toSet())
+                requireEntities(head, created.referencedEntityIds)
                 created to schema
             }
         }
@@ -255,21 +255,21 @@ internal class PostgresSemanticAssertionRecords(private val connection: Connecti
             }
         }
 
-    private fun loadRoleValues(namespace: MemoryNamespace, ids: Set<Frame.Id>): Map<Frame.Id, Map<FrameDefinition.Role.Id, List<Entity.Id>>> =
+    private fun loadRoleValues(namespace: MemoryNamespace, ids: Set<Frame.Id>): Map<Frame.Id, Map<FrameDefinition.Role.Id, List<Frame.RoleValue>>> =
         connection.prepareStatement("""
-            SELECT frame_id, role_id, entity_id FROM semantic_memory_frame_role_values
+            SELECT frame_id, role_id, entity_id, text_value, integer_value FROM semantic_memory_frame_role_values
             WHERE namespace = ? AND frame_id = ANY (?) ORDER BY frame_id, role_id, ordinal
         """.trimIndent()).use { statement ->
             statement.setString(1, namespace.value)
             connection.createArrayOf("text", ids.map { it.value }.toTypedArray()).useSqlArray { values ->
                 statement.setArray(2, values)
                 statement.executeQuery().use { rows ->
-                    val grouped = linkedMapOf<Frame.Id, MutableMap<FrameDefinition.Role.Id, MutableList<Entity.Id>>>()
+                    val grouped = linkedMapOf<Frame.Id, MutableMap<FrameDefinition.Role.Id, MutableList<Frame.RoleValue>>>()
                     while (rows.next()) {
                         val frameId = Frame.Id(rows.getString("frame_id"))
                         val roleId = FrameDefinition.Role.Id(rows.getString("role_id"))
                         grouped.getOrPut(frameId) { linkedMapOf() }.getOrPut(roleId) { mutableListOf() }
-                            .add(Entity.Id(rows.getString("entity_id")))
+                            .add(rows.toRoleValue())
                     }
                     grouped
                 }
@@ -325,19 +325,24 @@ internal class PostgresSemanticAssertionRecords(private val connection: Connecti
             setLong(4, frame.createdInRevision)
         }
         connection.prepareStatement("""
-            INSERT INTO semantic_memory_frame_role_values (namespace, frame_id, definition_id, role_id, ordinal, entity_id)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT INTO semantic_memory_frame_role_values (
+                namespace, frame_id, definition_id, role_id, ordinal, entity_id, text_value, integer_value
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         """.trimIndent()).use { statement ->
-            frame.roleValues.forEach { (role, entities) -> entities.forEachIndexed { ordinal, entity ->
-                statement.setString(1, frame.namespace.value)
-                statement.setString(2, frame.id.value)
-                statement.setString(3, frame.definitionId.value)
-                statement.setString(4, role.value)
-                statement.setInt(5, ordinal)
-                statement.setString(6, entity.value)
-                statement.addBatch()
-            } }
-            statement.insertBatch(frame.roleValues.values.sumOf(List<Entity.Id>::size))
+            frame.roleValues.forEach { (role, values) ->
+                values.forEachIndexed { ordinal, value ->
+                    statement.setString(1, frame.namespace.value)
+                    statement.setString(2, frame.id.value)
+                    statement.setString(3, frame.definitionId.value)
+                    statement.setString(4, role.value)
+                    statement.setInt(5, ordinal)
+                    statement.setString(6, (value as? Frame.RoleValue.EntityReference)?.entityId?.value)
+                    statement.setString(7, (value as? Frame.RoleValue.Text)?.value)
+                    statement.setObject(8, (value as? Frame.RoleValue.Integer)?.value, Types.BIGINT)
+                    statement.addBatch()
+                }
+            }
+            statement.insertBatch(frame.roleValues.values.sumOf { it.size })
         }
     }
 
@@ -361,6 +366,14 @@ internal class PostgresSemanticAssertionRecords(private val connection: Connecti
         getTimestamp("observed_at")?.toKotlinInstant(), getLong("source_revision"),
     )
 
+    private fun ResultSet.toRoleValue(): Frame.RoleValue {
+        getString("entity_id")?.let { return Frame.RoleValue.EntityReference(Entity.Id(it)) }
+        getString("text_value")?.let { return Frame.RoleValue.Text(it) }
+        val integer = getLong("integer_value")
+        check(!wasNull()) { "A published Frame role value must have a value" }
+        return Frame.RoleValue.Integer(integer)
+    }
+
     private fun ResultSet.toFrameHeader(namespace: MemoryNamespace) = FrameHeader(
         namespace, Frame.Id(getString("frame_id")), FrameDefinition.Id(getString("definition_id")), getLong("frame_revision"),
     )
@@ -370,6 +383,6 @@ internal class PostgresSemanticAssertionRecords(private val connection: Connecti
     private data class FrameHeader(
         val namespace: MemoryNamespace, val id: Frame.Id, val definitionId: FrameDefinition.Id, val revision: Long,
     ) {
-        fun withRoleValues(values: Map<FrameDefinition.Role.Id, List<Entity.Id>>) = Frame(namespace, id, definitionId, values, revision)
+        fun withRoleValues(values: Map<FrameDefinition.Role.Id, List<Frame.RoleValue>>) = Frame(namespace, id, definitionId, values, revision)
     }
 }

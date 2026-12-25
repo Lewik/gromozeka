@@ -4,6 +4,7 @@ import com.gromozeka.domain.model.AgentDefinition
 import com.gromozeka.domain.model.User
 import com.gromozeka.domain.model.memory.MemoryNamespace
 import com.gromozeka.domain.model.memory.semantic.*
+import com.gromozeka.domain.model.memory.semantic.Frame.RoleValue.EntityReference
 import java.sql.Connection
 import java.sql.SQLException
 import java.util.UUID
@@ -21,6 +22,10 @@ import kotlinx.serialization.json.Json
 import org.postgresql.ds.PGSimpleDataSource
 
 class PostgresSemanticMemoryStoreTest {
+    private companion object {
+        const val ROLE_LITERALS_MIGRATION = "V119__semantic_memory_frame_role_literals.sql"
+    }
+
     private val project = MemoryNamespace("project:atlas")
     private val otherProject = MemoryNamespace("project:other")
     private val actor = MemoryRevision.Actor(User.Id("operator"))
@@ -299,12 +304,12 @@ class PostgresSemanticMemoryStoreTest {
             AssertionRepository.SourceInput.Existing(first.evidence.source.id),
             AssertionRepository.AnchorInput.Range(first.evidence.assertion.sourceAnchor.startOffset, first.evidence.assertion.sourceAnchor.endOffset),
             AssertionRepository.FrameInput.New(AssertionRepository.DefinitionInput.Existing(first.evidence.definition.id),
-                mapOf(usersRole to listOf(atlas), toolRole to listOf(postgres, atlas))),
+                mapOf(usersRole to listOf(EntityReference(atlas)), toolRole to listOf(EntityReference(postgres), EntityReference(atlas)))),
         ), actor)
         assertEquals(first.evidence.source, second.evidence.source)
         assertEquals(first.evidence.definition, second.evidence.definition)
         assertNotEquals(first.evidence.frame.id, second.evidence.frame.id)
-        assertEquals(listOf(postgres, atlas), second.evidence.frame.roleValues[toolRole])
+        assertEquals(listOf(EntityReference(postgres), EntityReference(atlas)), second.evidence.frame.roleValues[toolRole])
         assertEquals(listOf(second.evidence, first.evidence), store.list(second.snapshot, atlas, 10))
     }
 
@@ -320,7 +325,7 @@ class PostgresSemanticMemoryStoreTest {
         val frame = assertIs<AssertionRepository.FrameInput.New>(input.frame)
         val invalid = listOf(
             recording(foreign),
-            input.copy(frame = frame.copy(roleValues = mapOf(FrameDefinition.Role.Id("unknown") to listOf(atlas)))),
+            input.copy(frame = frame.copy(roleValues = mapOf(FrameDefinition.Role.Id("unknown") to listOf(EntityReference(atlas))))),
             input.copy(anchor = AssertionRepository.AnchorInput.Quote("Atlas uses MySQL.")),
             input.copy(anchor = AssertionRepository.AnchorInput.Range(1, 2)),
             input.copy(source = AssertionRepository.SourceInput.New("Malformed\uD800", null, null)),
@@ -516,6 +521,30 @@ class PostgresSemanticMemoryStoreTest {
         assertEquals(mistake.snapshot.revision + 1, store.create(project, atlas, "Atlas", emptySet(), actor).snapshot.revision)
     }
 
+    @Test
+    fun `role literal migration keeps existing Entity references readable`() = withDatabase(includeRoleLiterals = false) { source ->
+        val store = PostgresSemanticMemoryStore(source)
+        store.create(project, atlas, "Atlas", emptySet(), actor)
+        source.connection.use { connection -> connection.createStatement().use { statement ->
+            statement.execute("""
+                INSERT INTO semantic_memory_frame_definitions (namespace, definition_id, name, description, created_in_revision)
+                VALUES ('project:atlas', 'definition:existing', 'uses', 'A system uses a technology.', 1);
+                INSERT INTO semantic_memory_frame_definition_roles (namespace, definition_id, role_id, description)
+                VALUES ('project:atlas', 'definition:existing', 'user', 'The system.');
+                INSERT INTO semantic_memory_frames (namespace, frame_id, definition_id, created_in_revision)
+                VALUES ('project:atlas', 'frame:existing', 'definition:existing', 1);
+                INSERT INTO semantic_memory_frame_role_values (namespace, frame_id, definition_id, role_id, ordinal, entity_id)
+                VALUES ('project:atlas', 'frame:existing', 'definition:existing', 'user', 0, 'entity:atlas');
+            """.trimIndent())
+        } }
+        applyMemoryMigrations(source, ROLE_LITERALS_MIGRATION)
+        val recorded = store.record(project, recording(atlas).copy(
+            frame = AssertionRepository.FrameInput.Existing(Frame.Id("frame:existing")),
+        ), actor)
+        assertEquals(listOf<Frame.RoleValue>(EntityReference(atlas)), recorded.evidence.frame.roleValues[usersRole])
+        assertEquals(recorded.evidence, store.list(recorded.snapshot, atlas, 10).single())
+    }
+
     private val usersRole = FrameDefinition.Role.Id("user")
     private val toolRole = FrameDefinition.Role.Id("tool")
 
@@ -526,31 +555,38 @@ class PostgresSemanticMemoryStoreTest {
         AssertionRepository.FrameInput.New(AssertionRepository.DefinitionInput.New("uses", "A system uses a technology.", mapOf(
             usersRole to FrameDefinition.Role(usersRole, "The user of the technology."),
             toolRole to FrameDefinition.Role(toolRole, "The technology used."),
-        )), mapOf(usersRole to listOf(atlas), toolRole to listOf(tool))),
+        )), mapOf(usersRole to listOf(EntityReference(atlas)), toolRole to listOf(EntityReference(tool)))),
     )
 
     private fun database(block: suspend (PostgresSemanticMemoryStore) -> Unit) = withDatabase { source ->
         block(PostgresSemanticMemoryStore(source))
     }
 
-    private fun withDatabase(block: suspend (PGSimpleDataSource) -> Unit) = runBlocking<Unit> {
+    private fun withDatabase(includeRoleLiterals: Boolean = true, block: suspend (PGSimpleDataSource) -> Unit) = runBlocking<Unit> {
         if (System.getenv("GROMOZEKA_POSTGRES_RUNTIME_TEST") != "true") return@runBlocking
         val schema = "semantic_memory_${UUID.randomUUID().toString().replace("-", "")}"
         val admin = dataSource()
         admin.connection.use { connection -> connection.createStatement().use { it.execute("CREATE SCHEMA $schema") } }
         try {
             val source = dataSource(schema)
-            source.connection.use { connection -> connection.createStatement().use { statement ->
-                for (file in listOf("V115__semantic_memory_entities.sql", "V116__semantic_memory_assertions.sql",
-                    "V117__semantic_memory_assertion_changes.sql", "V118__semantic_memory_revision_undos.sql")) {
-                    val migration = checkNotNull(javaClass.getResource("/db/migration/postgres/$file"))
-                    statement.execute(migration.readText())
-                }
-            } }
+            applyMemoryMigrations(source,
+                "V115__semantic_memory_entities.sql", "V116__semantic_memory_assertions.sql",
+                "V117__semantic_memory_assertion_changes.sql", "V118__semantic_memory_revision_undos.sql",
+            )
+            if (includeRoleLiterals) applyMemoryMigrations(source, ROLE_LITERALS_MIGRATION)
             block(source)
         } finally {
             admin.connection.use { connection -> connection.createStatement().use { it.execute("DROP SCHEMA $schema CASCADE") } }
         }
+    }
+
+    private fun applyMemoryMigrations(source: PGSimpleDataSource, vararg files: String) {
+        source.connection.use { connection -> connection.createStatement().use { statement ->
+            for (file in files) {
+                val migration = checkNotNull(javaClass.getResource("/db/migration/postgres/$file"))
+                statement.execute(migration.readText())
+            }
+        } }
     }
 
     private fun fixedClock(at: Instant): Clock = object : Clock {

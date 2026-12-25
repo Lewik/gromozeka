@@ -1777,12 +1777,18 @@ server does not rewrite the text, resolve named-secret references in these
 arguments, or fetch or verify an external locator.
 
 Pass `frame.id` to reuse immutable content, or pass `frame.definition` and
-`frame.role_values` to create a Frame using existing Entity IDs. The definition
-can be an existing `id` or a new schema with `name`, `description`, and `roles`
-(role IDs mapped to descriptions). `role_values` maps those role IDs to lists
-of Entity IDs. The service publishes all new records in one bank revision. Two
-sources may present the same Frame through separate Assertions; neither record
-is a judgment that the content is true.
+`frame.role_values` to create a Frame. The definition can be an existing `id`
+or a new schema with `name`, `description`, and `roles` (role IDs mapped to
+descriptions). `role_values` maps those role IDs to ordered lists. A string is
+an existing Entity ID. Use `{"text":"localhost"}` for literal text or
+`{"integer":8765}` for a signed 64-bit integer. Text keeps its original spelling
+and is limited to 512 Unicode code points. At least one value in the Frame
+must reference an Entity so the Assertion can be found by Entity. Reads return
+role values in the same form.
+
+The service publishes all new records in one bank revision. Two sources may
+present the same Frame through separate Assertions; neither record is a
+judgment that the content is true.
 
 `memory_assertion_list` finds Assertions that reference an Entity in any role
 on the selected revision. It returns each Frame, its definition, the Source

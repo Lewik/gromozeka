@@ -284,6 +284,55 @@ class PostgresSemanticMemoryMcpTest {
         assertTrue(get.toString().safeToolOutputText().length <= 65_536)
     }
 
+    @Test
+    fun `Frame literals survive MCP recording and correction on their own bank revisions`() = withGateway { api, _, _ ->
+        val server = api.createEntity("Gromozeka Server")
+        val oldQuote = "The default server port is 8765. It listens on the loopback interface."
+        val oldValues = Json.parseToJsonElement("""{
+            "component":[$server],"port":[{"integer":8765}],"interfaces":[{"text":"127.0.0.1"},{"text":"localhost"}]
+        }""").jsonObject
+        val schema = """{"name":"default_listener","description":"The default listener settings of a component.",
+            "roles":{"component":"The component.","port":"The TCP port.","interfaces":"The interface labels."}}"""
+        fun recording(quote: String, definition: JsonObject, values: JsonObject) = buildJsonObject {
+            putJsonObject("source") { put("content", quote) }
+            putJsonObject("anchor") { put("quote", quote) }
+            putJsonObject("frame") { put("definition", definition); put("role_values", values) }
+        }
+        val first = api.success(MEMORY_ASSERTION_RECORD_TOOL_NAME,
+            recording(oldQuote, Json.parseToJsonElement(schema).jsonObject, oldValues).toString())
+        val firstEvidence = first.getValue("evidence").jsonObject
+        val firstRevision = first.getValue("revision").jsonPrimitive.long
+        assertEquals(oldValues, firstEvidence.getValue("frame").jsonObject["role_values"])
+
+        val definition = buildJsonObject { put("id", firstEvidence.record("definition", "id")) }
+        val currentQuote = "Correction: the default server port is 9443."
+        val newValues = buildJsonObject {
+            oldValues.forEach { (key, value) -> if (key != "port") put(key, value) }
+            putJsonArray("port") { add(buildJsonObject { put("integer", 9443) }) }
+        }
+        val revision = api.success(MEMORY_ASSERTION_CHANGE_TOOL_NAME, buildJsonObject {
+            put("assertion_id", firstEvidence.record("assertion", "id"))
+            put("action", "revise")
+            put("replacement", recording(currentQuote, definition, newValues))
+        }.toString()).getValue("revision")
+        val replacement = api.list(server).single().jsonObject
+        assertEquals(JsonPrimitive(currentQuote), replacement["quote"])
+        assertEquals(newValues, replacement.getValue("frame").jsonObject["role_values"])
+        assertEquals(firstEvidence, api.list(server, firstRevision).single().jsonObject)
+
+        val invalidValues = listOf(
+            """{"port":[{"integer":8765}]}""",
+            """{"component":[$server],"port":[{"integer":"8765"}]}""",
+            """{"component":[$server],"port":[{"integer":8765.5}]}""",
+            """{"component":[$server],"port":[{"integer":8765,"text":"8765"}]}""",
+        )
+        for (values in invalidValues) {
+            val invalid = recording(oldQuote, definition, Json.parseToJsonElement(values).jsonObject)
+            assertTrue(api.call(MEMORY_ASSERTION_RECORD_TOOL_NAME, invalid.toString()).getValue("isError").jsonPrimitive.boolean)
+        }
+        assertEquals(revision, api.page(server).body["revision"])
+    }
+
     private fun withGateway(block: suspend (Caller, ConfigurableApplicationContext, User.Id) -> Unit) = runBlocking<Unit> {
         val url = requireNotNull(System.getenv("GROMOZEKA_POSTGRES_URL"))
         val username = requireNotNull(System.getenv("GROMOZEKA_POSTGRES_USER"))

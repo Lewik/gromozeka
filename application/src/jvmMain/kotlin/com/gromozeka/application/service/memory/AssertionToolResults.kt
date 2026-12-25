@@ -6,6 +6,7 @@ import com.gromozeka.domain.model.safeToolOutputText
 import com.gromozeka.domain.model.memory.semantic.Assertion
 import com.gromozeka.domain.model.memory.semantic.AssertionRepository
 import com.gromozeka.domain.model.memory.semantic.Entity
+import com.gromozeka.domain.model.memory.semantic.Frame
 import com.gromozeka.domain.model.memory.semantic.Source
 import kotlinx.serialization.json.*
 
@@ -29,7 +30,7 @@ internal fun Assertion.Evidence.requireToolResultFits(projectId: Project.Id) {
     val evidence = toToolJson()
     // Any of the populated Entities can be the query. Reserve room for the longest ID,
     // a continuation, and a later snapshot with more revision digits.
-    val entityId = frame.roleValues.values.asSequence().flatten().maxBy {
+    val entityId = frame.referencedEntityIds.maxBy {
         JsonPrimitive(it.value).toString().safeToolOutputText().length
     }
     val cursor = cursorAfter(projectId, entityId, Long.MAX_VALUE)
@@ -109,7 +110,7 @@ private fun Assertion.Evidence.toToolJson() = buildJsonObject {
         put("definition_id", frame.definitionId.value)
         put("created_in_revision", frame.createdInRevision)
         putJsonObject("role_values") {
-            frame.roleValues.forEach { (role, ids) -> put(role.value, JsonArray(ids.map { JsonPrimitive(it.value) })) }
+            frame.roleValues.forEach { (role, values) -> put(role.value, JsonArray(values.map(Frame.RoleValue::toToolJson))) }
         }
     }
     putJsonObject("definition") {
@@ -119,6 +120,12 @@ private fun Assertion.Evidence.toToolJson() = buildJsonObject {
         put("created_in_revision", definition.createdInRevision)
         putJsonObject("roles") { definition.roles.values.forEach { put(it.id.value, it.description) } }
     }
+}
+
+private fun Frame.RoleValue.toToolJson(): JsonElement = when (this) {
+    is Frame.RoleValue.EntityReference -> JsonPrimitive(entityId.value)
+    is Frame.RoleValue.Text -> buildJsonObject { put("text", value) }
+    is Frame.RoleValue.Integer -> buildJsonObject { put("integer", value) }
 }
 
 private fun Source.Anchor.toToolJson() = buildJsonObject {

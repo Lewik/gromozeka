@@ -55,7 +55,10 @@ interface AssertionRepository {
 
     sealed interface FrameInput {
         data class Existing(val id: Frame.Id) : FrameInput
-        data class New(val definition: DefinitionInput, val roleValues: Map<FrameDefinition.Role.Id, List<Entity.Id>>) : FrameInput
+        data class New(
+            val definition: DefinitionInput,
+            val roleValues: Map<FrameDefinition.Role.Id, List<Frame.RoleValue>>,
+        ) : FrameInput
     }
 
     sealed interface DefinitionInput {

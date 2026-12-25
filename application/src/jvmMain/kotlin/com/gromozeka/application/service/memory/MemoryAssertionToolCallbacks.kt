@@ -26,7 +26,7 @@ const val MEMORY_ASSERTION_LIST_TOOL_NAME = "memory_assertion_list"
 class MemoryAssertionRecordToolCallback(private val assertions: AssertionApplicationService) : SemanticMemoryToolCallback() {
     override val definition = AiToolDefinition(
         name = MEMORY_ASSERTION_RECORD_TOOL_NAME,
-        description = "Record that a Source presents the content of a Frame. Supply original text or a Source ID, an exact quote or UTF-16 offsets, and a Frame ID or a definition and roles filled with existing Entity IDs. New records are published together in one project bank revision. No model call; the server verifies the excerpt, not the truth or external locator.",
+        description = "Record that a Source presents the content of a Frame. Supply original text or a Source ID, an exact quote or UTF-16 offsets, and a Frame ID or a definition and role values. Role values can be Entity IDs, text literals, or integer literals; include at least one Entity. New records are published together in one project bank revision. No model call; the server verifies the excerpt, not the truth or external locator.",
         inputSchema = semanticMemoryToolSchema(listOf("source", "anchor", "frame")) { assertionRecordingFields() },
     )
 
@@ -211,7 +211,10 @@ private data class QuoteInput(val quote: String)
 private data class RangeInput(@SerialName("start_offset") val startOffset: Int, @SerialName("end_offset") val endOffset: Int)
 
 @Serializable
-private data class NewFrameInput(val definition: JsonObject, @SerialName("role_values") val roleValues: Map<String, List<String>>) {
+private data class NewFrameInput(
+    val definition: JsonObject,
+    @SerialName("role_values") val roleValues: Map<String, List<JsonElement>>,
+) {
     fun toFrameInput(): AssertionRepository.FrameInput.New {
         val input = if ("id" in definition) {
             AssertionRepository.DefinitionInput.Existing(FrameDefinition.Id(assertionReferenceId("frame.definition", definition)))
@@ -222,10 +225,26 @@ private data class NewFrameInput(val definition: JsonObject, @SerialName("role_v
             val roles = schema.roles.map { (key, description) -> FrameDefinition.Role(FrameDefinition.Role.Id(key), description) }
             AssertionRepository.DefinitionInput.New(schema.name, schema.description, roles.associateBy(FrameDefinition.Role::id))
         }
-        return AssertionRepository.FrameInput.New(input, roleValues.map { (role, ids) ->
-            FrameDefinition.Role.Id(role) to ids.map(Entity::Id)
-        }.toMap())
+        val roles = roleValues.map { (role, values) -> FrameDefinition.Role.Id(role) to values.map(JsonElement::toFrameRoleValue) }
+        return AssertionRepository.FrameInput.New(input, roles.toMap())
     }
+}
+
+private fun JsonElement.toFrameRoleValue(): Frame.RoleValue {
+    if (this is JsonPrimitive && isString) return Frame.RoleValue.EntityReference(Entity.Id(content))
+    if (this is JsonObject && size == 1) {
+        this["text"]?.let { value ->
+            val text = (value as? JsonPrimitive)?.takeIf { it.isString }?.content
+                ?: invalidMemoryToolInput("frame.role_values.text", "expected a string")
+            return Frame.RoleValue.Text(text)
+        }
+        this["integer"]?.let { value ->
+            val integer = (value as? JsonPrimitive)?.takeUnless { it.isString }?.content?.toBigDecimalOrNull()
+            val exact = try { integer?.longValueExact() } catch (_: ArithmeticException) { null }
+            return Frame.RoleValue.Integer(exact ?: invalidMemoryToolInput("frame.role_values.integer", "expected a signed 64-bit integer"))
+        }
+    }
+    invalidMemoryToolInput("frame.role_values", "expected an Entity ID string, a text literal, or an integer literal")
 }
 
 @Serializable
@@ -308,13 +327,29 @@ private val definitionSchema = objectSchema("name", "description", "roles") {
     put("roles", rolesSchema(semanticMemoryStringSchema(FrameDefinition.MAX_DESCRIPTION_LENGTH, "Meaning of this role.")))
 }
 
+private val frameRoleValueSchema = buildJsonObject {
+    putJsonArray("oneOf") {
+        add(semanticMemoryEntityIdSchema)
+        add(objectSchema("text", description = "Literal text, not an Entity reference.") {
+            put("text", semanticMemoryStringSchema(Frame.RoleValue.Text.MAX_CODE_POINTS, "Text stored as provided."))
+        })
+        add(objectSchema("integer", description = "Literal signed 64-bit integer.") {
+            putJsonObject("integer") {
+                put("type", "integer")
+                put("minimum", Long.MIN_VALUE)
+                put("maximum", Long.MAX_VALUE)
+            }
+        })
+    }
+}
+
 private val frameSchema = objectSchema("definition", "role_values") {
     put("definition", alternatives(referenceSchema("FrameDefinition"), definitionSchema))
     put("role_values", rolesSchema(buildJsonObject {
         put("type", "array")
         put("minItems", 1)
-        put("maxItems", Frame.MAX_ENTITIES_PER_ROLE)
+        put("maxItems", Frame.MAX_VALUES_PER_ROLE)
         put("uniqueItems", true)
-        put("items", semanticMemoryEntityIdSchema)
+        put("items", frameRoleValueSchema)
     }))
 }
