@@ -42,7 +42,9 @@ import com.gromozeka.presentation.ui.viewmodel.TabViewModel
 import com.gromozeka.remote.protocol.OpenAiSiwcSessionResponse
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.time.Clock
 
 @Composable
 internal fun SessionScreen(
@@ -272,6 +274,12 @@ internal fun SessionScreen(
                     viewModel::pauseExecution, viewModel::resumeExecution, viewModel::stopExecution)
             }
             val chatContent: @Composable () -> Unit = {
+                val timestampNow = produceState(Clock.System.now()) {
+                    while (true) {
+                        delay(15_000)
+                        value = Clock.System.now()
+                    }
+                }
                 Column(modifier = Modifier.fillMaxSize()) {
 
                     Column(
@@ -346,6 +354,7 @@ internal fun SessionScreen(
                                         onModelRequestClick = inspectRuntimeOverview,
                                         expandedActivityKeys = uiState.expandedActivityKeys,
                                         onToggleActivityExpansion = viewModel::toggleActivityExpansion,
+                                        timestampNow = { timestampNow.value },
                                         onResumeChatGptPlanUsage = if (openAiSiwcSession?.usageLimitPaused == true) {
                                             {
                                                 openAiSiwcSession = openAiSiwcSignInService.resumePlanUsage()
