@@ -19,6 +19,7 @@ import kotlinx.serialization.json.*
 import org.springframework.stereotype.Component
 
 const val MEMORY_ASSERTION_RECORD_TOOL_NAME = "memory_assertion_record"
+const val MEMORY_ASSERTION_CHANGE_TOOL_NAME = "memory_assertion_change"
 const val MEMORY_ASSERTION_LIST_TOOL_NAME = "memory_assertion_list"
 
 @Component
@@ -26,11 +27,7 @@ class MemoryAssertionRecordToolCallback(private val assertions: AssertionApplica
     override val definition = AiToolDefinition(
         name = MEMORY_ASSERTION_RECORD_TOOL_NAME,
         description = "Record that a Source presents the content of a Frame. Supply original text or a Source ID, an exact quote or UTF-16 offsets, and a Frame ID or a definition and roles filled with existing Entity IDs. New records are published together in one project bank revision. No model call; the server verifies the excerpt, not the truth or external locator.",
-        inputSchema = semanticMemoryToolSchema(listOf("source", "anchor", "frame")) {
-            put("source", alternatives(referenceSchema("Source"), sourceSchema))
-            put("anchor", alternatives(quoteSchema, rangeSchema))
-            put("frame", alternatives(referenceSchema("Frame"), frameSchema))
-        },
+        inputSchema = semanticMemoryToolSchema(listOf("source", "anchor", "frame")) { assertionRecordingFields() },
     )
 
     override suspend fun invoke(toolInput: String, caller: SemanticMemoryCaller): JsonObject {
@@ -43,10 +40,68 @@ class MemoryAssertionRecordToolCallback(private val assertions: AssertionApplica
 }
 
 @Component
+class MemoryAssertionChangeToolCallback(private val assertions: AssertionApplicationService) : SemanticMemoryToolCallback() {
+    override val definition = AiToolDefinition(
+        name = MEMORY_ASSERTION_CHANGE_TOOL_NAME,
+        description = "Revise or retract one active Assertion by ID in the selected project. Revise creates a replacement from source, anchor, and frame. Retract has no replacement; it can cite an exact Source excerpt. The change takes effect in a new bank revision and does not alter earlier snapshots or other Assertions. No model call.",
+        inputSchema = semanticMemoryToolSchema(listOf("assertion_id", "action")) {
+            put("assertion_id", semanticMemoryStringSchema(MEMORY_RECORD_ID_MAX_LENGTH, "ID of the Assertion to change, not its Frame."))
+            putJsonObject("action") {
+                put("type", "string")
+                put("enum", JsonArray(listOf(JsonPrimitive("revise"), JsonPrimitive("retract"))))
+            }
+            put("replacement", objectSchema("source", "anchor", "frame", description = "Required for revise; omit for retract.") {
+                assertionRecordingFields()
+            })
+            put("evidence", objectSchema("source", "anchor", description = "Optional evidence for retract; omit for revise.") {
+                assertionExcerptFields()
+            })
+        },
+    )
+
+    override suspend fun invoke(toolInput: String, caller: SemanticMemoryCaller): JsonObject {
+        val input = decodeMemoryToolInput("Assertion change", "expected assertion_id, action, and fields for that action") {
+            decodeFromString<Input>(toolInput)
+        }
+        val result = assertions.change(caller, input.toRequest()) { it.requireToolResultFits(caller.projectId) }
+        return assertionChangeJson(result)
+    }
+
+    @Serializable
+    private data class Input(
+        @SerialName("assertion_id") val assertionId: String,
+        val action: Action,
+        val replacement: RecordingInput? = null,
+        val evidence: ExcerptInput? = null,
+    ) {
+        fun toRequest(): AssertionRepository.ChangeRequest {
+            val id = Assertion.Id(assertionId)
+            return when (action) {
+                Action.REVISE -> {
+                    if (evidence != null) invalidMemoryToolInput("evidence", "use the replacement's evidence for revise")
+                    val recording = replacement ?: invalidMemoryToolInput("replacement", "required for revise")
+                    AssertionRepository.ChangeRequest.Revise(id, recording.toRecording())
+                }
+                Action.RETRACT -> {
+                    if (replacement != null) invalidMemoryToolInput("replacement", "not allowed for retract")
+                    AssertionRepository.ChangeRequest.Retract(id, evidence?.toExcerpt())
+                }
+            }
+        }
+    }
+
+    @Serializable
+    private enum class Action {
+        @SerialName("revise") REVISE,
+        @SerialName("retract") RETRACT,
+    }
+}
+
+@Component
 class MemoryAssertionListToolCallback(private val assertions: AssertionApplicationService) : SemanticMemoryToolCallback() {
     override val definition = AiToolDefinition(
         name = MEMORY_ASSERTION_LIST_TOOL_NAME,
-        description = "List Assertions whose Frames use an Entity in any role in the selected project. Results include exact Source quotes, newest first. Use revision or known_at, or omit both for the latest snapshot. If next_cursor is returned, pass it as cursor with the same entity_id and no snapshot selector. A page may contain fewer records than limit. No model call.",
+        description = "List active Assertions whose Frames use an Entity in any role in the selected project. Results include exact Source quotes, newest first. Use revision or known_at, or omit both for the latest snapshot. If next_cursor is returned, pass it as cursor with the same entity_id and no snapshot selector. A page may contain fewer records than limit. No model call.",
         inputSchema = semanticMemoryToolSchema(listOf("entity_id"), snapshot = true) {
             put("entity_id", semanticMemoryEntityIdSchema)
             put("cursor", cursorSchema)
@@ -96,25 +151,8 @@ class MemoryAssertionListToolCallback(private val assertions: AssertionApplicati
 @Serializable
 private data class RecordingInput(val source: JsonObject, val anchor: JsonObject, val frame: JsonObject) {
     fun toRecording(): AssertionRepository.Recording = AssertionRepository.Recording(
-        source = if ("id" in source) {
-            AssertionRepository.SourceInput.Existing(Source.Id(assertionReferenceId("source", source)))
-        } else {
-            val input = decodeMemoryToolInput("source", "expected content with an optional locator and observed_at") {
-                decodeFromJsonElement<NewSourceInput>(source)
-            }
-            AssertionRepository.SourceInput.New(input.content, input.locator?.let { Source.Locator(it.kind, it.externalId) },
-                input.observedAt?.let { parseMemoryToolInstant("source.observed_at", it) })
-        },
-        anchor = if ("quote" in anchor) {
-            AssertionRepository.AnchorInput.Quote(decodeMemoryToolInput("anchor", "expected a quote string") {
-                decodeFromJsonElement<QuoteInput>(anchor).quote
-            })
-        } else {
-            val input = decodeMemoryToolInput("anchor", "expected integer start_offset and end_offset") {
-                decodeFromJsonElement<RangeInput>(anchor)
-            }
-            AssertionRepository.AnchorInput.Range(input.startOffset, input.endOffset)
-        },
+        source = source.toSourceInput("source"),
+        anchor = anchor.toAnchorInput("anchor"),
         frame = if ("id" in frame) {
             AssertionRepository.FrameInput.Existing(Frame.Id(assertionReferenceId("frame", frame)))
         } else {
@@ -123,6 +161,30 @@ private data class RecordingInput(val source: JsonObject, val anchor: JsonObject
             }.toFrameInput()
         },
     )
+}
+
+@Serializable
+private data class ExcerptInput(val source: JsonObject, val anchor: JsonObject) {
+    fun toExcerpt() = AssertionRepository.ExcerptInput(source.toSourceInput("evidence.source"), anchor.toAnchorInput("evidence.anchor"))
+}
+
+private fun JsonObject.toSourceInput(field: String): AssertionRepository.SourceInput {
+    if ("id" in this) return AssertionRepository.SourceInput.Existing(Source.Id(assertionReferenceId(field, this)))
+    val input = decodeMemoryToolInput(field, "expected content with an optional locator and observed_at") {
+        decodeFromJsonElement<NewSourceInput>(this@toSourceInput)
+    }
+    return AssertionRepository.SourceInput.New(input.content, input.locator?.let { Source.Locator(it.kind, it.externalId) },
+        input.observedAt?.let { parseMemoryToolInstant("$field.observed_at", it) })
+}
+
+private fun JsonObject.toAnchorInput(field: String): AssertionRepository.AnchorInput {
+    if ("quote" in this) return AssertionRepository.AnchorInput.Quote(decodeMemoryToolInput(field, "expected a quote string") {
+        decodeFromJsonElement<QuoteInput>(this@toAnchorInput).quote
+    })
+    val input = decodeMemoryToolInput(field, "expected integer start_offset and end_offset") {
+        decodeFromJsonElement<RangeInput>(this@toAnchorInput)
+    }
+    return AssertionRepository.AnchorInput.Range(input.startOffset, input.endOffset)
 }
 
 private fun assertionReferenceId(field: String, input: JsonObject): String = decodeMemoryToolInput(field, "expected only an id string") {
@@ -168,6 +230,16 @@ private data class NewFrameInput(val definition: JsonObject, @SerialName("role_v
 
 @Serializable
 private data class NewDefinitionInput(val name: String, val description: String, val roles: Map<String, String>)
+
+private fun JsonObjectBuilder.assertionExcerptFields() {
+    put("source", alternatives(referenceSchema("Source"), sourceSchema))
+    put("anchor", alternatives(quoteSchema, rangeSchema))
+}
+
+private fun JsonObjectBuilder.assertionRecordingFields() {
+    assertionExcerptFields()
+    put("frame", alternatives(referenceSchema("Frame"), frameSchema))
+}
 
 private fun objectSchema(vararg required: String, description: String? = null, fields: JsonObjectBuilder.() -> Unit) = buildJsonObject {
     put("type", "object")

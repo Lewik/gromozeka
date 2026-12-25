@@ -6,10 +6,24 @@ import com.gromozeka.domain.model.safeToolOutputText
 import com.gromozeka.domain.model.memory.semantic.Assertion
 import com.gromozeka.domain.model.memory.semantic.AssertionRepository
 import com.gromozeka.domain.model.memory.semantic.Entity
+import com.gromozeka.domain.model.memory.semantic.Source
 import kotlinx.serialization.json.*
 
 internal fun assertionRecordedJson(result: AssertionRepository.WriteResult): JsonObject =
     assertionRecordedJson(result.snapshot.revision, result.evidence.toToolJson())
+
+internal fun assertionChangeJson(result: AssertionRepository.ChangeResult): JsonObject = buildJsonObject {
+    val change = result.change
+    put("status", when {
+        !result.applied -> "already_retracted"
+        change.replacementAssertionId != null -> "revised"
+        else -> "retracted"
+    })
+    put("revision", change.createdInRevision)
+    put("assertion_id", change.targetAssertionId.value)
+    change.replacementAssertionId?.let { put("replacement_assertion_id", it.value) }
+    change.sourceAnchor?.let { put("source_anchor", it.toToolJson()) }
+}
 
 internal fun Assertion.Evidence.requireToolResultFits(projectId: Project.Id) {
     val evidence = toToolJson()
@@ -79,11 +93,7 @@ private fun Assertion.Evidence.toToolJson() = buildJsonObject {
         put("id", assertion.id.value)
         put("frame_id", assertion.frameId.value)
         put("created_in_revision", assertion.createdInRevision)
-        putJsonObject("source_anchor") {
-            put("source_id", assertion.sourceAnchor.sourceId.value)
-            put("start_offset", assertion.sourceAnchor.startOffset)
-            put("end_offset", assertion.sourceAnchor.endOffset)
-        }
+        put("source_anchor", assertion.sourceAnchor.toToolJson())
     }
     putJsonObject("source") {
         put("id", source.id.value)
@@ -109,4 +119,10 @@ private fun Assertion.Evidence.toToolJson() = buildJsonObject {
         put("created_in_revision", definition.createdInRevision)
         putJsonObject("roles") { definition.roles.values.forEach { put(it.id.value, it.description) } }
     }
+}
+
+private fun Source.Anchor.toToolJson() = buildJsonObject {
+    put("source_id", sourceId.value)
+    put("start_offset", startOffset)
+    put("end_offset", endOffset)
 }

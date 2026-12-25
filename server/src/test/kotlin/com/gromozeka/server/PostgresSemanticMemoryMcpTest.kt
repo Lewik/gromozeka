@@ -1,6 +1,7 @@
 package com.gromozeka.server
 
 import com.gromozeka.application.service.ConversationArtifactApplicationService
+import com.gromozeka.application.service.memory.MEMORY_ASSERTION_CHANGE_TOOL_NAME
 import com.gromozeka.application.service.memory.MEMORY_ASSERTION_LIST_TOOL_NAME
 import com.gromozeka.application.service.memory.MEMORY_ASSERTION_RECORD_TOOL_NAME
 import com.gromozeka.application.service.memory.MEMORY_ENTITY_CREATE_TOOL_NAME
@@ -63,6 +64,71 @@ class PostgresSemanticMemoryMcpTest {
             "\"quote\":\"Atlas uses PostgreSQL.\"", "\"quote\":\"Atlas uses MySQL.\""))
         assertTrue(bad.getValue("isError").jsonPrimitive.boolean, bad.toString())
         assertEquals(JsonPrimitive(4), api.success(MEMORY_ASSERTION_LIST_TOOL_NAME, """{"entity_id":$atlas}""")["revision"])
+    }
+
+    @Test
+    fun `revision and retraction change one Assertion without changing old snapshots`() = withGateway { api, _, _ ->
+        val atlas = api.createEntity("Atlas")
+        val postgres = api.createEntity("PostgreSQL")
+        val sqlite = api.createEntity("SQLite")
+        val initial = api.recordSource(atlas, postgres, "Atlas uses PostgreSQL.").getValue("evidence").jsonObject
+        val oldId = initial.record("assertion", "id")
+        val independent = api.recordSource(atlas, postgres, "Atlas runs on PostgreSQL.", initial.record("frame", "id"))
+        val independentEvidence = independent.getValue("evidence").jsonObject
+        val oldRevision = independent.getValue("revision").jsonPrimitive.long
+        val oldPage = api.success(MEMORY_ASSERTION_LIST_TOOL_NAME, """{"entity_id":$atlas,"limit":1}""")
+        assertEquals(independentEvidence, oldPage.getValue("assertions").jsonArray.single())
+        val cursor = oldPage.getValue("next_cursor").jsonObject
+        val definition = initial.record("definition", "id")
+        val correctionInput = """{
+            "assertion_id":$oldId,"action":"revise",
+            "replacement":{
+                "source":{"content":"Correction: Atlas uses SQLite."},
+                "anchor":{"quote":"Atlas uses SQLite."},
+                "frame":{"definition":{"id":$definition},"role_values":{"user":[$atlas],"tool":[$sqlite]}}
+            }
+        }"""
+        val correction = api.success(MEMORY_ASSERTION_CHANGE_TOOL_NAME, correctionInput)
+        assertEquals(JsonPrimitive("revised"), correction["status"])
+        assertEquals(oldId, correction["assertion_id"])
+        val correctionRevision = correction.getValue("revision").jsonPrimitive.long
+        val replacementId = correction.getValue("replacement_assertion_id").jsonPrimitive
+        assertEquals(oldRevision + 1, correctionRevision)
+        val revisedList = api.list(atlas)
+        val replacement = revisedList.first().jsonObject
+        assertEquals(replacementId, replacement.record("assertion", "id"))
+        assertEquals(JsonPrimitive("Atlas uses SQLite."), replacement["quote"])
+        assertEquals(JsonPrimitive(correctionRevision), replacement.record("assertion", "created_in_revision"))
+        assertEquals(listOf<JsonElement>(replacement, independentEvidence), revisedList)
+        assertEquals(listOf(independentEvidence), api.list(postgres))
+        assertEquals(listOf(replacement), api.list(sqlite))
+        assertTrue(api.call(MEMORY_ASSERTION_CHANGE_TOOL_NAME, correctionInput).getValue("isError").jsonPrimitive.boolean)
+
+        val retractionQuote = "The Atlas team withdrew its latest database note."
+        val retractionInput = """{
+            "assertion_id":$replacementId,"action":"retract",
+            "evidence":{"source":{"content":"Update: $retractionQuote"},"anchor":{"quote":"$retractionQuote"}}
+        }"""
+        val retraction = api.success(MEMORY_ASSERTION_CHANGE_TOOL_NAME, retractionInput)
+        assertEquals(JsonPrimitive("retracted"), retraction["status"])
+        assertEquals(JsonPrimitive(correctionRevision + 1), retraction["revision"])
+        assertFalse("replacement_assertion_id" in retraction)
+        val anchor = retraction.getValue("source_anchor").jsonObject
+        assertEquals(JsonPrimitive(8), anchor["start_offset"])
+        assertEquals(JsonPrimitive(8 + retractionQuote.length), anchor["end_offset"])
+        val replay = api.success(MEMORY_ASSERTION_CHANGE_TOOL_NAME, """{"assertion_id":$replacementId,"action":"retract"}""")
+        assertEquals(JsonPrimitive("already_retracted"), replay["status"])
+        assertEquals(retraction["revision"], replay["revision"])
+        assertEquals(anchor, replay["source_anchor"])
+
+        assertEquals(listOf(independentEvidence), api.list(atlas))
+        assertTrue(api.list(sqlite).isEmpty())
+        assertEquals(listOf(independentEvidence, initial), api.list(atlas, revision = oldRevision))
+        assertEquals(revisedList, api.list(atlas, revision = correctionRevision))
+        val restOfOldPage = api.page(atlas, cursor).body
+        assertEquals(JsonPrimitive(oldRevision), restOfOldPage["revision"])
+        assertEquals(initial, restOfOldPage.getValue("assertions").jsonArray.single())
+        assertEquals(retraction["revision"], api.page(atlas).body["revision"])
     }
 
     @Test

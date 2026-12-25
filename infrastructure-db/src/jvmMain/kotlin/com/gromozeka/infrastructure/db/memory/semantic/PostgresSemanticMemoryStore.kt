@@ -101,6 +101,37 @@ class PostgresSemanticMemoryStore internal constructor(
         AssertionRepository.WriteResult(snapshot, evidence)
     }
 
+    override suspend fun change(
+        namespace: MemoryNamespace,
+        request: AssertionRepository.ChangeRequest,
+        actor: MemoryRevision.Actor,
+        validateEvidence: (Assertion.Evidence) -> Unit,
+    ): AssertionRepository.ChangeResult = write(namespace) { head ->
+        val current = MemorySnapshot(namespace, head?.number ?: 0)
+        val records = PostgresSemanticAssertionRecords(this)
+        records.changeFor(current, request.targetAssertionId)?.let { previous ->
+            if (request is AssertionRepository.ChangeRequest.Retract && previous.replacementAssertionId == null) {
+                return@write AssertionRepository.ChangeResult(previous, applied = false)
+            }
+            throw IllegalArgumentException("Assertion is no longer active in this memory bank")
+        }
+        val revision = nextRevision(head)
+        val replacement = (request as? AssertionRepository.ChangeRequest.Revise)?.let {
+            records.prepare(current, revision, it.replacement).also(validateEvidence)
+        }
+        val excerpt = (request as? AssertionRepository.ChangeRequest.Retract)?.evidence?.let {
+            records.prepareExcerpt(current, revision, it)
+        }
+        val change = Assertion.Change(
+            namespace, request.targetAssertionId, revision,
+            replacementAssertionId = replacement?.assertion?.id, sourceAnchor = excerpt?.anchor,
+        )
+        publishRevision(namespace, revision, head?.recordedAt, actor)
+        replacement?.let(records::insert)
+        records.insertChange(change, excerpt)
+        AssertionRepository.ChangeResult(change, applied = true)
+    }
+
     override suspend fun list(
         snapshot: MemorySnapshot,
         entityId: Entity.Id,

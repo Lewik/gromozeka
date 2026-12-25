@@ -12,7 +12,15 @@ interface AssertionRepository {
         validateEvidence: (Assertion.Evidence) -> Unit = {},
     ): WriteResult
 
-    /** Assertions whose Frames use this Entity, ordered by descending revision and ID. [after] is exclusive. */
+    /** Replace or retract an active Assertion. A repeated retraction returns its original change. */
+    suspend fun change(
+        namespace: MemoryNamespace,
+        request: ChangeRequest,
+        actor: MemoryRevision.Actor,
+        validateEvidence: (Assertion.Evidence) -> Unit = {},
+    ): ChangeResult
+
+    /** Active Assertions whose Frames use this Entity, newest first. [after] is exclusive. */
     suspend fun list(
         snapshot: MemorySnapshot,
         entityId: Entity.Id,
@@ -23,6 +31,15 @@ interface AssertionRepository {
     data class Position(val revision: Long, val assertionId: Assertion.Id) {
         init { require(revision > 0) { "Assertion cursor position needs a published revision" } }
     }
+
+    sealed interface ChangeRequest {
+        val targetAssertionId: Assertion.Id
+
+        data class Revise(override val targetAssertionId: Assertion.Id, val replacement: Recording) : ChangeRequest
+        data class Retract(override val targetAssertionId: Assertion.Id, val evidence: ExcerptInput? = null) : ChangeRequest
+    }
+
+    data class ExcerptInput(val source: SourceInput, val anchor: AnchorInput)
 
     data class Recording(val source: SourceInput, val anchor: AnchorInput, val frame: FrameInput)
 
@@ -47,4 +64,7 @@ interface AssertionRepository {
     }
 
     data class WriteResult(val snapshot: MemorySnapshot, val evidence: Assertion.Evidence)
+    data class ChangeResult(val change: Assertion.Change, val applied: Boolean) {
+        init { require(applied || change.replacementAssertionId == null) { "Only a retraction can be reported as already applied" } }
+    }
 }

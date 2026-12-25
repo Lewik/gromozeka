@@ -12,23 +12,12 @@ import com.gromozeka.shared.uuid.uuid7
 import java.sql.Connection
 import java.sql.PreparedStatement
 import java.sql.ResultSet
+import java.sql.Types
 import kotlinx.serialization.json.Json
 
 internal class PostgresSemanticAssertionRecords(private val connection: Connection) {
     fun prepare(head: MemorySnapshot, revision: Long, recording: AssertionRepository.Recording): Assertion.Evidence {
-        val source = when (val input = recording.source) {
-            is AssertionRepository.SourceInput.Existing -> requireNotNull(findSource(head, input.id)) {
-                "Source not found in this memory bank"
-            }
-            is AssertionRepository.SourceInput.New -> Source(
-                head.namespace, Source.Id("source:${uuid7()}"), input.content, input.locator,
-                input.observedAt?.floorToSqlTimestamp()?.toKotlinInstant(), revision,
-            )
-        }
-        val anchor = when (val input = recording.anchor) {
-            is AssertionRepository.AnchorInput.Quote -> Source.Anchor.forQuote(source, input.text)
-            is AssertionRepository.AnchorInput.Range -> Source.Anchor(source.id, input.startOffset, input.endOffset)
-        }
+        val (source, anchor) = prepareExcerpt(head, revision, AssertionRepository.ExcerptInput(recording.source, recording.anchor))
         val (frame, definition) = when (val input = recording.frame) {
             is AssertionRepository.FrameInput.Existing -> {
                 val existing = requireNotNull(findFrame(head, input.id)) { "Frame not found in this memory bank" }
@@ -56,6 +45,28 @@ internal class PostgresSemanticAssertionRecords(private val connection: Connecti
         )
     }
 
+    fun prepareExcerpt(
+        head: MemorySnapshot,
+        revision: Long,
+        excerpt: AssertionRepository.ExcerptInput,
+    ): PreparedExcerpt {
+        val source = when (val input = excerpt.source) {
+            is AssertionRepository.SourceInput.Existing -> requireNotNull(findSource(head, input.id)) {
+                "Source not found in this memory bank"
+            }
+            is AssertionRepository.SourceInput.New -> Source(
+                head.namespace, Source.Id("source:${uuid7()}"), input.content, input.locator,
+                input.observedAt?.floorToSqlTimestamp()?.toKotlinInstant(), revision,
+            )
+        }
+        val anchor = when (val input = excerpt.anchor) {
+            is AssertionRepository.AnchorInput.Quote -> Source.Anchor.forQuote(source, input.text)
+            is AssertionRepository.AnchorInput.Range -> Source.Anchor(source.id, input.startOffset, input.endOffset)
+        }
+        anchor.excerpt(source)
+        return PreparedExcerpt(source, anchor)
+    }
+
     fun insert(evidence: Assertion.Evidence) {
         val (assertion, frame, definition, source) = evidence
         val revision = assertion.createdInRevision
@@ -77,6 +88,51 @@ internal class PostgresSemanticAssertionRecords(private val connection: Connecti
         }
     }
 
+    fun changeFor(head: MemorySnapshot, target: Assertion.Id): Assertion.Change? = connection.prepareStatement("""
+        SELECT c.created_in_revision, c.replacement_assertion_id, c.source_id, c.start_offset, c.end_offset
+        FROM semantic_memory_assertions a
+        LEFT JOIN semantic_memory_assertion_changes c
+          ON c.namespace = a.namespace AND c.target_assertion_id = a.assertion_id
+        WHERE a.namespace = ? AND a.assertion_id = ? AND a.created_in_revision <= ?
+    """.trimIndent()).use { statement ->
+        statement.setString(1, head.namespace.value)
+        statement.setString(2, target.value)
+        statement.setLong(3, head.revision)
+        statement.executeQuery().use { rows ->
+            require(rows.next()) { "Assertion not found in this memory bank" }
+            val revision = rows.getLong("created_in_revision")
+            if (rows.wasNull()) null else Assertion.Change(
+                head.namespace, target, revision,
+                replacementAssertionId = rows.getString("replacement_assertion_id")?.let(Assertion::Id),
+                sourceAnchor = rows.getString("source_id")?.let { sourceId ->
+                    Source.Anchor(Source.Id(sourceId), rows.getInt("start_offset"), rows.getInt("end_offset"))
+                },
+            )
+        }
+    }
+
+    fun insertChange(change: Assertion.Change, excerpt: PreparedExcerpt?) {
+        check(change.sourceAnchor == excerpt?.anchor && (excerpt == null || excerpt.source.namespace == change.namespace)) {
+            "Assertion change must use its prepared evidence"
+        }
+        if (excerpt != null && excerpt.source.createdInRevision == change.createdInRevision) insertSource(excerpt.source)
+        insert("""
+            INSERT INTO semantic_memory_assertion_changes (
+                namespace, target_assertion_id, created_in_revision, replacement_assertion_id, source_id, start_offset, end_offset
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+        """) {
+            setString(1, change.namespace.value)
+            setString(2, change.targetAssertionId.value)
+            setLong(3, change.createdInRevision)
+            setString(4, change.replacementAssertionId?.value)
+            setString(5, change.sourceAnchor?.sourceId?.value)
+            setObject(6, change.sourceAnchor?.startOffset, Types.INTEGER)
+            setObject(7, change.sourceAnchor?.endOffset, Types.INTEGER)
+        }
+    }
+
+    data class PreparedExcerpt(val source: Source, val anchor: Source.Anchor)
+
     fun list(
         snapshot: MemorySnapshot,
         entityId: Entity.Id,
@@ -93,7 +149,10 @@ internal class PostgresSemanticAssertionRecords(private val connection: Connecti
             FROM semantic_memory_assertions a
             JOIN semantic_memory_frames f USING (namespace, frame_id)
             JOIN semantic_memory_sources s USING (namespace, source_id)
-            WHERE a.namespace = ? AND a.created_in_revision <= ? AND EXISTS (
+            WHERE a.namespace = ? AND a.created_in_revision <= ? AND NOT EXISTS (
+                SELECT 1 FROM semantic_memory_assertion_changes c
+                WHERE c.namespace = a.namespace AND c.target_assertion_id = a.assertion_id AND c.created_in_revision <= ?
+            ) AND EXISTS (
                 SELECT 1 FROM semantic_memory_frame_role_values v
                 WHERE v.namespace = a.namespace AND v.frame_id = a.frame_id AND v.entity_id = ?
             ) $seek
@@ -102,13 +161,14 @@ internal class PostgresSemanticAssertionRecords(private val connection: Connecti
         """.trimIndent()).use { statement ->
             statement.setString(1, snapshot.namespace.value)
             statement.setLong(2, snapshot.revision)
-            statement.setString(3, entityId.value)
+            statement.setLong(3, snapshot.revision)
+            statement.setString(4, entityId.value)
             if (after == null) {
-                statement.setInt(4, limit)
+                statement.setInt(5, limit)
             } else {
-                statement.setLong(4, after.revision)
-                statement.setString(5, after.assertionId.value)
-                statement.setInt(6, limit)
+                statement.setLong(5, after.revision)
+                statement.setString(6, after.assertionId.value)
+                statement.setInt(7, limit)
             }
             statement.executeQuery().use { rows -> buildList {
                 while (rows.next()) {

@@ -21,6 +21,22 @@ data class Assertion(
         init { value.requireMemoryRecordId("Assertion ID") }
     }
 
+    /** Ends consideration of the target in this revision, without deleting its evidence. */
+    @Serializable
+    data class Change(
+        val namespace: MemoryNamespace,
+        val targetAssertionId: Id,
+        val createdInRevision: Long,
+        val replacementAssertionId: Id? = null,
+        val sourceAnchor: Source.Anchor? = null,
+    ) {
+        init {
+            require(namespace.value.isNotBlank() && createdInRevision > 0) { "Invalid Assertion change publication" }
+            require(replacementAssertionId != targetAssertionId) { "An Assertion cannot replace itself" }
+            require(replacementAssertionId == null || sourceAnchor == null) { "A correction uses the replacement's evidence" }
+        }
+    }
+
     data class Evidence(val assertion: Assertion, val frame: Frame, val definition: FrameDefinition, val source: Source) {
         init {
             require(frame.namespace == assertion.namespace && source.namespace == assertion.namespace) { "Assertion crosses memory banks" }

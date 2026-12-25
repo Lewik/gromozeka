@@ -22,6 +22,13 @@ class AssertionApplicationService(
     ): AssertionRepository.WriteResult =
         assertions.record(caller.bank(projects, ProjectPermission.WRITE), recording, caller.actor, validateEvidence)
 
+    suspend fun change(
+        caller: SemanticMemoryCaller,
+        request: AssertionRepository.ChangeRequest,
+        validateEvidence: (Assertion.Evidence) -> Unit,
+    ): AssertionRepository.ChangeResult =
+        assertions.change(caller.bank(projects, ProjectPermission.WRITE), request, caller.actor, validateEvidence)
+
     suspend fun list(
         caller: SemanticMemoryCaller,
         entityId: Entity.Id,

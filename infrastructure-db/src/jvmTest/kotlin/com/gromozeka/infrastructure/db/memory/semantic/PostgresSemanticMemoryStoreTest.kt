@@ -363,6 +363,92 @@ class PostgresSemanticMemoryStoreTest {
         assertEquals(basis.revision + 1, store.record(project, recording(postgres), actor).snapshot.revision)
     }
 
+    @Test
+    fun `retraction stores its own Source anchor without creating an Assertion`() = withDatabase { source ->
+        val initialTime = Instant.parse("2026-01-01T10:00:00Z")
+        val retractedAt = initialTime + 10.seconds
+        val store = PostgresSemanticMemoryStore(source, fixedClock(initialTime))
+        val postgres = Entity.Id("entity:postgres")
+        store.create(project, atlas, "Atlas", emptySet(), actor)
+        store.create(project, postgres, "PostgreSQL", emptySet(), actor)
+        val original = store.record(project, recording(postgres), actor)
+        val id = original.evidence.assertion.id
+        val content = "Update: The Atlas team withdrew the database note."
+        val quote = "The Atlas team withdrew the database note."
+        val evidence = AssertionRepository.ExcerptInput(
+            AssertionRepository.SourceInput.New(content, Source.Locator("document", "atlas-update"), initialTime - 30.seconds),
+            AssertionRepository.AnchorInput.Quote(quote),
+        )
+        val writer = PostgresSemanticMemoryStore(source, fixedClock(retractedAt))
+        val withdrawal = writer.change(project, AssertionRepository.ChangeRequest.Retract(id, evidence), agent)
+        val change = withdrawal.change
+        assertTrue(withdrawal.applied)
+        assertNull(change.replacementAssertionId)
+        val anchor = assertNotNull(change.sourceAnchor)
+        val after = assertNotNull(store.findRevision(project, MemorySnapshot.Selection(knownAt = retractedAt)))
+        val before = assertNotNull(store.findRevision(project, MemorySnapshot.Selection(knownAt = retractedAt - 1.nanoseconds)))
+        assertEquals(original.snapshot.revision, before.number)
+        assertEquals(original.snapshot.revision + 1, after.number)
+        assertEquals(change.createdInRevision, after.number)
+        assertEquals(agent.agentDefinitionId, after.agentDefinitionId)
+        assertEquals(agent.userId, after.actorUserId)
+        assertEquals(listOf(original.evidence), store.list(MemorySnapshot(project, before.number), atlas, 10))
+        assertTrue(store.list(MemorySnapshot(project, after.number), atlas, 10).isEmpty())
+        source.connection.use { connection ->
+            connection.prepareStatement("""
+                SELECT s.content, (SELECT count(*) FROM semantic_memory_assertions) AS assertion_count,
+                       (SELECT count(*) FROM semantic_memory_frames) AS frame_count
+                FROM semantic_memory_assertion_changes c
+                JOIN semantic_memory_sources s USING (namespace, source_id)
+                WHERE c.namespace = ? AND c.target_assertion_id = ? AND c.source_id = ?
+            """.trimIndent()).use { statement ->
+                statement.setString(1, project.value)
+                statement.setString(2, id.value)
+                statement.setString(3, anchor.sourceId.value)
+                statement.executeQuery().use { rows ->
+                    assertTrue(rows.next())
+                    assertEquals(content, rows.getString("content"))
+                    assertEquals(quote, rows.getString("content").substring(anchor.startOffset, anchor.endOffset))
+                    assertEquals(1, rows.getInt("assertion_count"))
+                    assertEquals(1, rows.getInt("frame_count"))
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `invalid or rolled back Assertion changes leave the original active`() = withDatabase { source ->
+        val store = PostgresSemanticMemoryStore(source)
+        val postgres = Entity.Id("entity:postgres")
+        store.create(project, atlas, "Atlas", emptySet(), actor)
+        store.create(project, postgres, "PostgreSQL", emptySet(), actor)
+        val other = store.create(otherProject, atlas, "Other Atlas", emptySet(), actor)
+        val input = recording(postgres)
+        val original = store.record(project, input, actor)
+        val id = original.evidence.assertion.id
+        val retract = AssertionRepository.ChangeRequest.Retract(id)
+        assertFailsWith<IllegalArgumentException> { store.change(otherProject, retract, actor) }
+        assertFailsWith<IllegalArgumentException> {
+            store.change(project, AssertionRepository.ChangeRequest.Revise(id,
+                input.copy(anchor = AssertionRepository.AnchorInput.Quote("Not an excerpt"))), actor)
+        }
+        assertFailsWith<IllegalArgumentException> {
+            store.change(project, retract.copy(evidence = AssertionRepository.ExcerptInput(input.source,
+                AssertionRepository.AnchorInput.Range(1, 2))), actor)
+        }
+        val failing = PostgresSemanticMemoryStore(source.beforeCommit { error("Synthetic late change failure") }, Clock.System)
+        val failure = assertFailsWith<IllegalStateException> {
+            failing.change(project, AssertionRepository.ChangeRequest.Revise(id, input), actor)
+        }
+        assertEquals("Synthetic late change failure", failure.message)
+        assertEquals(other.snapshot.revision, store.findRevision(otherProject, MemorySnapshot.Selection())?.number)
+        assertEquals(original.snapshot.revision, store.findRevision(project, MemorySnapshot.Selection())?.number)
+        assertEquals(listOf(original.evidence), store.list(original.snapshot, atlas, 10))
+        val published = store.change(project, retract, actor)
+        assertEquals(original.snapshot.revision + 1, published.change.createdInRevision)
+        assertTrue(store.list(MemorySnapshot(project, published.change.createdInRevision), atlas, 10).isEmpty())
+    }
+
     private val usersRole = FrameDefinition.Role.Id("user")
     private val toolRole = FrameDefinition.Role.Id("tool")
 
@@ -388,7 +474,8 @@ class PostgresSemanticMemoryStoreTest {
         try {
             val source = dataSource(schema)
             source.connection.use { connection -> connection.createStatement().use { statement ->
-                for (file in listOf("V115__semantic_memory_entities.sql", "V116__semantic_memory_assertions.sql")) {
+                for (file in listOf("V115__semantic_memory_entities.sql", "V116__semantic_memory_assertions.sql",
+                    "V117__semantic_memory_assertion_changes.sql")) {
                     val migration = checkNotNull(javaClass.getResource("/db/migration/postgres/$file"))
                     statement.execute(migration.readText())
                 }

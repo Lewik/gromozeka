@@ -1797,6 +1797,23 @@ Assertion too large for one result is rejected before it is published. Manual
 memory input errors describe the problem without including raw names, aliases,
 query text, Source text, or invalid field values.
 
+`memory_assertion_change` targets one active `assertion_id`, not its `Frame`.
+Use `action: "revise"` with a `replacement` in the same format as
+`memory_assertion_record`, or `action: "retract"` with no replacement. A
+retraction can include `evidence` with a `source` and `anchor`. The revision
+records who applied the change; it does not establish the author's identity or
+whether the original claim was true. The result includes the change revision,
+and the replacement ID or retraction anchor when present. Repeating a
+retraction returns the original revision and does not replace its evidence.
+
+A correction publishes the replacement and the link to the target in the same
+transaction. A retraction adds no Assertion. Neither edits the target, its
+Source, or its Frame. `memory_assertion_list` stops returning the target at the
+change revision but keeps it in earlier snapshots and cursors. Independent
+Assertions remain visible. Retracting a replacement does not restore the
+original. A revised target cannot be changed again. Use the ID of an active
+replacement if one exists.
+
 Semantic records use a separate store from legacy memory. The legacy tools
 for runs, maintenance, embeddings, and AI-based reads and writes are not
 exposed through `/mcp`.

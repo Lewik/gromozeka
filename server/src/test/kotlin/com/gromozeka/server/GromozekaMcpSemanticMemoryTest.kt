@@ -94,7 +94,7 @@ class GromozekaMcpSemanticMemoryTest {
     }
 
     @Test
-    fun `assertion tools require project READ for list and WRITE for record`() = runBlocking<Unit> {
+    fun `assertion tools require project READ for list and WRITE for record and change`() = runBlocking<Unit> {
         val assertions = UnifiedMcpTestFixture.mock<AssertionRepository>()
         val (fixture, _) = fixture(assertions)
         Mockito.`when`(fixture.projects.requirePermission(fixture.user.id, fixture.project.id, ProjectPermission.WRITE))
@@ -105,7 +105,11 @@ class GromozekaMcpSemanticMemoryTest {
             "frame": {"id":"frame:existing"},
             "_grz": {"project_id":"${fixture.project.id.value}"}
         }""").isError)
-        Mockito.verify(fixture.projects).requirePermission(fixture.user.id, fixture.project.id, ProjectPermission.WRITE)
+        assertTrue(fixture.call(MEMORY_ASSERTION_CHANGE_TOOL_NAME, """{
+            "assertion_id":"assertion:target","action":"retract",
+            "_grz":{"project_id":"${fixture.project.id.value}"}
+        }""").isError)
+        Mockito.verify(fixture.projects, Mockito.times(2)).requirePermission(fixture.user.id, fixture.project.id, ProjectPermission.WRITE)
         Mockito.verifyNoInteractions(assertions)
 
         Mockito.clearInvocations(fixture.projects)
@@ -165,6 +169,29 @@ class GromozekaMcpSemanticMemoryTest {
         Mockito.verifyNoInteractions(assertions)
     }
 
+    @Test
+    fun `change input rejects mixed actions and keeps evidence out of errors`() = runBlocking<Unit> {
+        val assertions = UnifiedMcpTestFixture.mock<AssertionRepository>()
+        val (fixture, _) = fixture(assertions)
+        val hidden = "synthetic-withdrawal-note-not-for-logs"
+        val evidence = """{"source":{"content":"$hidden"},"anchor":{"quote":"$hidden"}}"""
+        val replacement = """{"source":{"content":"$hidden"},"anchor":{"quote":"$hidden"},"frame":{"id":"frame:test"}}"""
+        val cases = listOf(
+            InvalidInput(MEMORY_ASSERTION_CHANGE_TOOL_NAME,
+                """{"assertion_id":"assertion:target","action":"revise"}""", "Invalid replacement:"),
+            InvalidInput(MEMORY_ASSERTION_CHANGE_TOOL_NAME,
+                """{"assertion_id":"assertion:target","action":"revise","replacement":$replacement,"evidence":$evidence}""", "Invalid evidence:"),
+            InvalidInput(MEMORY_ASSERTION_CHANGE_TOOL_NAME,
+                """{"assertion_id":"assertion:target","action":"retract","replacement":$replacement}""", "Invalid replacement:"),
+            InvalidInput(MEMORY_ASSERTION_CHANGE_TOOL_NAME, """{
+                "assertion_id":"assertion:target","action":"retract",
+                "evidence":{"source":{"content":"$hidden","bad_field":true},"anchor":{"quote":"$hidden"}}
+            }""", "Invalid evidence.source:"),
+        )
+        assertSafeInputErrors(fixture, cases, hidden)
+        Mockito.verifyNoInteractions(assertions)
+    }
+
     private data class InvalidInput(val tool: String, val arguments: String, val expectedError: String)
 
     private suspend fun assertSafeInputErrors(fixture: UnifiedMcpTestFixture, cases: List<InvalidInput>, vararg hidden: String) {
@@ -206,7 +233,8 @@ class GromozekaMcpSemanticMemoryTest {
         val assertionService = AssertionApplicationService(assertions, revisions, fixture.projects)
         callbacks = listOf(MemoryEntityCreateToolCallback(service), MemoryEntityGetToolCallback(service),
             MemoryEntitySearchToolCallback(service), MemoryEntityRenameToolCallback(service),
-            MemoryAssertionRecordToolCallback(assertionService), MemoryAssertionListToolCallback(assertionService),
+            MemoryAssertionRecordToolCallback(assertionService), MemoryAssertionChangeToolCallback(assertionService),
+            MemoryAssertionListToolCallback(assertionService),
             mcpTestTool("memory_remember"), mcpTestTool("memory_maintenance"))
         return fixture to repository
     }
