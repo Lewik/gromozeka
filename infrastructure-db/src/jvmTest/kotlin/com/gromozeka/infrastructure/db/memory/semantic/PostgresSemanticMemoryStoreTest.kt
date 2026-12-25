@@ -449,6 +449,73 @@ class PostgresSemanticMemoryStoreTest {
         assertTrue(store.list(MemorySnapshot(project, published.change.createdInRevision), atlas, 10).isEmpty())
     }
 
+    @Test
+    fun `Undo of a rename reopens the previous version and never reuses the removed snapshot`() = withDatabase { source ->
+        val firstAt = Instant.parse("2026-01-01T10:00:00Z")
+        val renamedAt = firstAt + 10.seconds
+        val undoneAt = firstAt + 20.seconds
+        val original = PostgresSemanticMemoryStore(source, fixedClock(firstAt)).create(project, atlas, "Atlas", setOf("Orion"), actor)
+        val store = PostgresSemanticMemoryStore(source, fixedClock(renamedAt))
+        val renamed = store.rename(project, atlas, "Orion", actor)
+        store.create(otherProject, atlas, "Other Atlas", emptySet(), actor)
+        val other = store.rename(otherProject, atlas, "Other Orion", actor)
+        assertFailsWith<IllegalArgumentException> { store.undo(original.snapshot, actor) }
+        assertEquals(renamed.entity, store.find(renamed.snapshot, atlas))
+
+        val writer = PostgresSemanticMemoryStore(source, fixedClock(undoneAt))
+        val undone = writer.undo(renamed.snapshot, agent)
+        assertEquals(renamed.snapshot.revision, undone.undoneRevision)
+        assertEquals(original.snapshot, undone.snapshot)
+        assertEquals(original.entity, store.find(undone.snapshot, atlas))
+        assertEquals(other.entity, store.find(other.snapshot, atlas))
+        assertEquals(original.snapshot.revision, store.findRevision(project, MemorySnapshot.Selection())?.number)
+        assertEquals(original.snapshot.revision, store.findRevision(project, MemorySnapshot.Selection(knownAt = firstAt))?.number)
+        assertEquals(original.snapshot.revision, store.findRevision(project, MemorySnapshot.Selection(knownAt = undoneAt))?.number)
+        assertFailsWith<IllegalArgumentException> { store.find(renamed.snapshot, atlas) }
+        assertFailsWith<IllegalArgumentException> { store.findRevision(project, MemorySnapshot.Selection(revision = renamed.snapshot.revision)) }
+        assertFailsWith<IllegalArgumentException> { store.findRevision(project, MemorySnapshot.Selection(knownAt = undoneAt - 1.nanoseconds)) }
+        assertFailsWith<IllegalArgumentException> { store.undo(renamed.snapshot, actor) }
+
+        val later = store.rename(project, atlas, "Vega", actor)
+        assertEquals(renamed.snapshot.revision + 1, later.snapshot.revision)
+        assertEquals(listOf(later.entity), store.search(later.snapshot, "Vega", 10).map { it.entity })
+        assertEquals(undoneAt, store.findRevision(project, MemorySnapshot.Selection(revision = later.snapshot.revision))?.recordedAt)
+        assertFailsWith<IllegalArgumentException> { store.find(renamed.snapshot, atlas) }
+    }
+
+    @Test
+    fun `Undo removes all records created in the revision and a failed Undo changes nothing`() = withDatabase { source ->
+        val store = PostgresSemanticMemoryStore(source)
+        val postgres = Entity.Id("entity:postgres")
+        val first = store.create(project, atlas, "Atlas", emptySet(), actor)
+        val head = store.create(project, postgres, "PostgreSQL", emptySet(), actor)
+        val mistake = store.record(project, recording(postgres), actor)
+        val failing = PostgresSemanticMemoryStore(source.beforeCommit { error("Synthetic Undo commit failure") }, Clock.System)
+        val failure = assertFailsWith<IllegalStateException> { failing.undo(mistake.snapshot, actor) }
+        assertEquals("Synthetic Undo commit failure", failure.message)
+        assertEquals(listOf(mistake.evidence), store.list(mistake.snapshot, atlas, 10))
+        assertEquals(mistake.snapshot.revision, store.findRevision(project, MemorySnapshot.Selection())?.number)
+
+        assertEquals(head.snapshot, store.undo(mistake.snapshot, actor).snapshot)
+        assertTrue(store.list(head.snapshot, atlas, 10).isEmpty())
+        source.connection.use { connection ->
+            for (table in listOf("sources", "frame_definitions", "frame_definition_roles", "frames", "frame_role_values", "assertions")) {
+                connection.createStatement().use { statement ->
+                    statement.executeQuery("SELECT count(*) FROM semantic_memory_$table").use { rows ->
+                        assertTrue(rows.next())
+                        assertEquals(0, rows.getInt(1), table)
+                    }
+                }
+            }
+        }
+        assertEquals(first.snapshot, store.undo(head.snapshot, actor).snapshot)
+        assertEquals(first.entity, store.find(first.snapshot, atlas))
+        assertNull(store.find(first.snapshot, postgres))
+        assertEquals(MemorySnapshot(project, 0), store.undo(first.snapshot, actor).snapshot)
+        assertNull(store.findRevision(project, MemorySnapshot.Selection()))
+        assertEquals(mistake.snapshot.revision + 1, store.create(project, atlas, "Atlas", emptySet(), actor).snapshot.revision)
+    }
+
     private val usersRole = FrameDefinition.Role.Id("user")
     private val toolRole = FrameDefinition.Role.Id("tool")
 
@@ -475,7 +542,7 @@ class PostgresSemanticMemoryStoreTest {
             val source = dataSource(schema)
             source.connection.use { connection -> connection.createStatement().use { statement ->
                 for (file in listOf("V115__semantic_memory_entities.sql", "V116__semantic_memory_assertions.sql",
-                    "V117__semantic_memory_assertion_changes.sql")) {
+                    "V117__semantic_memory_assertion_changes.sql", "V118__semantic_memory_revision_undos.sql")) {
                     val migration = checkNotNull(javaClass.getResource("/db/migration/postgres/$file"))
                     statement.execute(migration.readText())
                 }

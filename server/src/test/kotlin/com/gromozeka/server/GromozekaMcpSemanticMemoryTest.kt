@@ -9,6 +9,7 @@ import com.gromozeka.application.service.memory.*
 import com.gromozeka.application.service.memory.semantic.AssertionApplicationService
 import com.gromozeka.application.service.memory.semantic.EntityApplicationService
 import com.gromozeka.application.service.memory.semantic.MemoryRevisionService
+import com.gromozeka.application.service.memory.semantic.MemoryRevisionUndoService
 import com.gromozeka.domain.model.AuthenticatedUser
 import com.gromozeka.domain.model.ProjectPermission
 import com.gromozeka.domain.model.UserSession
@@ -222,8 +223,37 @@ class GromozekaMcpSemanticMemoryTest {
         }
     }
 
+    @Test
+    fun `Undo is directly callable with WRITE and is described as destructive and irreversible`() = runBlocking<Unit> {
+        val undo = UnifiedMcpTestFixture.mock<MemoryRevisionUndoRepository>()
+        val (fixture, _) = fixture(undo = undo)
+        val tool = fixture.service.list(fixture.caller).single { it.name == MEMORY_REVISION_UNDO_TOOL_NAME }
+        assertEquals(true, tool.annotations?.destructiveHint)
+        assertContains(tool.description, "There is no redo")
+        assertContains(tool.description, "the user directly asks")
+        assertContains(tool.description, "Never call it on your own initiative")
+
+        val input = """{"expected_revision":7,"_grz":{"project_id":"${fixture.project.id.value}"}}"""
+        assertTrue(fixture.call(MEMORY_REVISION_UNDO_TOOL_NAME, input.replace("\"expected_revision\":7", "\"expected_revision\":\"7\"")).isError)
+        Mockito.`when`(fixture.projects.requirePermission(fixture.user.id, fixture.project.id, ProjectPermission.WRITE))
+            .thenThrow(ProjectAccessDeniedException())
+        assertTrue(fixture.call(MEMORY_REVISION_UNDO_TOOL_NAME, input).isError)
+        Mockito.verifyNoInteractions(undo)
+
+        Mockito.doReturn(null).`when`(fixture.projects).requirePermission(fixture.user.id, fixture.project.id, ProjectPermission.WRITE)
+        val namespace = MemoryNamespace.forProject(fixture.project.id)
+        val expected = MemorySnapshot(namespace, 7)
+        val actor = MemoryRevision.Actor(fixture.user.id)
+        Mockito.`when`(undo.undo(expected, actor)).thenReturn(MemoryRevision.UndoResult(7, MemorySnapshot(namespace, 6)))
+        val result = fixture.call(MEMORY_REVISION_UNDO_TOOL_NAME, input)
+        assertFalse(result.isError, result.renderText())
+        assertEquals(JsonPrimitive(6), result.structuredContent?.get("revision"))
+        Mockito.verify(undo).undo(expected, actor)
+    }
+
     private suspend fun fixture(
         assertions: AssertionRepository = UnifiedMcpTestFixture.mock(),
+        undo: MemoryRevisionUndoRepository = UnifiedMcpTestFixture.mock(),
     ): Pair<UnifiedMcpTestFixture, EntityRepository> {
         var callbacks = emptyList<AiToolCallback>()
         val fixture = UnifiedMcpTestFixture(object : AiToolProvider { override fun getTools() = callbacks }).initialize()
@@ -235,6 +265,7 @@ class GromozekaMcpSemanticMemoryTest {
             MemoryEntitySearchToolCallback(service), MemoryEntityRenameToolCallback(service),
             MemoryAssertionRecordToolCallback(assertionService), MemoryAssertionChangeToolCallback(assertionService),
             MemoryAssertionListToolCallback(assertionService),
+            MemoryRevisionUndoToolCallback(MemoryRevisionUndoService(undo, fixture.projects)),
             mcpTestTool("memory_remember"), mcpTestTool("memory_maintenance"))
         return fixture to repository
     }

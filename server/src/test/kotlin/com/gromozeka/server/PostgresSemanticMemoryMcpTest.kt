@@ -7,6 +7,7 @@ import com.gromozeka.application.service.memory.MEMORY_ASSERTION_RECORD_TOOL_NAM
 import com.gromozeka.application.service.memory.MEMORY_ENTITY_CREATE_TOOL_NAME
 import com.gromozeka.application.service.memory.MEMORY_ENTITY_GET_TOOL_NAME
 import com.gromozeka.application.service.memory.MEMORY_ENTITY_SEARCH_TOOL_NAME
+import com.gromozeka.application.service.memory.MEMORY_REVISION_UNDO_TOOL_NAME
 import com.gromozeka.domain.model.Conversation
 import com.gromozeka.domain.model.Conversation.Message.ContentItem
 import com.gromozeka.domain.model.Project
@@ -129,6 +130,42 @@ class PostgresSemanticMemoryMcpTest {
         assertEquals(JsonPrimitive(oldRevision), restOfOldPage["revision"])
         assertEquals(initial, restOfOldPage.getValue("assertions").jsonArray.single())
         assertEquals(retraction["revision"], api.page(atlas).body["revision"])
+    }
+
+    @Test
+    fun `Undo of a mistaken correction restores its target and invalidates only the undone snapshot`() = withGateway { api, _, _ ->
+        val atlas = api.createEntity("Atlas")
+        val postgres = api.createEntity("PostgreSQL")
+        val sqlite = api.createEntity("SQLite")
+        val original = api.recordSource(atlas, postgres, "Atlas uses PostgreSQL.").getValue("evidence").jsonObject
+        val originalId = original.record("assertion", "id")
+        val independent = api.recordSource(atlas, postgres, "Atlas runs on PostgreSQL.", original.record("frame", "id"))
+        val previous = independent.getValue("revision").jsonPrimitive.long
+        val earlier = api.list(atlas, previous)
+        val mistaken = api.success(MEMORY_ASSERTION_CHANGE_TOOL_NAME, """{
+            "assertion_id":$originalId,"action":"revise",
+            "replacement":{"source":{"content":"Atlas uses SQLite."},"anchor":{"quote":"Atlas uses SQLite."},
+                "frame":{"definition":{"id":${original.record("definition", "id")}},"role_values":{"user":[$atlas],"tool":[$sqlite]}}}
+        }""")
+        val revision = mistaken.getValue("revision").jsonPrimitive.long
+        val oldPage = api.success(MEMORY_ASSERTION_LIST_TOOL_NAME, """{"entity_id":$atlas,"limit":1}""")
+        val invalidatedCursor = oldPage.getValue("next_cursor").jsonObject
+        val undone = api.success(MEMORY_REVISION_UNDO_TOOL_NAME, """{"expected_revision":$revision}""")
+        assertEquals(JsonPrimitive(revision), undone["undone_revision"])
+        assertEquals(JsonPrimitive(previous), undone["revision"])
+        assertEquals(earlier, api.list(atlas))
+        assertTrue(api.list(sqlite).isEmpty())
+        for (input in listOf(api.listInput(atlas, revision = revision), api.listInput(atlas, cursor = invalidatedCursor))) {
+            val failure = api.call(MEMORY_ASSERTION_LIST_TOOL_NAME, input)
+            assertTrue(failure.getValue("isError").jsonPrimitive.boolean)
+            assertContains(failure.getValue("content").jsonArray.single().jsonObject.getValue("text").jsonPrimitive.content,
+                "permanently removed by Undo")
+        }
+        val later = api.recordSource(atlas, postgres, "The upgrade guide confirms the PostgreSQL dependency.", original.record("frame", "id"))
+        assertEquals(JsonPrimitive(revision + 1), later["revision"])
+        assertTrue(api.call(MEMORY_REVISION_UNDO_TOOL_NAME, """{"expected_revision":$revision}""").getValue("isError").jsonPrimitive.boolean)
+        assertEquals(later["revision"], api.page(atlas).body["revision"])
+        assertEquals(earlier, api.list(atlas, previous))
     }
 
     @Test

@@ -28,6 +28,7 @@ internal val semanticMemoryAssertionToolNames = setOf(
 
 val semanticMemoryToolNames = setOf(
     MEMORY_ENTITY_CREATE_TOOL_NAME, MEMORY_ENTITY_GET_TOOL_NAME, MEMORY_ENTITY_SEARCH_TOOL_NAME, MEMORY_ENTITY_RENAME_TOOL_NAME,
+    MEMORY_REVISION_UNDO_TOOL_NAME,
 ) + semanticMemoryAssertionToolNames
 
 abstract class SemanticMemoryToolCallback : AiToolCallback {

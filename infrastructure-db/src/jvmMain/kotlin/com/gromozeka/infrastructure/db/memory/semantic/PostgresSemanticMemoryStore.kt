@@ -1,7 +1,5 @@
 package com.gromozeka.infrastructure.db.memory.semantic
 
-import com.gromozeka.domain.model.AgentDefinition
-import com.gromozeka.domain.model.User
 import com.gromozeka.domain.model.memory.MemoryNamespace
 import com.gromozeka.domain.model.memory.semantic.Assertion
 import com.gromozeka.domain.model.memory.semantic.AssertionRepository
@@ -10,6 +8,7 @@ import com.gromozeka.domain.model.memory.semantic.EntityRepository
 import com.gromozeka.domain.model.memory.semantic.EntitySearchHit
 import com.gromozeka.domain.model.memory.semantic.MemoryRevision
 import com.gromozeka.domain.model.memory.semantic.MemoryRevisionRepository
+import com.gromozeka.domain.model.memory.semantic.MemoryRevisionUndoRepository
 import com.gromozeka.domain.model.memory.semantic.MemorySnapshot
 import com.gromozeka.domain.model.memory.semantic.entityNameKey
 import java.sql.Connection
@@ -19,6 +18,7 @@ import javax.sql.DataSource
 import kotlin.time.Clock
 import kotlin.time.Instant
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.springframework.beans.factory.annotation.Autowired
@@ -28,7 +28,7 @@ import org.springframework.stereotype.Service
 class PostgresSemanticMemoryStore internal constructor(
     private val dataSource: DataSource,
     private val clock: Clock,
-) : EntityRepository, AssertionRepository, MemoryRevisionRepository {
+) : EntityRepository, AssertionRepository, MemoryRevisionRepository, MemoryRevisionUndoRepository {
     @Autowired
     constructor(dataSource: DataSource) : this(dataSource, Clock.System)
 
@@ -38,10 +38,12 @@ class PostgresSemanticMemoryStore internal constructor(
         canonicalName: String,
         aliases: Set<String>,
         actor: MemoryRevision.Actor,
-    ): EntityRepository.WriteResult = write(namespace) { head ->
-        val number = nextRevision(head)
+    ): EntityRepository.WriteResult = write(namespace) {
+        val revisions = PostgresSemanticRevisions(this, namespace)
+        val revision = revisions.next(clock.now(), actor)
+        val number = revision.number
         val version = Entity.Version(namespace, id, canonicalName, aliases, fromRevision = number)
-        publishRevision(namespace, number, head?.recordedAt, actor)
+        revisions.publish(revision)
         prepareStatement("""
             INSERT INTO semantic_memory_entities (namespace, entity_id, created_in_revision) VALUES (?, ?, ?)
         """.trimIndent()).use { statement ->
@@ -65,12 +67,14 @@ class PostgresSemanticMemoryStore internal constructor(
         if (current.canonicalName == canonicalName) {
             return@write EntityRepository.WriteResult(snapshot, current, changed = false)
         }
-        val number = nextRevision(head)
+        val revisions = PostgresSemanticRevisions(this, namespace)
+        val revision = revisions.next(clock.now(), actor)
+        val number = revision.number
         val newNameKey = canonicalName.entityNameKey()
         val aliases = current.aliases.filterNot { it.entityNameKey() == newNameKey }.toSet()
         val version = Entity.Version(namespace, id, canonicalName, aliases, fromRevision = number)
 
-        publishRevision(namespace, number, head?.recordedAt, actor)
+        revisions.publish(revision)
         prepareStatement("""
             UPDATE semantic_memory_entity_versions SET to_revision = ?
             WHERE namespace = ? AND entity_id = ? AND from_revision = ? AND to_revision IS NULL
@@ -92,11 +96,13 @@ class PostgresSemanticMemoryStore internal constructor(
         validateEvidence: (Assertion.Evidence) -> Unit,
     ): AssertionRepository.WriteResult = write(namespace) { head ->
         val current = MemorySnapshot(namespace, head?.number ?: 0)
-        val snapshot = MemorySnapshot(namespace, nextRevision(head))
+        val revisions = PostgresSemanticRevisions(this, namespace)
+        val revision = revisions.next(clock.now(), actor)
+        val snapshot = MemorySnapshot(namespace, revision.number)
         val records = PostgresSemanticAssertionRecords(this)
         val evidence = records.prepare(current, snapshot.revision, recording)
         validateEvidence(evidence)
-        publishRevision(namespace, snapshot.revision, head?.recordedAt, actor)
+        revisions.publish(revision)
         records.insert(evidence)
         AssertionRepository.WriteResult(snapshot, evidence)
     }
@@ -115,7 +121,9 @@ class PostgresSemanticMemoryStore internal constructor(
             }
             throw IllegalArgumentException("Assertion is no longer active in this memory bank")
         }
-        val revision = nextRevision(head)
+        val revisions = PostgresSemanticRevisions(this, namespace)
+        val publication = revisions.next(clock.now(), actor)
+        val revision = publication.number
         val replacement = (request as? AssertionRepository.ChangeRequest.Revise)?.let {
             records.prepare(current, revision, it.replacement).also(validateEvidence)
         }
@@ -126,55 +134,80 @@ class PostgresSemanticMemoryStore internal constructor(
             namespace, request.targetAssertionId, revision,
             replacementAssertionId = replacement?.assertion?.id, sourceAnchor = excerpt?.anchor,
         )
-        publishRevision(namespace, revision, head?.recordedAt, actor)
+        revisions.publish(publication)
         replacement?.let(records::insert)
         records.insertChange(change, excerpt)
         AssertionRepository.ChangeResult(change, applied = true)
     }
+
+    override suspend fun undo(expected: MemorySnapshot, actor: MemoryRevision.Actor): MemoryRevision.UndoResult =
+        write(expected.namespace) { head ->
+            require(expected.revision > 0 && head?.number == expected.revision) {
+                "Undo requires the current live revision of this memory bank"
+            }
+            val revisions = PostgresSemanticRevisions(this, expected.namespace)
+            removeRevisionContents(expected)
+            revisions.markUndone(expected, clock.now(), actor)
+            val current = revisions.find(MemorySnapshot.Selection())?.number ?: 0
+            MemoryRevision.UndoResult(expected.revision, MemorySnapshot(expected.namespace, current))
+        }
 
     override suspend fun list(
         snapshot: MemorySnapshot,
         entityId: Entity.Id,
         limit: Int,
         after: AssertionRepository.Position?,
-    ): List<Assertion.Evidence> = withContext(Dispatchers.IO) {
-        dataSource.connection.use { PostgresSemanticAssertionRecords(it).list(snapshot, entityId, limit, after) }
-    }
+    ): List<Assertion.Evidence> = read(snapshot) { PostgresSemanticAssertionRecords(this).list(snapshot, entityId, limit, after) }
 
     override suspend fun findRevision(namespace: MemoryNamespace, selection: MemorySnapshot.Selection): MemoryRevision? =
-        withContext(Dispatchers.IO) { dataSource.connection.use { it.selectRevision(namespace, selection) } }
+        withContext(Dispatchers.IO) { dataSource.connection.use { PostgresSemanticRevisions(it, namespace).find(selection) } }
 
-    override suspend fun find(snapshot: MemorySnapshot, id: Entity.Id): Entity.State? =
-        withContext(Dispatchers.IO) { dataSource.connection.use { it.findEntity(snapshot, id) } }
+    override suspend fun find(snapshot: MemorySnapshot, id: Entity.Id): Entity.State? = read(snapshot) { findEntity(snapshot, id) }
 
-    override suspend fun search(snapshot: MemorySnapshot, query: String, limit: Int): List<EntitySearchHit> =
-        withContext(Dispatchers.IO) {
-            dataSource.connection.use { connection ->
-                connection.prepareStatement(SEARCH_SQL).use { statement ->
-                    statement.setString(1, snapshot.namespace.value)
-                    statement.setLong(2, snapshot.revision)
-                    statement.setString(3, query.entityNameKey())
-                    statement.setInt(4, limit)
-                    statement.executeQuery().use { rows ->
-                        buildList { while (rows.next()) add(EntitySearchHit(rows.toEntity(), rows.toMatch())) }
-                    }
-                }
+    override suspend fun search(snapshot: MemorySnapshot, query: String, limit: Int): List<EntitySearchHit> = read(snapshot) {
+        prepareStatement(SEARCH_SQL).use { statement ->
+            statement.setString(1, snapshot.namespace.value)
+            statement.setLong(2, snapshot.revision)
+            statement.setString(3, query.entityNameKey())
+            statement.setInt(4, limit)
+            statement.executeQuery().use { rows ->
+                buildList { while (rows.next()) add(EntitySearchHit(rows.toEntity(), rows.toMatch())) }
             }
+        }
+    }
+
+    private suspend fun <T> read(snapshot: MemorySnapshot, operation: Connection.() -> T): T =
+        transaction(Connection.TRANSACTION_REPEATABLE_READ, readOnly = true) { connection ->
+            // Check availability and read the records in the same database snapshot as an Undo can remove them.
+            if (snapshot.revision > 0) {
+                val selected = PostgresSemanticRevisions(connection, snapshot.namespace)
+                    .find(MemorySnapshot.Selection(revision = snapshot.revision))
+                require(selected != null) { "Memory revision does not exist in this bank" }
+            }
+            connection.operation()
         }
 
     private suspend fun <T> write(namespace: MemoryNamespace, operation: Connection.(MemoryRevision?) -> T): T =
+        transaction(Connection.TRANSACTION_READ_COMMITTED, readOnly = false) { connection ->
+            // A writer waiting for the bank lock must read the head after the preceding writer commits.
+            connection.prepareStatement("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))").use { statement ->
+                statement.setString(1, "semantic-memory:${namespace.value}")
+                statement.executeQuery().use { check(it.next()) }
+            }
+            currentCoroutineContext().ensureActive()
+            val head = PostgresSemanticRevisions(connection, namespace).find(MemorySnapshot.Selection())
+            connection.operation(head)
+        }
+
+    private suspend fun <T> transaction(isolation: Int, readOnly: Boolean, operation: suspend (Connection) -> T): T =
         withContext(Dispatchers.IO) {
             dataSource.connection.use { connection ->
-                // A writer waiting for the bank lock must read the head after the preceding writer commits.
-                connection.transactionIsolation = Connection.TRANSACTION_READ_COMMITTED
+                connection.transactionIsolation = isolation
+                connection.isReadOnly = readOnly
                 connection.autoCommit = false
                 try {
-                    connection.prepareStatement("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))").use { statement ->
-                        statement.setString(1, "semantic-memory:${namespace.value}")
-                        statement.executeQuery().use { check(it.next()) }
-                    }
                     ensureActive()
-                    val result = connection.operation(connection.selectRevision(namespace, MemorySnapshot.Selection()))
+                    val result = operation(connection)
                     ensureActive()
                     connection.commit()
                     result
@@ -188,47 +221,6 @@ class PostgresSemanticMemoryStore internal constructor(
                 }
             }
         }
-
-    private fun Connection.selectRevision(namespace: MemoryNamespace, selection: MemorySnapshot.Selection): MemoryRevision? {
-        val condition = when {
-            selection.revision != null -> "AND number = ?"
-            selection.knownAt != null -> "AND recorded_at <= ?"
-            else -> ""
-        }
-        val order = if (selection.knownAt == null) "number DESC" else "recorded_at DESC, number DESC"
-        return prepareStatement("""
-            SELECT namespace, number, recorded_at, actor_user_id, agent_definition_id
-            FROM semantic_memory_revisions WHERE namespace = ? $condition
-            ORDER BY $order LIMIT 1
-        """.trimIndent()).use { statement ->
-            statement.setString(1, namespace.value)
-            selection.revision?.let { statement.setLong(2, it) }
-            selection.knownAt?.let { statement.setTimestamp(2, it.floorToSqlTimestamp()) }
-            statement.executeQuery().use { rows -> if (rows.next()) rows.toRevision() else null }
-        }
-    }
-
-    private fun Connection.publishRevision(
-        namespace: MemoryNamespace,
-        number: Long,
-        previousRecordedAt: Instant?,
-        actor: MemoryRevision.Actor,
-    ) {
-        val now = clock.now()
-        // Keep the revision timeline nondecreasing if the server clock moves backward.
-        val recordedAt = previousRecordedAt?.let { maxOf(it, now) } ?: now
-        prepareStatement("""
-            INSERT INTO semantic_memory_revisions (namespace, number, recorded_at, actor_user_id, agent_definition_id)
-            VALUES (?, ?, ?, ?, ?)
-        """.trimIndent()).use { statement ->
-            statement.setString(1, namespace.value)
-            statement.setLong(2, number)
-            statement.setTimestamp(3, recordedAt.floorToSqlTimestamp())
-            statement.setString(4, actor.userId.value)
-            statement.setString(5, actor.agentDefinitionId?.value)
-            check(statement.executeUpdate() == 1) { "Memory publication must insert one revision" }
-        }
-    }
 
     private fun Connection.insertVersion(version: Entity.Version) {
         prepareStatement("""
@@ -267,14 +259,6 @@ class PostgresSemanticMemoryStore internal constructor(
             }
         }
 
-    private fun ResultSet.toRevision() = MemoryRevision(
-        namespace = MemoryNamespace(getString("namespace")),
-        number = getLong("number"),
-        recordedAt = getTimestamp("recorded_at").toKotlinInstant(),
-        actorUserId = User.Id(getString("actor_user_id")),
-        agentDefinitionId = getString("agent_definition_id")?.let(AgentDefinition::Id),
-    )
-
     private fun ResultSet.toEntity() = Entity.State(
         entity = Entity(MemoryNamespace(getString("namespace")), Entity.Id(getString("entity_id")), getLong("created_in_revision")),
         canonicalName = getString("canonical_name"),
@@ -290,8 +274,6 @@ class PostgresSemanticMemoryStore internal constructor(
         4 -> EntitySearchHit.Match.SUBSTRING
         else -> error("Unknown Entity search rank")
     }
-
-    private fun nextRevision(head: MemoryRevision?): Long = Math.addExact(head?.number ?: 0, 1)
 
     private companion object {
         const val SEARCH_SQL = """

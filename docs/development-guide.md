@@ -1814,6 +1814,20 @@ Assertions remain visible. Retracting a replacement does not restore the
 original. A revised target cannot be changed again. Use the ID of an active
 replacement if one exists.
 
+`memory_revision_undo` is a destructive emergency tool, not a way to revise or
+retract an Assertion. The agent must never call it on its own initiative. Use
+it only when the user directly asks to undo a mistaken write. The tool is
+available to agents under normal project `WRITE` permission; the agent follows
+this calling rule without a separate Runtime approval step.
+
+Pass `expected_revision` for the revision to remove. If it is not the current
+live revision, the call fails without removing anything. Undo removes the revision's effects in
+one transaction and returns the remaining live revision (or `0`). There is no
+redo. The removed revision number is reserved and never reused. Reads by that
+revision or its cursors fail, as do `known_at` reads whose selected snapshot
+was removed. `known_at` at or after Undo can select the preceding live
+revision. Undo removes records from the memory bank, not from logs or backups.
+
 Semantic records use a separate store from legacy memory. The legacy tools
 for runs, maintenance, embeddings, and AI-based reads and writes are not
 exposed through `/mcp`.
