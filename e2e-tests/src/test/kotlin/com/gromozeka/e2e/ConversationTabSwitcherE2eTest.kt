@@ -30,6 +30,19 @@ import kotlin.test.assertTrue
 
 class ConversationTabSwitcherE2eTest {
     @Test
+    fun switchesWithoutClickingInsideTheWindow() =
+        runGromozekaUiTest("conversation-tab-switcher-initial-focus", isolatedServer = true) { client ->
+            val (previous, current) = client.openConversations(count = 2)
+            val app = client.components.appViewModel
+            assertEquals(current.id, app.tabState.value.currentTab?.conversationId)
+
+            openSwitcher()
+            row(previous).assertIsSelected()
+            closeSwitcher()
+            waitUntil { app.tabState.value.currentTab?.conversationId == previous.id }
+        }
+
+    @Test
     fun switchesByRecencyFromTheComposerWithoutChangingSelectionDuringPreview() =
         runGromozekaUiTest("conversation-tab-switcher", viewportWidth = 1050, viewportHeight = 680, isolatedServer = true) { client ->
             val tabs = client.openConversations()

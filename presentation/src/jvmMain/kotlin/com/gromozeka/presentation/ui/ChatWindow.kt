@@ -67,7 +67,6 @@ fun ApplicationScope.ChatWindow(
     Window(
         state = windowState,
         visible = visible,
-        // The window also sees the gesture when no child (such as the composer) has focus.
         onPreviewKeyEvent = { event -> visible && tabSwitcher?.windowPreview?.invoke(event) == true },
         alwaysOnTop = windowSettings.alwaysOnTop,
         onCloseRequest = {
@@ -111,10 +110,7 @@ fun ApplicationScope.ChatWindow(
             )
         }
         LaunchedEffect(visible) {
-            if (visible) {
-                window.toFront()
-                window.requestFocus()
-            }
+            if (visible) window.toFront()
         }
         Box(
             modifier = Modifier

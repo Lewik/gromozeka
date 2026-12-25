@@ -41,7 +41,10 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusTarget
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
@@ -262,6 +265,10 @@ fun GromozekaAppContent(
     }
     val windowInfo = LocalWindowInfo.current
     val isWindowFocused = windowInfo.isWindowFocused
+    val desktopFocusRequester = remember(clientPlatform) {
+        if (clientPlatform == ClientPlatform.DESKTOP) FocusRequester() else null
+    }
+    var contentHasFocus by remember { mutableStateOf(false) }
     val reportsComposeWindowFocus =
         clientPlatform != ClientPlatform.WEB_DESKTOP &&
             clientPlatform != ClientPlatform.WEB_TOUCH
@@ -282,7 +289,8 @@ fun GromozekaAppContent(
         }
     }
 
-    LaunchedEffect(isWindowFocused, reportsComposeWindowFocus) {
+    LaunchedEffect(isWindowFocused, reportsComposeWindowFocus, desktopFocusRequester) {
+        if (isWindowFocused && !contentHasFocus) desktopFocusRequester?.requestFocus()
         appComponents.appViewModel.reportWindowFocus(isWindowFocused)
         appComponents.turnCompletionNotificationService.reportWindowFocus(isWindowFocused)
         if (reportsComposeWindowFocus && isWindowFocused) {
@@ -423,6 +431,9 @@ fun GromozekaAppContent(
                 .then(if (tabSwitcher != null && windowTabSwitcher == null) {
                     Modifier.onPreviewKeyEvent { tabSwitcherKeyHandler(it) }
                 } else Modifier)
+                .then(desktopFocusRequester?.let { requester ->
+                    Modifier.focusRequester(requester).onFocusChanged { contentHasFocus = it.hasFocus }
+                } ?: Modifier)
                 .focusTarget()
                 .pointerInput(appComponents.clientPresentationService) {
                     awaitEachGesture {
