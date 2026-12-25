@@ -7,6 +7,16 @@ import com.gromozeka.domain.model.KeyboardShortcutKey
 import com.gromozeka.domain.model.KeyboardShortcutModifier
 import java.awt.event.KeyEvent as AwtKeyEvent
 
+internal actual val desktopConversationTabModifier: KeyboardShortcutModifier?
+    get() = conversationTabModifierForOs(System.getProperty("os.name"))
+
+internal fun conversationTabModifierForOs(osName: String): KeyboardShortcutModifier? = when {
+    osName.startsWith("Mac", ignoreCase = true) -> KeyboardShortcutModifier.ALT
+    osName.startsWith("Windows", ignoreCase = true) || osName.equals("Linux", ignoreCase = true) ->
+        KeyboardShortcutModifier.CONTROL
+    else -> null
+}
+
 internal actual fun KeyEvent.platformKeyboardShortcutKey(): KeyboardShortcutKey? = when (key.keyCode.toInt()) {
     AwtKeyEvent.VK_F13 -> KeyboardShortcutKey.F13
     AwtKeyEvent.VK_F14 -> KeyboardShortcutKey.F14

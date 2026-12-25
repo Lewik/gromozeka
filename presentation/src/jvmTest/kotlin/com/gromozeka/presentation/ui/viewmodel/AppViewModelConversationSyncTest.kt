@@ -1,5 +1,7 @@
 package com.gromozeka.presentation.ui.viewmodel
 
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
 import com.gromozeka.domain.model.*
 import com.gromozeka.domain.service.ConversationDomainService
 import com.gromozeka.domain.service.ConversationTabLayoutService
@@ -8,9 +10,13 @@ import com.gromozeka.presentation.services.NoOpAttachmentAcquisitionController
 import com.gromozeka.presentation.services.NoOpTurnCompletionNotificationSink
 import com.gromozeka.presentation.services.TurnCompletionNotificationService
 import com.gromozeka.presentation.services.translation.data.Translation
+import com.gromozeka.presentation.ui.ConversationTabSwitcher
+import com.gromozeka.presentation.ui.conversationTabModifierForOs
 import java.lang.reflect.Proxy
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.test.assertFailsWith
 import kotlin.time.Instant
@@ -185,6 +191,103 @@ class AppViewModelConversationSyncTest {
         assertEquals(listOf(second.id, third.id, first.id), fixture.app.tabState.value.tabs.map { it.conversationId })
         assertEquals(0, fixture.app.tabState.value.currentTabIndex)
         assertEquals(second.id, fixture.app.tabState.value.currentTab?.conversationId)
+    }
+
+    @Test
+    fun conversationSwitchOrderFollowsSelectionAndSelectsOnlyStillOpenIds() = runTest {
+        val fixture = Fixture(backgroundScope)
+        val first = fixture.add("one", "project-a")
+        val second = fixture.add("two", "project-a")
+        val third = fixture.add("three", "project-a")
+        fixture.open(first); fixture.open(second); fixture.open(third)
+        val app = fixture.app
+        app.selectTab(0)
+        assertEquals(listOf(first.id, third.id, second.id), app.tabState.value.conversationSwitchOrder())
+
+        app.applyConversationTabLayout(ConversationTabLayout(listOf(second.id, first.id, third.id), revision = 4))
+        assertEquals(listOf(first.id, third.id, second.id), app.tabState.value.conversationSwitchOrder())
+        app.selectOpenConversation(third.id, previous = first.id)
+        assertEquals(third.id, app.tabState.value.currentTab?.conversationId)
+        assertEquals(listOf(third.id, first.id, second.id), app.tabState.value.conversationSwitchOrder())
+
+        app.applyConversationTabLayout(ConversationTabLayout(listOf(second.id, third.id), revision = 5))
+        app.selectOpenConversation(first.id, previous = third.id)
+        app.selectOpenConversation(second.id, previous = first.id)
+        assertEquals(third.id, app.tabState.value.currentTab?.conversationId)
+        assertEquals(listOf(third.id, second.id), app.tabState.value.conversationSwitchOrder())
+        assertEquals(listOf(second.id, third.id), app.tabState.value.tabs.map { it.conversationId })
+    }
+
+    @Test
+    fun desktopTabGestureFreezesCandidatesDespiteChangesToTheOpenLayout() = runTest {
+        val fixture = Fixture(backgroundScope)
+        val first = fixture.add("one", "project-a")
+        val second = fixture.add("two", "project-a")
+        val third = fixture.add("three", "project-a")
+        val fourth = fixture.add("four", "project-a")
+        fixture.open(first)
+        val app = fixture.app
+        for (tab in listOf(second, third)) app.createTab(tab.projectId, conversationId = tab.id, setAsCurrent = false)
+        val switcher = ConversationTabSwitcher(KeyboardShortcutModifier.CONTROL)
+        val selections = mutableListOf<Conversation.Id>()
+        fun tabs() = app.tabState.value
+        fun tab(type: KeyEventType) = switcher.handleKey(Key.Tab, type, setOf(KeyboardShortcutModifier.CONTROL),
+            tabs(), enabled = true, reserved = emptySet()) { id, _ -> selections += id }
+
+        assertTrue(tab(KeyEventType.KeyDown))
+        assertEquals(second.id, switcher.selection(tabs())?.highlighted)
+        assertTrue(tab(KeyEventType.KeyDown)) // Autorepeat is not a second press.
+        assertEquals(second.id, switcher.selection(tabs())?.highlighted)
+        assertTrue(tab(KeyEventType.KeyUp))
+        app.applyConversationTabLayout(ConversationTabLayout(listOf(third.id, first.id, fourth.id, second.id), revision = 4))
+        assertTrue(tab(KeyEventType.KeyDown))
+        assertEquals(listOf(first.id, second.id, third.id), switcher.selection(tabs())?.order)
+        assertEquals(third.id, switcher.selection(tabs())?.highlighted)
+        assertEquals(emptyList(), selections)
+
+        assertTrue(switcher.handleKey(Key.CtrlLeft, KeyEventType.KeyUp, emptySet(), tabs(), true, emptySet()) { id, _ -> selections += id })
+        assertTrue(tab(KeyEventType.KeyUp))
+        assertEquals(listOf(third.id), selections)
+        assertNull(switcher.selection(tabs()))
+    }
+
+    @Test
+    fun desktopTabGestureHonorsOtherBindingsOnlyBeforeOpeningAndCancelsOnBlur() = runTest {
+        val fixture = Fixture(backgroundScope)
+        fixture.open(fixture.add("one", "project-a"))
+        fixture.open(fixture.add("two", "project-a"))
+        val tabs = fixture.app.tabState.value
+        val expectedModifiers = mapOf("Mac OS X" to KeyboardShortcutModifier.ALT,
+            "Windows 11" to KeyboardShortcutModifier.CONTROL, "Linux" to KeyboardShortcutModifier.CONTROL)
+        for ((os, expected) in expectedModifiers) {
+            assertEquals(expected, conversationTabModifierForOs(os))
+            val switcher = ConversationTabSwitcher(expected)
+            val chord = setOf(expected)
+            fun handle(
+                key: Key = Key.Tab,
+                type: KeyEventType = KeyEventType.KeyDown,
+                modifiers: Set<KeyboardShortcutModifier> = chord,
+                reserved: Set<Set<KeyboardShortcutModifier>> = emptySet(),
+            ) = switcher.handleKey(key, type, modifiers, tabs, true, reserved) { _, _ -> error("Should not switch") }
+
+            val reverse = chord + KeyboardShortcutModifier.SHIFT
+            val reserved = setOf(reverse)
+            assertFalse(handle(modifiers = emptySet()))
+            assertFalse(handle(reserved = setOf(chord)))
+            assertFalse(handle(modifiers = reverse, reserved = reserved))
+            switcher.composerIsComposing = { true }
+            assertFalse(handle())
+            switcher.composerIsComposing = null
+            assertTrue(handle())
+            assertTrue(handle(type = KeyEventType.KeyUp))
+            assertTrue(handle(modifiers = reverse, reserved = reserved))
+            assertEquals(tabs.currentTab?.conversationId, switcher.selection(tabs)?.highlighted)
+            assertTrue(handle(type = KeyEventType.KeyUp, modifiers = reverse))
+            switcher.reset()
+            val modifierKey = if (expected == KeyboardShortcutModifier.ALT) Key.AltLeft else Key.CtrlLeft
+            assertFalse(handle(modifierKey, KeyEventType.KeyUp, emptySet()))
+            assertNull(switcher.selection(tabs))
+        }
     }
 
     @Test

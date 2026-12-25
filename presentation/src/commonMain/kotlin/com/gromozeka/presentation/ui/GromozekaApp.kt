@@ -41,9 +41,14 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusTarget
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -63,6 +68,7 @@ import com.gromozeka.domain.model.AppMode
 import com.gromozeka.domain.model.Conversation
 import com.gromozeka.domain.model.ConversationInitiator
 import com.gromozeka.domain.model.KeyboardShortcutAction
+import com.gromozeka.domain.model.KeyboardShortcutKey
 import com.gromozeka.domain.model.Project
 import com.gromozeka.domain.model.QuickTextAction
 import com.gromozeka.domain.model.Settings
@@ -70,6 +76,7 @@ import com.gromozeka.domain.model.User
 import com.gromozeka.domain.model.UserDeviceSettings
 import com.gromozeka.presentation.AppComponents
 import com.gromozeka.presentation.services.MessageTranslationController
+import com.gromozeka.presentation.services.PttState
 import com.gromozeka.presentation.services.ThreadVoiceController
 import com.gromozeka.presentation.services.UiFeedbackEvent
 import com.gromozeka.presentation.services.UnifiedGestureDetector
@@ -107,6 +114,7 @@ import com.gromozeka.shared.uuid.uuid7
 import klog.KLoggers
 import kotlin.time.Clock
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -255,7 +263,12 @@ fun GromozekaAppContent(
     val keyboardPttController = remember {
         UnifiedGestureDetector(appComponents.pttEventRouter, coroutineScope)
     }
-    val isWindowFocused = LocalWindowInfo.current.isWindowFocused
+    val windowInfo = LocalWindowInfo.current
+    val isWindowFocused = windowInfo.isWindowFocused
+    val desktopFocusRequester = remember(clientPlatform) {
+        if (clientPlatform == ClientPlatform.DESKTOP) FocusRequester() else null
+    }
+    var contentHasFocus by remember { mutableStateOf(false) }
     val reportsComposeWindowFocus =
         clientPlatform != ClientPlatform.WEB_DESKTOP &&
             clientPlatform != ClientPlatform.WEB_TOUCH
@@ -276,7 +289,8 @@ fun GromozekaAppContent(
         }
     }
 
-    LaunchedEffect(isWindowFocused, reportsComposeWindowFocus) {
+    LaunchedEffect(isWindowFocused, reportsComposeWindowFocus, desktopFocusRequester) {
+        if (isWindowFocused && !contentHasFocus) desktopFocusRequester?.requestFocus()
         appComponents.appViewModel.reportWindowFocus(isWindowFocused)
         appComponents.turnCompletionNotificationService.reportWindowFocus(isWindowFocused)
         if (reportsComposeWindowFocus && isWindowFocused) {
@@ -345,6 +359,60 @@ fun GromozekaAppContent(
         coroutineScope.launch { appComponents.remoteClientSettingsService.saveSettings(settings) }
     }
     val currentUiSettings = currentSettings.userDeviceSettings.uiSettings
+    val windowTabSwitcher = LocalConversationTabSwitcher.current
+    val tabSwitcher = remember(appComponents, clientPlatform, windowTabSwitcher) {
+        if (clientPlatform == ClientPlatform.DESKTOP) {
+            windowTabSwitcher ?: desktopConversationTabModifier?.let(::ConversationTabSwitcher)
+        } else null
+    }
+    var confirmingTabSwitch by remember(tabSwitcher) { mutableStateOf(false) }
+    val tabSwitcherEnabled = initialized && isLoadingComplete && !recordingShortcut && pttState == PttState.IDLE
+    val shortcuts = currentSettings.userProfile.keyboardShortcuts
+    val reservedTabChords = remember(tabSwitcher, shortcuts) {
+        if (tabSwitcher == null) emptySet() else shortcuts.normalized().bindings
+            .filter { it.enabled && it.key == KeyboardShortcutKey.TAB }
+            .mapTo(mutableSetOf()) { it.modifiers }
+    }
+    val selectConversation: (Conversation.Id, Conversation.Id?) -> Unit = { id, previous ->
+        confirmingTabSwitch = true
+        coroutineScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                appComponents.appViewModel.selectOpenConversation(id, previous)
+            } finally {
+                confirmingTabSwitch = false
+            }
+        }
+    }
+    val tabSwitcherKeyHandler by rememberUpdatedState<(KeyEvent) -> Boolean> { event ->
+        val handled = tabSwitcher?.handleKey(
+            event.key, event.type, event.keyboardShortcutModifiers(), appComponents.appViewModel.tabState.value,
+            tabSwitcherEnabled && !confirmingTabSwitch && windowInfo.isWindowFocused, reservedTabChords, selectConversation,
+        ) == true
+        if (handled && event.type == KeyEventType.KeyDown) appComponents.clientPresentationService.reportUserInteraction()
+        handled
+    }
+    DisposableEffect(windowTabSwitcher) {
+        windowTabSwitcher?.windowPreview = { event -> tabSwitcherKeyHandler(event) }
+        onDispose {
+            windowTabSwitcher?.windowPreview = null
+            windowTabSwitcher?.reset()
+        }
+    }
+    LaunchedEffect(tabSwitcher, isWindowFocused, tabSwitcherEnabled, reservedTabChords) {
+        if (!isWindowFocused) tabSwitcher?.reset() else tabSwitcher?.cancel()
+    }
+    LaunchedEffect(tabSwitcher, appTabsState) {
+        if (tabSwitcher?.selection(appTabsState) == null) tabSwitcher?.cancel()
+    }
+    val tabSwitcherSelection = if (tabSwitcherEnabled && isWindowFocused) tabSwitcher?.selection(appTabsState) else null
+    fun submitConversationDraft(tab: TabViewModel) {
+        // A key press or accessibility action can reach the composer from the previous frame.
+        if (!confirmingTabSwitch && tabSwitcher?.isOpen != true &&
+            appComponents.appViewModel.tabState.value.currentTab === tab
+        ) {
+            tab.submitUserInputToSession()
+        }
+    }
     val platformDensity = LocalDensity.current
     val effectiveUiScale = currentUiSettings.uiScale.coerceIn(0.5f, 3.0f)
 
@@ -354,11 +422,18 @@ fun GromozekaAppContent(
             fontScale = platformDensity.fontScale * currentUiSettings.fontScale,
         ),
         LocalPttGestureDetector provides keyboardPttController,
+        LocalConversationTabSwitcher provides tabSwitcher,
     ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(MaterialTheme.colorScheme.background)
+                .then(if (tabSwitcher != null && windowTabSwitcher == null) {
+                    Modifier.onPreviewKeyEvent { tabSwitcherKeyHandler(it) }
+                } else Modifier)
+                .then(desktopFocusRequester?.let { requester ->
+                    Modifier.focusRequester(requester).onFocusChanged { contentHasFocus = it.hasFocus }
+                } ?: Modifier)
                 .focusTarget()
                 .pointerInput(appComponents.clientPresentationService) {
                     awaitEachGesture {
@@ -685,7 +760,7 @@ fun GromozekaAppContent(
                                     isSubmittingMessage = cornerSubmitting,
                                     pendingMessagesCount = cornerPendingMessages.size,
                                     messageDeliveryMode = delivery,
-                                    onSendMessage = tab::submitUserInputToSession,
+                                    onSendMessage = { submitConversationDraft(tab) },
                                 )
                             }
                         }
@@ -770,6 +845,7 @@ fun GromozekaAppContent(
                                                     val tabViewModel = currentTab
                                                     SessionScreen(
                                                         viewModel = tabViewModel,
+                                                        onSendMessage = { submitConversationDraft(tabViewModel) },
                                                         activityPresentation = conversationActivities.getValue(tabViewModel.conversationId),
                                                         conversationSidePanelVisible = !isCompactLayout && sidePanelVisible,
                                                         messageSelectionEnabled = sidePanel.messageSelectionEnabled,
@@ -966,6 +1042,16 @@ fun GromozekaAppContent(
                         }
                     }
                 }
+            }
+            if (tabSwitcher != null && tabSwitcherSelection != null) {
+                ConversationTabSwitcherDialog(
+                    tabSwitcherSelection, conversations, conversationActivities,
+                    onSelect = { id ->
+                        tabSwitcher.choose(id, appComponents.appViewModel.tabState.value, selectConversation)
+                    },
+                    onCancel = tabSwitcher::cancel,
+                    onPreviewKey = tabSwitcherKeyHandler,
+                )
             }
         }
     }

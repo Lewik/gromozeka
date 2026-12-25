@@ -47,6 +47,7 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun SessionScreen(
     viewModel: TabViewModel,
+    onSendMessage: () -> Unit,
     activityPresentation: ConversationActivityPresentation,
     conversationSidePanelVisible: Boolean,
     messageSelectionEnabled: Boolean,
@@ -423,7 +424,7 @@ internal fun SessionScreen(
                                 suggestedReplies = suggestedReplies,
                                 suggestedRepliesRegenerating = suggestedRepliesRegeneratingFor != null,
                                 onRegenerateSuggestedReplies = viewModel::regenerateSuggestedReplies,
-                                onSendMessage = viewModel::submitUserInputToSession,
+                                onSendMessage = onSendMessage,
                                 isSubmittingMessage = isSubmittingMessage,
                                 coroutineScope = coroutineScope,
                                 pttEventHandler = pttEventHandler,
