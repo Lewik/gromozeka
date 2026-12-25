@@ -2,6 +2,7 @@ package com.gromozeka.application.service.memory
 
 import com.gromozeka.application.service.memory.semantic.AssertionApplicationService
 import com.gromozeka.application.service.memory.semantic.SemanticMemoryCaller
+import com.gromozeka.domain.model.Project
 import com.gromozeka.domain.model.memory.semantic.Assertion
 import com.gromozeka.domain.model.memory.semantic.AssertionRepository
 import com.gromozeka.domain.model.memory.semantic.Entity
@@ -15,6 +16,7 @@ import com.gromozeka.domain.tool.AiToolDefinition
 import kotlin.time.Instant
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.*
 import org.springframework.stereotype.Component
 
@@ -34,12 +36,11 @@ class MemoryAssertionRecordToolCallback(private val assertions: AssertionApplica
     )
 
     override suspend fun invoke(toolInput: String, caller: SemanticMemoryCaller): JsonObject {
-        val result = assertions.record(caller, Json.decodeFromString<RecordingInput>(toolInput).toRecording())
-        return buildJsonObject {
-            put("status", "recorded")
-            put("revision", result.snapshot.revision)
-            put("evidence", result.evidence.toToolJson())
-        }
+        val input = decodeAssertionInput("recording", "expected source, anchor, and frame objects") {
+            decodeFromString<RecordingInput>(toolInput)
+        }.toRecording()
+        val result = assertions.record(caller, input) { it.requireToolResultFits(caller.projectId) }
+        return assertionRecordedJson(result)
     }
 }
 
@@ -47,9 +48,10 @@ class MemoryAssertionRecordToolCallback(private val assertions: AssertionApplica
 class MemoryAssertionListToolCallback(private val assertions: AssertionApplicationService) : SemanticMemoryToolCallback() {
     override val definition = AiToolDefinition(
         name = MEMORY_ASSERTION_LIST_TOOL_NAME,
-        description = "List Assertions whose Frames use an Entity in any role in the selected project. Results include exact Source quotes, newest first. Use revision or known_at, or omit both for the latest snapshot. No model call.",
+        description = "List Assertions whose Frames use an Entity in any role in the selected project. Results include exact Source quotes, newest first. Use revision or known_at, or omit both for the latest snapshot. If next_cursor is returned, pass it as cursor with the same entity_id and no snapshot selector. A page may contain fewer records than limit. No model call.",
         inputSchema = semanticMemoryToolSchema(listOf("entity_id"), snapshot = true) {
             put("entity_id", semanticMemoryEntityIdSchema)
+            put("cursor", cursorSchema)
             putJsonObject("limit") {
                 put("type", "integer")
                 put("minimum", 1)
@@ -61,14 +63,14 @@ class MemoryAssertionListToolCallback(private val assertions: AssertionApplicati
     )
 
     override suspend fun invoke(toolInput: String, caller: SemanticMemoryCaller): JsonObject {
-        val input = Json.decodeFromString<ListInput>(toolInput)
-        val result = assertions.list(caller, Entity.Id(input.entityId), input.limit, MemorySnapshot.Selection(input.revision, input.knownAt))
-        return buildJsonObject {
-            put("entity_id", input.entityId)
-            put("revision", result.snapshot.revision)
-            put("count", result.assertions.size)
-            put("assertions", JsonArray(result.assertions.map { it.toToolJson() }))
+        val input = decodeAssertionInput("list input", "expected an entity_id with optional limit, snapshot selector, or cursor") {
+            decodeFromString<ListInput>(toolInput)
         }
+        val entityId = Entity.Id(input.entityId)
+        val knownAt = input.knownAt?.let { assertionInputInstant("known_at", it) }
+        val selection = MemorySnapshot.Selection(input.revision, knownAt)
+        val result = assertions.list(caller, entityId, input.limit, selection, input.cursor?.toCursor())
+        return assertionPageJson(caller.projectId, entityId, input.limit, result)
     }
 
     @Serializable
@@ -76,32 +78,73 @@ class MemoryAssertionListToolCallback(private val assertions: AssertionApplicati
         @SerialName("entity_id") val entityId: String,
         val limit: Int = AssertionApplicationService.DEFAULT_LIST_LIMIT,
         val revision: Long? = null,
-        @SerialName("known_at") val knownAt: Instant? = null,
+        @SerialName("known_at") val knownAt: String? = null,
+        val cursor: CursorInput? = null,
     )
+
+    @Serializable
+    private data class CursorInput(
+        @SerialName("project_id") val projectId: String,
+        @SerialName("entity_id") val entityId: String,
+        val revision: Long,
+        @SerialName("after_revision") val afterRevision: Long,
+        @SerialName("after_assertion_id") val afterAssertionId: String,
+    ) {
+        fun toCursor() = AssertionApplicationService.Cursor(Project.Id(projectId), Entity.Id(entityId), revision,
+            AssertionRepository.Position(afterRevision, Assertion.Id(afterAssertionId)))
+    }
 }
 
 @Serializable
 private data class RecordingInput(val source: JsonObject, val anchor: JsonObject, val frame: JsonObject) {
     fun toRecording(): AssertionRepository.Recording = AssertionRepository.Recording(
         source = if ("id" in source) {
-            AssertionRepository.SourceInput.Existing(Source.Id(Json.decodeFromJsonElement<ReferenceInput>(source).id))
+            AssertionRepository.SourceInput.Existing(Source.Id(assertionReferenceId("source", source)))
         } else {
-            val input = Json.decodeFromJsonElement<NewSourceInput>(source)
-            AssertionRepository.SourceInput.New(input.content,
-                input.locator?.let { Source.Locator(it.kind, it.externalId) }, input.observedAt)
+            val input = decodeAssertionInput("source", "expected content with an optional locator and observed_at") {
+                decodeFromJsonElement<NewSourceInput>(source)
+            }
+            AssertionRepository.SourceInput.New(input.content, input.locator?.let { Source.Locator(it.kind, it.externalId) },
+                input.observedAt?.let { assertionInputInstant("source.observed_at", it) })
         },
         anchor = if ("quote" in anchor) {
-            AssertionRepository.AnchorInput.Quote(Json.decodeFromJsonElement<QuoteInput>(anchor).quote)
+            AssertionRepository.AnchorInput.Quote(decodeAssertionInput("anchor", "expected a quote string") {
+                decodeFromJsonElement<QuoteInput>(anchor).quote
+            })
         } else {
-            val input = Json.decodeFromJsonElement<RangeInput>(anchor)
+            val input = decodeAssertionInput("anchor", "expected integer start_offset and end_offset") {
+                decodeFromJsonElement<RangeInput>(anchor)
+            }
             AssertionRepository.AnchorInput.Range(input.startOffset, input.endOffset)
         },
         frame = if ("id" in frame) {
-            AssertionRepository.FrameInput.Existing(Frame.Id(Json.decodeFromJsonElement<ReferenceInput>(frame).id))
+            AssertionRepository.FrameInput.Existing(Frame.Id(assertionReferenceId("frame", frame)))
         } else {
-            Json.decodeFromJsonElement<NewFrameInput>(frame).toFrameInput()
+            decodeAssertionInput("frame", "expected a definition and role_values") {
+                decodeFromJsonElement<NewFrameInput>(frame)
+            }.toFrameInput()
         },
     )
+}
+
+private val assertionInputJson = Json { exceptionsWithDebugInfo = false }
+
+private inline fun <T> decodeAssertionInput(field: String, expected: String, decode: Json.() -> T): T =
+    try {
+        assertionInputJson.decode()
+    } catch (_: SerializationException) {
+        // Decoder errors can carry input values even with debug excerpts disabled.
+        throw IllegalArgumentException("Invalid $field: $expected")
+    }
+
+private fun assertionInputInstant(field: String, value: String): Instant = try {
+    Instant.parse(value)
+} catch (_: IllegalArgumentException) {
+    throw IllegalArgumentException("Invalid $field: expected an ISO 8601 timestamp with a UTC offset")
+}
+
+private fun assertionReferenceId(field: String, input: JsonObject): String = decodeAssertionInput(field, "expected only an id string") {
+    decodeFromJsonElement<ReferenceInput>(input).id
 }
 
 @Serializable
@@ -111,7 +154,7 @@ private data class ReferenceInput(val id: String)
 private data class NewSourceInput(
     val content: String,
     val locator: LocatorInput? = null,
-    @SerialName("observed_at") val observedAt: Instant? = null,
+    @SerialName("observed_at") val observedAt: String? = null,
 ) {
     @Serializable
     data class LocatorInput(val kind: String, @SerialName("external_id") val externalId: String)
@@ -127,9 +170,11 @@ private data class RangeInput(@SerialName("start_offset") val startOffset: Int, 
 private data class NewFrameInput(val definition: JsonObject, @SerialName("role_values") val roleValues: Map<String, List<String>>) {
     fun toFrameInput(): AssertionRepository.FrameInput.New {
         val input = if ("id" in definition) {
-            AssertionRepository.DefinitionInput.Existing(FrameDefinition.Id(Json.decodeFromJsonElement<ReferenceInput>(definition).id))
+            AssertionRepository.DefinitionInput.Existing(FrameDefinition.Id(assertionReferenceId("frame.definition", definition)))
         } else {
-            val schema = Json.decodeFromJsonElement<NewDefinitionInput>(definition)
+            val schema = decodeAssertionInput("frame.definition", "expected name, description, and a map of role descriptions") {
+                decodeFromJsonElement<NewDefinitionInput>(definition)
+            }
             val roles = schema.roles.map { (key, description) -> FrameDefinition.Role(FrameDefinition.Role.Id(key), description) }
             AssertionRepository.DefinitionInput.New(schema.name, schema.description, roles.associateBy(FrameDefinition.Role::id))
         }
@@ -142,46 +187,9 @@ private data class NewFrameInput(val definition: JsonObject, @SerialName("role_v
 @Serializable
 private data class NewDefinitionInput(val name: String, val description: String, val roles: Map<String, String>)
 
-private fun Assertion.Evidence.toToolJson() = buildJsonObject {
-    put("quote", quote)
-    putJsonObject("assertion") {
-        put("id", assertion.id.value)
-        put("frame_id", assertion.frameId.value)
-        put("created_in_revision", assertion.createdInRevision)
-        putJsonObject("source_anchor") {
-            put("source_id", assertion.sourceAnchor.sourceId.value)
-            put("start_offset", assertion.sourceAnchor.startOffset)
-            put("end_offset", assertion.sourceAnchor.endOffset)
-        }
-    }
-    putJsonObject("source") {
-        put("id", source.id.value)
-        put("created_in_revision", source.createdInRevision)
-        source.observedAt?.let { put("observed_at", it.toString()) }
-        source.locator?.let { locator -> putJsonObject("locator") {
-            put("kind", locator.kind)
-            put("external_id", locator.externalId)
-        } }
-    }
-    putJsonObject("frame") {
-        put("id", frame.id.value)
-        put("definition_id", frame.definitionId.value)
-        put("created_in_revision", frame.createdInRevision)
-        putJsonObject("role_values") {
-            frame.roleValues.forEach { (role, ids) -> put(role.value, JsonArray(ids.map { JsonPrimitive(it.value) })) }
-        }
-    }
-    putJsonObject("definition") {
-        put("id", definition.id.value)
-        put("name", definition.name)
-        put("description", definition.description)
-        put("created_in_revision", definition.createdInRevision)
-        putJsonObject("roles") { definition.roles.values.forEach { put(it.id.value, it.description) } }
-    }
-}
-
-private fun objectSchema(vararg required: String, fields: JsonObjectBuilder.() -> Unit) = buildJsonObject {
+private fun objectSchema(vararg required: String, description: String? = null, fields: JsonObjectBuilder.() -> Unit) = buildJsonObject {
     put("type", "object")
+    description?.let { put("description", it) }
     put("additionalProperties", false)
     put("required", JsonArray(required.map(::JsonPrimitive)))
     putJsonObject("properties", fields)
@@ -194,6 +202,16 @@ private fun alternatives(vararg alternatives: JsonObject) = buildJsonObject {
 
 private fun referenceSchema(record: String) = objectSchema("id") {
     put("id", semanticMemoryStringSchema(MEMORY_RECORD_ID_MAX_LENGTH, "Existing $record ID in this project bank."))
+}
+
+private val cursorSchema = objectSchema("project_id", "entity_id", "revision", "after_revision", "after_assertion_id",
+    description = "Copy next_cursor from the preceding page. Keep the same entity_id; do not specify revision or known_at.",
+) {
+    put("project_id", semanticMemoryStringSchema(MEMORY_RECORD_ID_MAX_LENGTH, "Project from the preceding page."))
+    put("entity_id", semanticMemoryEntityIdSchema)
+    putJsonObject("revision") { put("type", "integer"); put("minimum", 1) }
+    putJsonObject("after_revision") { put("type", "integer"); put("minimum", 1) }
+    put("after_assertion_id", semanticMemoryStringSchema(MEMORY_RECORD_ID_MAX_LENGTH, "Last Assertion from the preceding page."))
 }
 
 private val sourceSchema = objectSchema("content") {

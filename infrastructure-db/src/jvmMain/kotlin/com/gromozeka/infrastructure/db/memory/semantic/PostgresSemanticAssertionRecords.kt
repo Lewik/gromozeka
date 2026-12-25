@@ -77,7 +77,14 @@ internal class PostgresSemanticAssertionRecords(private val connection: Connecti
         }
     }
 
-    fun list(snapshot: MemorySnapshot, entityId: Entity.Id, limit: Int): List<Assertion.Evidence> {
+    fun list(
+        snapshot: MemorySnapshot,
+        entityId: Entity.Id,
+        limit: Int,
+        after: AssertionRepository.Position?,
+    ): List<Assertion.Evidence> {
+        require(after == null || after.revision <= snapshot.revision) { "Assertion cursor is newer than the snapshot" }
+        val seek = if (after == null) "" else "AND (a.created_in_revision, a.assertion_id) < (?, ?)"
         val hits = connection.prepareStatement("""
             SELECT a.assertion_id, a.start_offset, a.end_offset, a.created_in_revision AS assertion_revision,
                    f.frame_id, f.definition_id, f.created_in_revision AS frame_revision,
@@ -89,14 +96,20 @@ internal class PostgresSemanticAssertionRecords(private val connection: Connecti
             WHERE a.namespace = ? AND a.created_in_revision <= ? AND EXISTS (
                 SELECT 1 FROM semantic_memory_frame_role_values v
                 WHERE v.namespace = a.namespace AND v.frame_id = a.frame_id AND v.entity_id = ?
-            )
+            ) $seek
             ORDER BY a.created_in_revision DESC, a.assertion_id DESC
             LIMIT ?
         """.trimIndent()).use { statement ->
             statement.setString(1, snapshot.namespace.value)
             statement.setLong(2, snapshot.revision)
             statement.setString(3, entityId.value)
-            statement.setInt(4, limit)
+            if (after == null) {
+                statement.setInt(4, limit)
+            } else {
+                statement.setLong(4, after.revision)
+                statement.setString(5, after.assertionId.value)
+                statement.setInt(6, limit)
+            }
             statement.executeQuery().use { rows -> buildList {
                 while (rows.next()) {
                     val source = rows.toSource(snapshot.namespace)

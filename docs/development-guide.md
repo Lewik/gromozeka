@@ -1780,8 +1780,14 @@ is a judgment that the content is true.
 `memory_assertion_list` finds Assertions that reference an Entity in any role
 on the selected revision. It returns each Frame, its definition, the Source
 locator when supplied, and the exact quote, not the full Source text. Source
-`observed_at` describes the original material and does not control visibility;
-all records in a read come from the selected bank revision.
+`observed_at` describes the original material and does not control visibility.
+
+A page may have fewer records than `limit` so that its complete JSON fits the
+conversation tool result. If it contains `next_cursor`, pass that object back
+as `cursor` with the same `entity_id` and project, without `revision` or
+`known_at`. It continues the original snapshot even after new writes. An
+Assertion too large for one result is rejected before it is published. Input
+errors describe the invalid field without including the original Source text.
 
 Semantic records use a separate store from legacy memory. The legacy tools
 for runs, maintenance, embeddings, and AI-based reads and writes are not

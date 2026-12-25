@@ -89,20 +89,26 @@ class PostgresSemanticMemoryStore internal constructor(
         namespace: MemoryNamespace,
         recording: AssertionRepository.Recording,
         actor: MemoryRevision.Actor,
+        validateEvidence: (Assertion.Evidence) -> Unit,
     ): AssertionRepository.WriteResult = write(namespace) { head ->
         val current = MemorySnapshot(namespace, head?.number ?: 0)
         val snapshot = MemorySnapshot(namespace, nextRevision(head))
         val records = PostgresSemanticAssertionRecords(this)
         val evidence = records.prepare(current, snapshot.revision, recording)
+        validateEvidence(evidence)
         publishRevision(namespace, snapshot.revision, head?.recordedAt, actor)
         records.insert(evidence)
         AssertionRepository.WriteResult(snapshot, evidence)
     }
 
-    override suspend fun list(snapshot: MemorySnapshot, entityId: Entity.Id, limit: Int): List<Assertion.Evidence> =
-        withContext(Dispatchers.IO) {
-            dataSource.connection.use { PostgresSemanticAssertionRecords(it).list(snapshot, entityId, limit) }
-        }
+    override suspend fun list(
+        snapshot: MemorySnapshot,
+        entityId: Entity.Id,
+        limit: Int,
+        after: AssertionRepository.Position?,
+    ): List<Assertion.Evidence> = withContext(Dispatchers.IO) {
+        dataSource.connection.use { PostgresSemanticAssertionRecords(it).list(snapshot, entityId, limit, after) }
+    }
 
     override suspend fun findRevision(namespace: MemoryNamespace, selection: MemorySnapshot.Selection): MemoryRevision? =
         withContext(Dispatchers.IO) { dataSource.connection.use { it.selectRevision(namespace, selection) } }

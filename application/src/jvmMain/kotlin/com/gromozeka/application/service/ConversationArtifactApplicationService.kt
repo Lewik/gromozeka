@@ -579,7 +579,7 @@ class ConversationArtifactApplicationService(
 
     companion object {
         const val DEFAULT_GC_BATCH_SIZE = 100
-        private const val MAX_TOOL_PREVIEW_CHARACTERS = 64 * 1024
+        internal const val MAX_TOOL_PREVIEW_CHARACTERS = 64 * 1024
         private val SCREENSHOT_TOOL_NAMES = setOf(
             "grz_capture_screenshot",
             "grz_computer_observe",

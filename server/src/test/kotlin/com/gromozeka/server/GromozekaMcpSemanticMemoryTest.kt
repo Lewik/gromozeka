@@ -1,5 +1,10 @@
 package com.gromozeka.server
 
+import ch.qos.logback.classic.Logger
+import ch.qos.logback.classic.spi.ILoggingEvent
+import ch.qos.logback.classic.spi.ThrowableProxyUtil
+import ch.qos.logback.core.read.ListAppender
+import com.gromozeka.application.service.ParallelToolExecutor
 import com.gromozeka.application.service.memory.*
 import com.gromozeka.application.service.memory.semantic.AssertionApplicationService
 import com.gromozeka.application.service.memory.semantic.EntityApplicationService
@@ -17,6 +22,7 @@ import kotlin.test.*
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.*
 import org.mockito.Mockito
+import org.slf4j.LoggerFactory
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post
 
 class GromozekaMcpSemanticMemoryTest {
@@ -109,6 +115,47 @@ class GromozekaMcpSemanticMemoryTest {
             """{"entity_id":"entity:atlas","_grz":{"project_id":"${fixture.project.id.value}"}}""").isError)
         Mockito.verify(fixture.projects, Mockito.times(2)).requirePermission(fixture.user.id, fixture.project.id, ProjectPermission.READ)
         Mockito.verifyNoInteractions(assertions)
+    }
+
+    @Test
+    fun `Assertion input errors do not put original Source text or invalid values in results or logs`() = runBlocking<Unit> {
+        val assertions = UnifiedMcpTestFixture.mock<AssertionRepository>()
+        val (fixture, _) = fixture(assertions)
+        val logger = LoggerFactory.getLogger(ParallelToolExecutor::class.java) as Logger
+        val events = ListAppender<ILoggingEvent>().also {
+            it.context = logger.loggerContext
+            it.start()
+            logger.addAppender(it)
+        }
+        val sourceText = "synthetic-source-text-not-for-logs"
+        val invalidTime = "synthetic-invalid-timestamp-not-for-logs"
+        try {
+            val inputs = listOf(
+                """{"content":"$sourceText","unknown":true}""" to "Invalid source:",
+                """{"content":"$sourceText","observed_at":"$invalidTime"}""" to "Invalid source.observed_at:",
+                """{"id":"source:id","content":"$sourceText"}""" to "Invalid source:",
+            )
+            for ((source, expectedError) in inputs) {
+                val result = fixture.call(MEMORY_ASSERTION_RECORD_TOOL_NAME, """{
+                    "source":$source, "anchor":{"quote":"Atlas"}, "frame":{"id":"frame:id"},
+                    "_grz":{"project_id":"${fixture.project.id.value}"}
+                }""")
+                assertTrue(result.isError)
+                assertContains(result.renderText(), expectedError)
+                assertFalse(sourceText in result.renderText())
+                assertFalse(invalidTime in result.renderText())
+            }
+            assertEquals(inputs.size, events.list.count { it.formattedMessage.startsWith("Tool execution failed:") })
+            for (event in events.list) {
+                val logged = event.formattedMessage + (event.throwableProxy?.let(ThrowableProxyUtil::asString) ?: "")
+                assertFalse(sourceText in logged)
+                assertFalse(invalidTime in logged)
+            }
+            Mockito.verifyNoInteractions(assertions)
+        } finally {
+            logger.detachAppender(events)
+            events.stop()
+        }
     }
 
     private suspend fun fixture(

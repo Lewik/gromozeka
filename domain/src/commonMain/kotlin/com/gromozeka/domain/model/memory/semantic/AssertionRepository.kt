@@ -4,11 +4,25 @@ import com.gromozeka.domain.model.memory.MemoryNamespace
 import kotlin.time.Instant
 
 interface AssertionRepository {
-    /** Resolve references at the current bank head and publish the Assertion and any new records in one revision. */
-    suspend fun record(namespace: MemoryNamespace, recording: Recording, actor: MemoryRevision.Actor): WriteResult
+    /** Resolve at the current bank head, validate the prepared evidence, then publish it in one revision. */
+    suspend fun record(
+        namespace: MemoryNamespace,
+        recording: Recording,
+        actor: MemoryRevision.Actor,
+        validateEvidence: (Assertion.Evidence) -> Unit = {},
+    ): WriteResult
 
-    /** Assertions whose Frames directly reference this Entity in any role, newest publication first. */
-    suspend fun list(snapshot: MemorySnapshot, entityId: Entity.Id, limit: Int): List<Assertion.Evidence>
+    /** Assertions whose Frames use this Entity, ordered by descending revision and ID. [after] is exclusive. */
+    suspend fun list(
+        snapshot: MemorySnapshot,
+        entityId: Entity.Id,
+        limit: Int,
+        after: Position? = null,
+    ): List<Assertion.Evidence>
+
+    data class Position(val revision: Long, val assertionId: Assertion.Id) {
+        init { require(revision > 0) { "Assertion cursor position needs a published revision" } }
+    }
 
     data class Recording(val source: SourceInput, val anchor: AnchorInput, val frame: FrameInput)
 
