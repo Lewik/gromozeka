@@ -13,10 +13,8 @@ import com.gromozeka.domain.model.memory.semantic.MemorySnapshot
 import com.gromozeka.domain.model.memory.semantic.Source
 import com.gromozeka.domain.tool.AiToolAnnotations
 import com.gromozeka.domain.tool.AiToolDefinition
-import kotlin.time.Instant
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.*
 import org.springframework.stereotype.Component
 
@@ -36,7 +34,7 @@ class MemoryAssertionRecordToolCallback(private val assertions: AssertionApplica
     )
 
     override suspend fun invoke(toolInput: String, caller: SemanticMemoryCaller): JsonObject {
-        val input = decodeAssertionInput("recording", "expected source, anchor, and frame objects") {
+        val input = decodeMemoryToolInput("recording", "expected source, anchor, and frame objects") {
             decodeFromString<RecordingInput>(toolInput)
         }.toRecording()
         val result = assertions.record(caller, input) { it.requireToolResultFits(caller.projectId) }
@@ -63,11 +61,11 @@ class MemoryAssertionListToolCallback(private val assertions: AssertionApplicati
     )
 
     override suspend fun invoke(toolInput: String, caller: SemanticMemoryCaller): JsonObject {
-        val input = decodeAssertionInput("list input", "expected an entity_id with optional limit, snapshot selector, or cursor") {
+        val input = decodeMemoryToolInput("list input", "expected an entity_id with optional limit, snapshot selector, or cursor") {
             decodeFromString<ListInput>(toolInput)
         }
         val entityId = Entity.Id(input.entityId)
-        val knownAt = input.knownAt?.let { assertionInputInstant("known_at", it) }
+        val knownAt = input.knownAt?.let { parseMemoryToolInstant("known_at", it) }
         val selection = MemorySnapshot.Selection(input.revision, knownAt)
         val result = assertions.list(caller, entityId, input.limit, selection, input.cursor?.toCursor())
         return assertionPageJson(caller.projectId, entityId, input.limit, result)
@@ -101,18 +99,18 @@ private data class RecordingInput(val source: JsonObject, val anchor: JsonObject
         source = if ("id" in source) {
             AssertionRepository.SourceInput.Existing(Source.Id(assertionReferenceId("source", source)))
         } else {
-            val input = decodeAssertionInput("source", "expected content with an optional locator and observed_at") {
+            val input = decodeMemoryToolInput("source", "expected content with an optional locator and observed_at") {
                 decodeFromJsonElement<NewSourceInput>(source)
             }
             AssertionRepository.SourceInput.New(input.content, input.locator?.let { Source.Locator(it.kind, it.externalId) },
-                input.observedAt?.let { assertionInputInstant("source.observed_at", it) })
+                input.observedAt?.let { parseMemoryToolInstant("source.observed_at", it) })
         },
         anchor = if ("quote" in anchor) {
-            AssertionRepository.AnchorInput.Quote(decodeAssertionInput("anchor", "expected a quote string") {
+            AssertionRepository.AnchorInput.Quote(decodeMemoryToolInput("anchor", "expected a quote string") {
                 decodeFromJsonElement<QuoteInput>(anchor).quote
             })
         } else {
-            val input = decodeAssertionInput("anchor", "expected integer start_offset and end_offset") {
+            val input = decodeMemoryToolInput("anchor", "expected integer start_offset and end_offset") {
                 decodeFromJsonElement<RangeInput>(anchor)
             }
             AssertionRepository.AnchorInput.Range(input.startOffset, input.endOffset)
@@ -120,30 +118,14 @@ private data class RecordingInput(val source: JsonObject, val anchor: JsonObject
         frame = if ("id" in frame) {
             AssertionRepository.FrameInput.Existing(Frame.Id(assertionReferenceId("frame", frame)))
         } else {
-            decodeAssertionInput("frame", "expected a definition and role_values") {
+            decodeMemoryToolInput("frame", "expected a definition and role_values") {
                 decodeFromJsonElement<NewFrameInput>(frame)
             }.toFrameInput()
         },
     )
 }
 
-private val assertionInputJson = Json { exceptionsWithDebugInfo = false }
-
-private inline fun <T> decodeAssertionInput(field: String, expected: String, decode: Json.() -> T): T =
-    try {
-        assertionInputJson.decode()
-    } catch (_: SerializationException) {
-        // Decoder errors can carry input values even with debug excerpts disabled.
-        throw IllegalArgumentException("Invalid $field: $expected")
-    }
-
-private fun assertionInputInstant(field: String, value: String): Instant = try {
-    Instant.parse(value)
-} catch (_: IllegalArgumentException) {
-    throw IllegalArgumentException("Invalid $field: expected an ISO 8601 timestamp with a UTC offset")
-}
-
-private fun assertionReferenceId(field: String, input: JsonObject): String = decodeAssertionInput(field, "expected only an id string") {
+private fun assertionReferenceId(field: String, input: JsonObject): String = decodeMemoryToolInput(field, "expected only an id string") {
     decodeFromJsonElement<ReferenceInput>(input).id
 }
 
@@ -172,7 +154,7 @@ private data class NewFrameInput(val definition: JsonObject, @SerialName("role_v
         val input = if ("id" in definition) {
             AssertionRepository.DefinitionInput.Existing(FrameDefinition.Id(assertionReferenceId("frame.definition", definition)))
         } else {
-            val schema = decodeAssertionInput("frame.definition", "expected name, description, and a map of role descriptions") {
+            val schema = decodeMemoryToolInput("frame.definition", "expected name, description, and a map of role descriptions") {
                 decodeFromJsonElement<NewDefinitionInput>(definition)
             }
             val roles = schema.roles.map { (key, description) -> FrameDefinition.Role(FrameDefinition.Role.Id(key), description) }

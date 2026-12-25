@@ -118,40 +118,77 @@ class GromozekaMcpSemanticMemoryTest {
     }
 
     @Test
+    fun `Entity input errors name the problem without exposing input in results or logs`() = runBlocking<Unit> {
+        val (fixture, repository) = fixture()
+        val name = "synthetic-private-entity-name"
+        val alias = "synthetic-private-alias"
+        val query = "synthetic-private-query"
+        val key = "synthetic-private-unknown-key"
+        val time = "synthetic-private-invalid-time"
+        val cases = listOf(
+            InvalidInput(MEMORY_ENTITY_CREATE_TOOL_NAME, """{"canonical_name":"$name","aliases":["$alias",false]}""",
+                "Invalid aliases: expected an array of strings"),
+            InvalidInput(MEMORY_ENTITY_RENAME_TOOL_NAME, """{"entity_id":"entity:atlas","canonical_name":{"value":"$name"}}""",
+                "Invalid canonical_name: expected a string"),
+            InvalidInput(MEMORY_ENTITY_GET_TOOL_NAME, """{"entity_id":"entity:atlas","known_at":"$time"}""",
+                "Invalid known_at: expected an ISO 8601 timestamp with a UTC offset"),
+            InvalidInput(MEMORY_ENTITY_SEARCH_TOOL_NAME, """{"query":["$query"]}""",
+                "Invalid query: expected a string"),
+            InvalidInput(MEMORY_ENTITY_SEARCH_TOOL_NAME, """{"query":"$query","limit":"$query"}""",
+                "Invalid limit: expected an integer"),
+            InvalidInput(MEMORY_ENTITY_GET_TOOL_NAME, """{"entity_id":"entity:atlas","revision":"$time"}""",
+                "Invalid revision: expected an integer"),
+            InvalidInput(MEMORY_ENTITY_CREATE_TOOL_NAME, """{"canonical_name":"$name","$key":"$alias"}""",
+                "Invalid Entity input: unexpected field"),
+            InvalidInput(MEMORY_ENTITY_RENAME_TOOL_NAME, """{"entity_id":"entity:atlas"}""",
+                "Invalid canonical_name: required field is missing"),
+        )
+        assertSafeInputErrors(fixture, cases, name, alias, query, key, time)
+        Mockito.verifyNoInteractions(repository)
+    }
+
+    @Test
     fun `Assertion input errors do not put original Source text or invalid values in results or logs`() = runBlocking<Unit> {
         val assertions = UnifiedMcpTestFixture.mock<AssertionRepository>()
         val (fixture, _) = fixture(assertions)
+        val sourceText = "synthetic-source-text-not-for-logs"
+        val invalidTime = "synthetic-invalid-timestamp-not-for-logs"
+        val inputs = listOf(
+            """{"content":"$sourceText","unknown":true}""" to "Invalid source:",
+            """{"content":"$sourceText","observed_at":"$invalidTime"}""" to "Invalid source.observed_at:",
+            """{"id":"source:id","content":"$sourceText"}""" to "Invalid source:",
+        )
+        val cases = inputs.map { (source, expectedError) -> InvalidInput(MEMORY_ASSERTION_RECORD_TOOL_NAME, """{
+            "source":$source, "anchor":{"quote":"Atlas"}, "frame":{"id":"frame:id"}
+        }""", expectedError) }
+        assertSafeInputErrors(fixture, cases, sourceText, invalidTime)
+        Mockito.verifyNoInteractions(assertions)
+    }
+
+    private data class InvalidInput(val tool: String, val arguments: String, val expectedError: String)
+
+    private suspend fun assertSafeInputErrors(fixture: UnifiedMcpTestFixture, cases: List<InvalidInput>, vararg hidden: String) {
         val logger = LoggerFactory.getLogger(ParallelToolExecutor::class.java) as Logger
         val events = ListAppender<ILoggingEvent>().also {
             it.context = logger.loggerContext
             it.start()
             logger.addAppender(it)
         }
-        val sourceText = "synthetic-source-text-not-for-logs"
-        val invalidTime = "synthetic-invalid-timestamp-not-for-logs"
         try {
-            val inputs = listOf(
-                """{"content":"$sourceText","unknown":true}""" to "Invalid source:",
-                """{"content":"$sourceText","observed_at":"$invalidTime"}""" to "Invalid source.observed_at:",
-                """{"id":"source:id","content":"$sourceText"}""" to "Invalid source:",
-            )
-            for ((source, expectedError) in inputs) {
-                val result = fixture.call(MEMORY_ASSERTION_RECORD_TOOL_NAME, """{
-                    "source":$source, "anchor":{"quote":"Atlas"}, "frame":{"id":"frame:id"},
-                    "_grz":{"project_id":"${fixture.project.id.value}"}
-                }""")
-                assertTrue(result.isError)
-                assertContains(result.renderText(), expectedError)
-                assertFalse(sourceText in result.renderText())
-                assertFalse(invalidTime in result.renderText())
+            val binding = buildJsonObject { put("project_id", fixture.project.id.value) }
+            for (case in cases) {
+                val arguments = Json.parseToJsonElement(case.arguments).jsonObject
+                val result = fixture.service.call(fixture.caller, case.tool, JsonObject(arguments + ("_grz" to binding)))
+                assertTrue(result.isError, case.tool)
+                val error = result.renderText()
+                assertFalse(hidden.any(error::contains), "${case.tool} exposed input in its error")
+                assertContains(error, case.expectedError)
             }
-            assertEquals(inputs.size, events.list.count { it.formattedMessage.startsWith("Tool execution failed:") })
+            assertEquals(cases.size, events.list.count { it.formattedMessage.startsWith("Tool execution failed:") })
             for (event in events.list) {
                 val logged = event.formattedMessage + (event.throwableProxy?.let(ThrowableProxyUtil::asString) ?: "")
-                assertFalse(sourceText in logged)
-                assertFalse(invalidTime in logged)
+                assertFalse(hidden.any(logged::contains), "The tool executor logged rejected input")
             }
-            Mockito.verifyNoInteractions(assertions)
         } finally {
             logger.detachAppender(events)
             events.stop()

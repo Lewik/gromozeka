@@ -1793,8 +1793,9 @@ A page may have fewer records than `limit` so that its complete JSON fits the
 conversation tool result. If it contains `next_cursor`, pass that object back
 as `cursor` with the same `entity_id` and project, without `revision` or
 `known_at`. It continues the original snapshot even after new writes. An
-Assertion too large for one result is rejected before it is published. Input
-errors describe the invalid field without including the original Source text.
+Assertion too large for one result is rejected before it is published. Manual
+memory input errors describe the problem without including raw names, aliases,
+query text, Source text, or invalid field values.
 
 Semantic records use a separate store from legacy memory. The legacy tools
 for runs, maintenance, embeddings, and AI-based reads and writes are not

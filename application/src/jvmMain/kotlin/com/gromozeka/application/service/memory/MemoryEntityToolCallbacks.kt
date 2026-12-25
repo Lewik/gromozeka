@@ -7,9 +7,6 @@ import com.gromozeka.domain.model.memory.semantic.EntitySearchHit
 import com.gromozeka.domain.model.memory.semantic.MemorySnapshot
 import com.gromozeka.domain.tool.AiToolAnnotations
 import com.gromozeka.domain.tool.AiToolDefinition
-import kotlin.time.Instant
-import kotlinx.serialization.SerialName
-import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
 import org.springframework.stereotype.Component
 
@@ -35,17 +32,14 @@ class MemoryEntityCreateToolCallback(private val entities: EntityApplicationServ
     )
 
     override suspend fun invoke(toolInput: String, caller: SemanticMemoryCaller): JsonObject {
-        val input = Json.decodeFromString<Input>(toolInput)
-        val result = entities.create(caller, input.canonicalName, input.aliases)
+        val input = entityToolInput(toolInput, "canonical_name", "aliases")
+        val result = entities.create(caller, input.requiredText("canonical_name"), input.aliases())
         return buildJsonObject {
             put("status", "created")
             put("revision", result.snapshot.revision)
             put("entity", result.entity.toToolJson())
         }
     }
-
-    @Serializable
-    private data class Input(@SerialName("canonical_name") val canonicalName: String, val aliases: List<String> = emptyList())
 }
 
 @Component
@@ -60,17 +54,14 @@ class MemoryEntityRenameToolCallback(private val entities: EntityApplicationServ
     )
 
     override suspend fun invoke(toolInput: String, caller: SemanticMemoryCaller): JsonObject {
-        val input = Json.decodeFromString<Input>(toolInput)
-        val result = entities.rename(caller, Entity.Id(input.entityId), input.canonicalName)
+        val input = entityToolInput(toolInput, "entity_id", "canonical_name")
+        val result = entities.rename(caller, Entity.Id(input.requiredText("entity_id")), input.requiredText("canonical_name"))
         return buildJsonObject {
             put("status", if (result.changed) "renamed" else "unchanged")
             put("revision", result.snapshot.revision)
             put("entity", result.entity.toToolJson())
         }
     }
-
-    @Serializable
-    private data class Input(@SerialName("entity_id") val entityId: String, @SerialName("canonical_name") val canonicalName: String)
 }
 
 @Component
@@ -83,21 +74,14 @@ class MemoryEntityGetToolCallback(private val entities: EntityApplicationService
     )
 
     override suspend fun invoke(toolInput: String, caller: SemanticMemoryCaller): JsonObject {
-        val input = Json.decodeFromString<Input>(toolInput)
-        val result = entities.find(caller, Entity.Id(input.entityId), MemorySnapshot.Selection(input.revision, input.knownAt))
+        val input = entityToolInput(toolInput, "entity_id", "revision", "known_at")
+        val result = entities.find(caller, Entity.Id(input.requiredText("entity_id")), input.snapshotSelection())
         return buildJsonObject {
             put("status", if (result.value == null) "not_found" else "found")
             put("revision", result.snapshot.revision)
             result.value?.let { put("entity", it.toToolJson()) }
         }
     }
-
-    @Serializable
-    private data class Input(
-        @SerialName("entity_id") val entityId: String,
-        val revision: Long? = null,
-        @SerialName("known_at") val knownAt: Instant? = null,
-    )
 }
 
 @Component
@@ -118,21 +102,48 @@ class MemoryEntitySearchToolCallback(private val entities: EntityApplicationServ
     )
 
     override suspend fun invoke(toolInput: String, caller: SemanticMemoryCaller): JsonObject {
-        val input = Json.decodeFromString<Input>(toolInput)
-        val result = entities.search(caller, input.query, input.limit, MemorySnapshot.Selection(input.revision, input.knownAt))
-        return result.toSearchToolJson(input.query)
+        val input = entityToolInput(toolInput, "query", "limit", "revision", "known_at")
+        val query = input.requiredText("query")
+        val result = entities.search(caller, query, input.searchLimit(), input.snapshotSelection())
+        return result.toSearchToolJson(query)
     }
-
-    @Serializable
-    private data class Input(
-        val query: String,
-        val limit: Int = EntityApplicationService.DEFAULT_SEARCH_LIMIT,
-        val revision: Long? = null,
-        @SerialName("known_at") val knownAt: Instant? = null,
-    )
 }
 
 private val canonicalNameSchema = semanticMemoryStringSchema(Entity.MAX_ENTITY_NAME_LENGTH, "Primary lookup and display name, not a fact.")
+
+private fun entityToolInput(toolInput: String, vararg allowedFields: String): JsonObject =
+    decodeMemoryToolInput("Entity input", "expected a JSON object") {
+        decodeFromString<JsonObject>(toolInput)
+    }.also { input ->
+        if (input.keys.any { it !in allowedFields }) invalidMemoryToolInput("Entity input", "unexpected field")
+    }
+
+private fun JsonObject.requiredText(field: String): String =
+    (this[field] ?: invalidMemoryToolInput(field, "required field is missing")).text(field)
+
+private fun JsonElement.text(field: String): String =
+    (this as? JsonPrimitive)?.takeIf { it.isString }?.content ?: invalidMemoryToolInput(field, "expected a string")
+
+private fun JsonObject.aliases(): List<String> {
+    val input = this["aliases"] ?: return emptyList()
+    if (input !is JsonArray || input.any { it !is JsonPrimitive || !it.isString }) {
+        invalidMemoryToolInput("aliases", "expected an array of strings")
+    }
+    return input.map { it.jsonPrimitive.content }
+}
+
+private fun JsonObject.snapshotSelection() = MemorySnapshot.Selection(
+    revision = this["revision"]?.takeUnless { it == JsonNull }?.let {
+        it.unquotedPrimitive()?.longOrNull ?: invalidMemoryToolInput("revision", "expected an integer")
+    },
+    knownAt = this["known_at"]?.takeUnless { it == JsonNull }?.let { parseMemoryToolInstant("known_at", it.text("known_at")) },
+)
+
+private fun JsonObject.searchLimit(): Int = this["limit"]?.let {
+    it.unquotedPrimitive()?.intOrNull ?: invalidMemoryToolInput("limit", "expected an integer")
+} ?: EntityApplicationService.DEFAULT_SEARCH_LIMIT
+
+private fun JsonElement.unquotedPrimitive(): JsonPrimitive? = (this as? JsonPrimitive)?.takeUnless { it.isString }
 
 private fun EntityApplicationService.Read<List<EntitySearchHit>>.toSearchToolJson(query: String): JsonObject {
     val revision = snapshot.revision
