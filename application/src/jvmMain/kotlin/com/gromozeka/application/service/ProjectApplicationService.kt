@@ -2,6 +2,7 @@ package com.gromozeka.application.service
 
 import com.gromozeka.domain.model.Conversation
 import com.gromozeka.domain.model.Project
+import com.gromozeka.domain.repository.ProjectProvisioningRepository
 import com.gromozeka.domain.repository.ProjectRepository
 import com.gromozeka.domain.repository.ConversationRepository
 import com.gromozeka.domain.service.ProjectDomainService
@@ -28,6 +29,8 @@ class ProjectApplicationService(
     private val projectRepository: ProjectRepository,
     private val conversationRepository: ConversationRepository,
     private val conversationTabLayoutService: UserConversationTabLayoutService,
+    private val skillTemplates: ProjectAgentSkillTemplates,
+    private val provisioning: ProjectProvisioningRepository,
     private val stateChanges: DeclarativeStateChangePublisher = NoOpDeclarativeStateChangePublisher,
 ) : ProjectDomainService {
     private val log = KLoggers.logger(this)
@@ -45,17 +48,16 @@ class ProjectApplicationService(
             "Project already exists: ${projectId.value}"
         }
         val now = Instant.fromEpochMilliseconds(System.currentTimeMillis())
-        val project = projectRepository.save(
-            Project(
-                id = projectId,
-                name = normalizedName,
-                description = description?.trim()?.takeIf { it.isNotEmpty() },
-                createdAt = now,
-                lastUsedAt = now,
-            )
+        val project = Project(
+            id = projectId,
+            name = normalizedName,
+            description = description?.trim()?.takeIf { it.isNotEmpty() },
+            createdAt = now,
+            lastUsedAt = now,
         )
-        stateChanges.publish(DeclarativeStateKey.projects)
-        return project
+        return provisioning.create(project, skillTemplates.instantiate(projectId, now)).also {
+            stateChanges.publish(DeclarativeStateKey.projects, DeclarativeStateKey.projectAgentSkills(it.id))
+        }
     }
 
     /**

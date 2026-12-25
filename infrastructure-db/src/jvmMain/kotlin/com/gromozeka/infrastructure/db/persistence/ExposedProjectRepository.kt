@@ -25,13 +25,7 @@ class ExposedProjectRepository : ProjectRepository {
                 it[lastUsedAt] = project.lastUsedAt
             }
         } else {
-            Projects.insert {
-                it[id] = project.id.value
-                it[name] = project.name
-                it[description] = project.description
-                it[createdAt] = project.createdAt
-                it[lastUsedAt] = project.lastUsedAt
-            }
+            insertProjectRow(project)
         }
 
         project
@@ -71,4 +65,14 @@ class ExposedProjectRepository : ProjectRepository {
         createdAt = this[Projects.createdAt],
         lastUsedAt = this[Projects.lastUsedAt]
     )
+}
+
+internal fun insertProjectRow(project: Project) {
+    Projects.insert {
+        it[id] = project.id.value
+        it[name] = project.name
+        it[description] = project.description
+        it[createdAt] = project.createdAt
+        it[lastUsedAt] = project.lastUsedAt
+    }
 }

@@ -1894,9 +1894,14 @@ resource never silently changes an existing runtime entity.
   not in static prompt definitions.
 - Change prompts in response to observed behavior and validate the assembled
   stack rather than only checking individual fragments.
-- Treat Agent Skills as imported project-scoped packages. Prefer
-  `grz_skill_export_to_directory` and `grz_skill_import_from_directory` for
-  model-driven editing so package bytes stay outside model context. Inline
+- Agent Skills are editable project-scoped packages. The distribution ships
+  `memory-read` and `memory-write` templates as `SKILL.md` resources. Server
+  startup seeds existing projects, and project creation seeds new projects.
+  Each template is considered once per project: an existing same-name package
+  wins, user edits are never overwritten, and deleting a copy does not restore
+  it on restart. Assign the copies to an agent through the normal Skill settings.
+- Prefer `grz_skill_export_to_directory` and `grz_skill_import_from_directory`
+  for model-driven editing so package bytes stay outside model context. Inline
   import/export is for small integrations and carries text and base64 binaries
   through model context.
 - Agent Skill import derives a workspace materialization plan. Runtime opening
