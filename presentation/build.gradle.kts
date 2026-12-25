@@ -153,7 +153,7 @@ kotlin {
     android {
         namespace = "com.gromozeka.presentation"
         compileSdk { version = release(37) { minorApiLevel = 1 } }
-        minSdk = 24
+        minSdk = 29
         compilerOptions {
             jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
         }
