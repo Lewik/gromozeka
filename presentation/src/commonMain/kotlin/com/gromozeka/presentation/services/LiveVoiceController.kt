@@ -226,7 +226,9 @@ internal class LiveVoiceController(
                     is ConversationRuntimeEvent.HistoryChanged -> if (connected && operatorSubscribed.isCompleted &&
                         event.kind == ConversationHistoryMutationKind.COMPACT
                     ) thinking("Оператор применил компакт контекста.")
-                    is ConversationRuntimeEvent.MessageEmitted, is ConversationRuntimeEvent.AgentTurnFailed ->
+                    is ConversationRuntimeEvent.MessageEmitted,
+                    is ConversationRuntimeEvent.AgentResponseCompleted,
+                    is ConversationRuntimeEvent.AgentTurnFailed ->
                         if (connected && operatorSubscribed.isCompleted) {
                             operatorFeedback.onEvent(event)?.let { update ->
                                 if (update.delegationIds.isEmpty()) thinking(update.text)
@@ -454,6 +456,10 @@ internal class LiveOperatorFeedback(private val conversationId: Conversation.Id)
         if (event.conversationId != conversationId) return null
         return when (event) {
             is ConversationRuntimeEvent.MessageEmitted -> onMessage(event)
+            is ConversationRuntimeEvent.AgentResponseCompleted -> {
+                delegations.entries.removeAll { it.value.appliedTurnId == event.turnId }
+                null
+            }
             is ConversationRuntimeEvent.AgentTurnFailed -> onFailure(event)
             else -> null
         }

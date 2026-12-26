@@ -1467,6 +1467,7 @@ class MemoryRealModelE2eTest {
                     is ConversationRuntimeEvent.MessageEmitted -> emittedMessages.add(event.message)
                     is ConversationRuntimeEvent.HistoryChanged,
                     is ConversationRuntimeEvent.CompactionWaitChanged,
+                    is ConversationRuntimeEvent.AgentResponseCompleted,
                     is ConversationRuntimeEvent.AgentTurnFailed,
                     -> Unit
                     is ConversationRuntimeEvent.ExecutionCompleted -> completed.complete(Unit)

@@ -571,11 +571,11 @@ class WorkerConversationRuntimeTaskRunner(
     override suspend fun runRuntimeTask(
         task: ConversationRuntimeTask,
         executor: ConversationRuntimeExecutorIdentity,
-        emitMessage: suspend (Conversation.Message) -> Unit,
+        emit: suspend (ConversationRuntimeTaskRunner.Emission) -> Unit,
     ): ConversationRuntimeTaskOutcome =
         when (val payload = task.payload) {
             is ConversationRuntimeTask.Payload.ToolExecution ->
-                toolExecutionTaskService.run(task, executor, payload, emitMessage)
+                toolExecutionTaskService.run(task, executor, payload) { emit(ConversationRuntimeTaskRunner.Emission.Message(it)) }
 
             else -> error(
                 "Worker cannot execute Server-owned runtime task ${payload::class.simpleName}: ${task.id.value}"

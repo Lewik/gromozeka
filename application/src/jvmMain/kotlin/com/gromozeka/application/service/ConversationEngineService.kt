@@ -147,8 +147,10 @@ class ConversationEngineService(
     override suspend fun runRuntimeTask(
         task: ConversationRuntimeTask,
         executor: ConversationRuntimeExecutorIdentity,
-        emitMessage: suspend (Conversation.Message) -> Unit,
+        emit: suspend (ConversationRuntimeTaskRunner.Emission) -> Unit,
     ): ConversationRuntimeTaskOutcome {
+        val emitMessage: suspend (Conversation.Message) -> Unit = { emit(ConversationRuntimeTaskRunner.Emission.Message(it)) }
+        val completeResponse: suspend () -> Unit = { emit(ConversationRuntimeTaskRunner.Emission.ResponseCompleted) }
         compactions.reconcileHistoryMutations(task.conversationId)
         return when (val payload = task.payload) {
             is ConversationRuntimeTask.Payload.PostMessage -> runPostMessageStep(task, executor, payload, emitMessage)
@@ -166,12 +168,12 @@ class ConversationEngineService(
             is ConversationRuntimeTask.Payload.HistoryMutation ->
                 runHistoryMutationStep(task, executor, payload)
             is ConversationRuntimeTask.Payload.ApplyPreparedCompaction -> runPreparedCompactionStep(task, executor, payload)
-            is ConversationRuntimeTask.Payload.LlmCall -> runLlmCallStep(task, executor, payload, emitMessage)
+            is ConversationRuntimeTask.Payload.LlmCall -> runLlmCallStep(task, executor, payload, emitMessage, completeResponse)
             is ConversationRuntimeTask.Payload.ResponseReview -> runResponseReviewStep(task, executor, payload, emitMessage)
             is ConversationRuntimeTask.Payload.ToolExecution ->
                 toolExecutionTaskService.run(task, executor, payload, emitMessage)
             is ConversationRuntimeTask.Payload.ToolResultProcessing ->
-                runToolResultProcessingStep(task, executor, payload, emitMessage)
+                runToolResultProcessingStep(task, executor, payload, emitMessage, completeResponse)
             is ConversationRuntimeTask.Payload.MemoryRecall -> runMemoryRecallStep(task, executor, payload, emitMessage)
             is ConversationRuntimeTask.Payload.MemoryRunCompletion ->
                 runMemoryRunCompletionStep(task, executor, payload, emitMessage)
@@ -477,6 +479,7 @@ class ConversationEngineService(
         executor: ConversationRuntimeExecutorIdentity,
         payload: ConversationRuntimeTask.Payload.LlmCall,
         emitMessage: suspend (Conversation.Message) -> Unit,
+        completeResponse: suspend () -> Unit,
     ): ConversationRuntimeTaskOutcome {
         val diagnosticStartedAt = System.nanoTime()
         val diagnosticId = uuid7().toString()
@@ -731,6 +734,8 @@ class ConversationEngineService(
                 context.automaticMemoryRememberEnabled, context.automaticMemoryRecallEnabled,
             )
             if (afterModel.requiresModelResponse) {
+                // A final answer stays complete when later input starts another response in the same turn.
+                if (outcome == AiStepOutcome.COMPLETE) completeResponse()
                 afterModel.messages.forEach { emitMessage(it) }
                 return ConversationRuntimeTaskOutcome.Continue(llmCallTask(task, conversationId, payload.rootUserMessageId,
                     payload.agentDefinitionId, payload.iteration + 1, afterModel.actorUserId),
@@ -946,6 +951,7 @@ class ConversationEngineService(
         executor: ConversationRuntimeExecutorIdentity,
         payload: ConversationRuntimeTask.Payload.ToolResultProcessing,
         emitMessage: suspend (Conversation.Message) -> Unit,
+        completeResponse: suspend () -> Unit,
     ): ConversationRuntimeTaskOutcome {
         val conversationId = task.conversationId
         val conversation = conversationService.findById(conversationId)
@@ -981,6 +987,7 @@ class ConversationEngineService(
             automaticMemoryRememberEnabled = context.automaticMemoryRememberEnabled,
             automaticMemoryRecallEnabled = context.automaticMemoryRecallEnabled,
         )
+        if (payload.returnDirect && queuedMessageEmission.requiresModelResponse) completeResponse()
         queuedMessageEmission.messages.forEach { queuedMessage ->
             emitMessage(queuedMessage)
         }

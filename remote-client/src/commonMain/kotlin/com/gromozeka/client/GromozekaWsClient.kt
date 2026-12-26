@@ -18,6 +18,7 @@ import com.gromozeka.remote.protocol.ClientPayload
 import com.gromozeka.remote.protocol.ClientPresentationDirective
 import com.gromozeka.remote.protocol.ClientRequest
 import com.gromozeka.remote.protocol.ClientSessionId
+import com.gromozeka.remote.protocol.ConversationAgentResponseCompletedEvent
 import com.gromozeka.remote.protocol.ConversationAgentTurnFailedEvent
 import com.gromozeka.remote.protocol.ConversationCompactionWaitChangedEvent
 import com.gromozeka.remote.protocol.ConversationExecutionCompletedEvent
@@ -375,6 +376,9 @@ internal class GromozekaWsClient(
                             cursorSequence = event.cursorSequence,
                         )
                     )
+                    is ConversationAgentResponseCompletedEvent -> emit(ConversationRuntimeEvent.AgentResponseCompleted(
+                        event.conversationId, event.turnId, event.taskId, event.cursorSequence,
+                    ))
                     is ConversationAgentTurnFailedEvent -> emit(ConversationRuntimeEvent.AgentTurnFailed(
                         event.conversationId, event.turnId, event.taskId, event.reason, event.cursorSequence,
                     ))
@@ -403,6 +407,7 @@ internal class GromozekaWsClient(
             is MessageUpsertedEvent -> cursorSequence
             is ConversationHistoryChangedEvent -> cursorSequence
             is ConversationExecutionCompletedEvent -> cursorSequence
+            is ConversationAgentResponseCompletedEvent -> cursorSequence
             is ConversationAgentTurnFailedEvent -> cursorSequence
             is ConversationExecutionFailedEvent -> cursorSequence
             else -> null
@@ -799,6 +804,7 @@ internal class GromozekaWsClient(
                     is ConversationHistoryChangedEvent -> routeConversationEvent(payload.subscriptionId, payload)
                     is ConversationExecutionCompletedEvent -> routeConversationEvent(payload.subscriptionId, payload)
                     is ConversationReplayCompletedEvent -> routeConversationEvent(payload.subscriptionId, payload)
+                    is ConversationAgentResponseCompletedEvent -> routeConversationEvent(payload.subscriptionId, payload)
                     is ConversationAgentTurnFailedEvent -> routeConversationEvent(payload.subscriptionId, payload)
                     is ConversationExecutionFailedEvent -> routeConversationEvent(payload.subscriptionId, payload)
                     is StateSyncInvalidatedEvent -> routeStateEvent(payload.subscriptionId, payload)

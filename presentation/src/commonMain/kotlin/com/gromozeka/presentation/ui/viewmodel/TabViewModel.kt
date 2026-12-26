@@ -532,7 +532,9 @@ class TabViewModel(
                 if (needsRefresh) loadMessages()
             }
             is ConversationRuntimeEvent.HistoryChanged -> loadMessages()
-            is ConversationRuntimeEvent.CompactionWaitChanged, is ConversationRuntimeEvent.AgentTurnFailed -> Unit
+            is ConversationRuntimeEvent.CompactionWaitChanged,
+            is ConversationRuntimeEvent.AgentResponseCompleted,
+            is ConversationRuntimeEvent.AgentTurnFailed -> Unit
             is ConversationRuntimeEvent.ExecutionCompleted -> {
                 finishRuntimeExecution()
                 if (runtimeReplayCompleted && event.shouldNotifyUser) {

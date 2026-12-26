@@ -916,6 +916,15 @@ sealed interface ConversationRuntimeEvent {
         override val cursorSequence: Long? = null,
     ) : ConversationRuntimeEvent
 
+    /** The response to inputs already applied to this turn is complete, even if the turn continues. */
+    @Serializable
+    data class AgentResponseCompleted(
+        override val conversationId: Conversation.Id,
+        val turnId: ConversationRuntimeTurnId,
+        val taskId: ConversationRuntimeTask.Id,
+        override val cursorSequence: Long? = null,
+    ) : ConversationRuntimeEvent
+
     @Serializable
     data class AgentTurnFailed(
         override val conversationId: Conversation.Id,
@@ -969,6 +978,7 @@ fun ConversationRuntimeEvent.forDurableJournal(): ConversationRuntimeEvent = whe
     is ConversationRuntimeEvent.ReplayCompleted,
     is ConversationRuntimeEvent.HistoryChanged,
     is ConversationRuntimeEvent.CompactionWaitChanged,
+    is ConversationRuntimeEvent.AgentResponseCompleted,
     is ConversationRuntimeEvent.AgentTurnFailed,
     is ConversationRuntimeEvent.ExecutionCompleted,
     is ConversationRuntimeEvent.ExecutionFailed,

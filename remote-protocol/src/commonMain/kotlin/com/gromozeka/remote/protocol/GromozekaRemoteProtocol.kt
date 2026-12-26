@@ -1687,6 +1687,16 @@ data class ConversationCompactionWaitChangedEvent(
 ) : ServerPayload
 
 @Serializable
+@SerialName("conversation_agent_response_completed")
+data class ConversationAgentResponseCompletedEvent(
+    val subscriptionId: String,
+    val conversationId: Conversation.Id,
+    val turnId: ConversationRuntimeTurnId,
+    val taskId: ConversationRuntimeTask.Id,
+    val cursorSequence: Long? = null,
+) : ServerPayload
+
+@Serializable
 @SerialName("conversation_agent_turn_failed")
 data class ConversationAgentTurnFailedEvent(
     val subscriptionId: String,

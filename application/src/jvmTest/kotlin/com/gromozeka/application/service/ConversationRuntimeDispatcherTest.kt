@@ -92,10 +92,10 @@ class ConversationRuntimeDispatcherTest {
             override suspend fun runRuntimeTask(
                 task: ConversationRuntimeTask,
                 executor: ConversationRuntimeExecutorIdentity,
-                emitMessage: suspend (Conversation.Message) -> Unit,
+                emit: suspend (ConversationRuntimeTaskRunner.Emission) -> Unit,
             ): ConversationRuntimeTaskOutcome = when (task.id) {
                 root.id -> {
-                    emitMessage(message)
+                    emit(ConversationRuntimeTaskRunner.Emission.Message(message))
                     ConversationRuntimeTaskOutcome.Continue(llm)
                 }
                 llm.id -> ConversationRuntimeTaskOutcome.Failed(ConversationRuntimeCompletion.Reason.MODEL_ERROR)
@@ -124,6 +124,77 @@ class ConversationRuntimeDispatcherTest {
             assertEquals(message.id, inserted.message.id)
             assertEquals(failure.turnId, inserted.turnId)
             assertIs<ConversationRuntimeEvent.AgentTurnFailed>(journal.single { it.sequence == failure.cursorSequence }.event)
+        } finally {
+            subscription.close()
+            executor.stop()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `the durable response boundary precedes later input and failure in the same turn`() = runBlocking<Unit> {
+        val coordinator = InMemoryConversationRuntimeCoordinator()
+        val eventBus = InMemoryConversationRuntimeEventBus()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val firstInput = userMessage("first-request")
+        val secondInput = userMessage("second-request")
+        val reply = firstInput.copy(
+            id = Conversation.Message.Id("first-reply"),
+            role = Conversation.Message.Role.ASSISTANT,
+            content = listOf(Conversation.Message.ContentItem.AssistantMessage(Conversation.Message.StructuredText("Done"))),
+        )
+        val root = runtimeAgentInvocationTask(firstInput)
+        val first = runtimeLlmTask(root, firstInput.id, iteration = 1)
+        val second = runtimeLlmTask(first, firstInput.id, iteration = 2)
+        val runner = object : ConversationRuntimeTaskRunner {
+            override suspend fun runRuntimeTask(
+                task: ConversationRuntimeTask,
+                executor: ConversationRuntimeExecutorIdentity,
+                emit: suspend (ConversationRuntimeTaskRunner.Emission) -> Unit,
+            ): ConversationRuntimeTaskOutcome = when (task.id) {
+                root.id -> {
+                    emit(ConversationRuntimeTaskRunner.Emission.Message(firstInput))
+                    ConversationRuntimeTaskOutcome.Continue(first)
+                }
+                first.id -> {
+                    emit(ConversationRuntimeTaskRunner.Emission.Message(reply))
+                    emit(ConversationRuntimeTaskRunner.Emission.ResponseCompleted)
+                    emit(ConversationRuntimeTaskRunner.Emission.Message(secondInput))
+                    ConversationRuntimeTaskOutcome.Continue(second)
+                }
+                second.id -> ConversationRuntimeTaskOutcome.Failed(ConversationRuntimeCompletion.Reason.MODEL_ERROR)
+                else -> error("Unexpected task: $task")
+            }
+        }
+        val executor = runtimeExecutor(coordinator, eventBus, runner, serverExecutorDescriptor("server-runtime", setOf(
+            ConversationRuntimeCapability.CONVERSATION_TURN,
+            ConversationRuntimeCapability.AI_REQUEST_RESPONSE,
+            ConversationRuntimeCapability.MEMORY_PIPELINE,
+        )), scope)
+        val subscription = eventBus.subscribe(conversationId)
+        try {
+            executor.start()
+            assertTrue(coordinator.submitMessage(root, MessageDelivery.STEER))
+            val failure = assertIs<ConversationRuntimeEvent.AgentTurnFailed>(withTimeout(TEST_EVENT_TIMEOUT_MS) {
+                subscription.events.first { it is ConversationRuntimeEvent.AgentTurnFailed }
+            })
+            val timeline = coordinator.listEventLogEntries(conversationId, afterSequence = null, limit = 20)
+                .map { it.event }.filter {
+                    it is ConversationRuntimeEvent.MessageEmitted || it is ConversationRuntimeEvent.AgentResponseCompleted ||
+                        it is ConversationRuntimeEvent.AgentTurnFailed
+                }
+            assertEquals(5, timeline.size)
+            assertEquals(firstInput.id, assertIs<ConversationRuntimeEvent.MessageEmitted>(timeline[0]).message.id)
+            assertEquals(reply.id, assertIs<ConversationRuntimeEvent.MessageEmitted>(timeline[1]).message.id)
+            val completed = assertIs<ConversationRuntimeEvent.AgentResponseCompleted>(timeline[2])
+            assertEquals(first.id, completed.taskId)
+            assertEquals(root.turnId, completed.turnId)
+            val inserted = assertIs<ConversationRuntimeEvent.MessageEmitted>(timeline[3])
+            assertEquals(secondInput.id, inserted.message.id)
+            assertEquals(completed.turnId, inserted.turnId)
+            assertEquals(second.id, failure.taskId)
+            assertEquals(completed.turnId, failure.turnId)
+            assertEquals(failure, assertIs<ConversationRuntimeEvent.AgentTurnFailed>(timeline[4]).copy(cursorSequence = failure.cursorSequence))
         } finally {
             subscription.close()
             executor.stop()
@@ -191,7 +262,7 @@ class ConversationRuntimeDispatcherTest {
                 val executed = java.util.concurrent.CopyOnWriteArrayList<ConversationRuntimeTask.Id>()
                 val runner = object : ConversationRuntimeTaskRunner {
                     override suspend fun runRuntimeTask(task: ConversationRuntimeTask, executor: ConversationRuntimeExecutorIdentity,
-                        emitMessage: suspend (Conversation.Message) -> Unit): ConversationRuntimeTaskOutcome {
+                        emit: suspend (ConversationRuntimeTaskRunner.Emission) -> Unit): ConversationRuntimeTaskOutcome {
                         executed.add(task.id)
                         return ConversationRuntimeTaskOutcome.CompleteTurn
                     }
@@ -283,7 +354,7 @@ class ConversationRuntimeDispatcherTest {
         val executed = java.util.concurrent.CopyOnWriteArrayList<ConversationRuntimeTask.Id>()
         val runner = object : ConversationRuntimeTaskRunner {
             override suspend fun runRuntimeTask(task: ConversationRuntimeTask, executor: ConversationRuntimeExecutorIdentity,
-                emitMessage: suspend (Conversation.Message) -> Unit): ConversationRuntimeTaskOutcome {
+                emit: suspend (ConversationRuntimeTaskRunner.Emission) -> Unit): ConversationRuntimeTaskOutcome {
                 executed.add(task.id)
                 started.complete(Unit)
                 failTask.await()
@@ -380,7 +451,7 @@ class ConversationRuntimeDispatcherTest {
         val replacement = runtimeAgentInvocationTask(userMessage("replacement-task"))
         val runner = object : ConversationRuntimeTaskRunner {
             override suspend fun runRuntimeTask(task: ConversationRuntimeTask, executor: ConversationRuntimeExecutorIdentity,
-                emitMessage: suspend (Conversation.Message) -> Unit): ConversationRuntimeTaskOutcome {
+                emit: suspend (ConversationRuntimeTaskRunner.Emission) -> Unit): ConversationRuntimeTaskOutcome {
                 check(task.id == failed.id)
                 error("Original task failure")
             }
@@ -512,7 +583,7 @@ class ConversationRuntimeDispatcherTest {
         }
         val runner = object : ConversationRuntimeTaskRunner {
             override suspend fun runRuntimeTask(task: ConversationRuntimeTask, executor: ConversationRuntimeExecutorIdentity,
-                emitMessage: suspend (Conversation.Message) -> Unit): ConversationRuntimeTaskOutcome {
+                emit: suspend (ConversationRuntimeTaskRunner.Emission) -> Unit): ConversationRuntimeTaskOutcome {
                 if (task.payload is ConversationRuntimeTask.Payload.ExecutionIncident) {
                     successorStarted.complete(Unit)
                     releaseSuccessor.await()
@@ -574,7 +645,7 @@ class ConversationRuntimeDispatcherTest {
             val attempts = java.util.concurrent.atomic.AtomicInteger()
             val runner = object : ConversationRuntimeTaskRunner {
                 override suspend fun runRuntimeTask(task: ConversationRuntimeTask, executor: ConversationRuntimeExecutorIdentity,
-                    emitMessage: suspend (Conversation.Message) -> Unit): ConversationRuntimeTaskOutcome {
+                    emit: suspend (ConversationRuntimeTaskRunner.Emission) -> Unit): ConversationRuntimeTaskOutcome {
                     if (task.payload is ConversationRuntimeTask.Payload.ExecutionIncident) {
                         incidentStarted.complete(Unit)
                         return ConversationRuntimeTaskOutcome.CompleteTurn
@@ -644,7 +715,7 @@ class ConversationRuntimeDispatcherTest {
             }
             val runner = object : ConversationRuntimeTaskRunner {
                 override suspend fun runRuntimeTask(task: ConversationRuntimeTask, executor: ConversationRuntimeExecutorIdentity,
-                    emitMessage: suspend (Conversation.Message) -> Unit): ConversationRuntimeTaskOutcome {
+                    emit: suspend (ConversationRuntimeTaskRunner.Emission) -> Unit): ConversationRuntimeTaskOutcome {
                     when (val payload = task.payload) {
                         is ConversationRuntimeTask.Payload.BackgroundActivityCompletion -> {
                             attempts += payload.sourceKey
@@ -1480,19 +1551,28 @@ class ConversationRuntimeDispatcherTest {
             assertTrue(harness.dispatcher.submitMessage(conversationId, message, agentDefinitionId, MessageDelivery.QUEUE))
             assertEquals(message.id.value, harness.runner.awaitStarted().id.value)
             harness.runner.releaseCurrentTask()
-            waitUntil { harness.coordinator.find(conversationId) == null }
+            waitUntil {
+                harness.coordinator.listEventLogEntries(conversationId, afterSequence = null, limit = 4)
+                    .lastOrNull()?.event is ConversationRuntimeEvent.ExecutionCompleted
+            }
 
             val replayedEvents = withTimeout(TEST_EVENT_TIMEOUT_MS) {
                 harness.dispatcher.observeConversation(conversationId, afterEventSequence = null)
-                    .take(3)
+                    .take(4)
                     .toList()
             }
 
-            assertTrue(replayedEvents[0] is ConversationRuntimeEvent.MessageEmitted)
-            assertTrue(replayedEvents[1] is ConversationRuntimeEvent.ExecutionCompleted)
-            assertTrue(replayedEvents[2] is ConversationRuntimeEvent.ReplayCompleted)
-            assertEquals(message.id.value, (replayedEvents[0] as ConversationRuntimeEvent.MessageEmitted).taskId?.value)
-            assertEquals(message.id.value, (replayedEvents[0] as ConversationRuntimeEvent.MessageEmitted).turnId?.value)
+            val reply = assertIs<ConversationRuntimeEvent.MessageEmitted>(replayedEvents[0])
+            val responseCompleted = assertIs<ConversationRuntimeEvent.AgentResponseCompleted>(replayedEvents[1])
+            val executionCompleted = assertIs<ConversationRuntimeEvent.ExecutionCompleted>(replayedEvents[2])
+            val replayCompleted = assertIs<ConversationRuntimeEvent.ReplayCompleted>(replayedEvents[3])
+            assertEquals(message.id.value, reply.taskId?.value)
+            assertEquals(message.id.value, reply.turnId?.value)
+            assertEquals(reply.taskId, responseCompleted.taskId)
+            assertEquals(reply.turnId, responseCompleted.turnId)
+            assertEquals(requireNotNull(reply.cursorSequence) + 1, responseCompleted.cursorSequence)
+            assertEquals(requireNotNull(responseCompleted.cursorSequence) + 1, executionCompleted.cursorSequence)
+            assertEquals(executionCompleted.cursorSequence, replayCompleted.cursorSequence)
         } finally {
             harness.close()
         }
@@ -1925,23 +2005,17 @@ class ConversationRuntimeDispatcherTest {
         override suspend fun runRuntimeTask(
             task: ConversationRuntimeTask,
             executor: ConversationRuntimeExecutorIdentity,
-            emitMessage: suspend (Conversation.Message) -> Unit,
+            emit: suspend (ConversationRuntimeTaskRunner.Emission) -> Unit,
         ): ConversationRuntimeTaskOutcome {
             startedTasks.send(task)
             releases.receive()
-            emitMessage(
-                Conversation.Message(
-                    id = Conversation.Message.Id("${task.id.value}:result"),
-                    conversationId = task.conversationId,
-                    role = Conversation.Message.Role.ASSISTANT,
-                    content = listOf(
-                        Conversation.Message.ContentItem.AssistantMessage(
-                            Conversation.Message.StructuredText("ok")
-                        )
-                    ),
-                    createdAt = Clock.System.now(),
-                )
-            )
+            emit(ConversationRuntimeTaskRunner.Emission.Message(Conversation.Message(
+                id = Conversation.Message.Id("${task.id.value}:result"),
+                conversationId = task.conversationId,
+                role = Conversation.Message.Role.ASSISTANT,
+                content = listOf(Conversation.Message.ContentItem.AssistantMessage(Conversation.Message.StructuredText("ok"))),
+                createdAt = Clock.System.now(),
+            )))
             return outcomeFor(task)
         }
 
@@ -1960,7 +2034,7 @@ class ConversationRuntimeDispatcherTest {
         override suspend fun runRuntimeTask(
             task: ConversationRuntimeTask,
             executor: ConversationRuntimeExecutorIdentity,
-            emitMessage: suspend (Conversation.Message) -> Unit,
+            emit: suspend (ConversationRuntimeTaskRunner.Emission) -> Unit,
         ): ConversationRuntimeTaskOutcome {
             executionOrder.send(task to executor)
             return outcomeFor(task)

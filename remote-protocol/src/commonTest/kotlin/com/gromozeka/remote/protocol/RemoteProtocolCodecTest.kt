@@ -643,7 +643,7 @@ class RemoteProtocolCodecTest {
     }
 
     @Test
-    fun operatorRepliesAndFailuresPreserveTheActualTurn() {
+    fun operatorRepliesAndResponseOutcomesPreserveTheActualTurn() {
         val conversation = Conversation.Id("operator-conversation")
         val turn = ConversationRuntimeTurnId("already-active")
         val step = ConversationRuntimeTask.Id("model-step")
@@ -657,10 +657,13 @@ class RemoteProtocolCodecTest {
         val inserted = GromozekaServerEnvelope("inserted", MessageUpsertedEvent(
             "subscription", conversation, step, input, cursorSequence = 5, turnId = turn,
         ))
-        val failed = GromozekaServerEnvelope("failed", ConversationAgentTurnFailedEvent(
-            "subscription", conversation, turn, step, ConversationRuntimeCompletion.Reason.MODEL_ERROR, cursorSequence = 6,
+        val completed = GromozekaServerEnvelope("completed", ConversationAgentResponseCompletedEvent(
+            "subscription", conversation, turn, step, cursorSequence = 6,
         ))
-        for (envelope in listOf(inserted, failed)) {
+        val failed = GromozekaServerEnvelope("failed", ConversationAgentTurnFailedEvent(
+            "subscription", conversation, turn, step, ConversationRuntimeCompletion.Reason.MODEL_ERROR, cursorSequence = 7,
+        ))
+        for (envelope in listOf(inserted, completed, failed)) {
             assertEquals(envelope, RemoteProtocolCodec.decodeServerText(RemoteProtocolCodec.encodeServerText(envelope)))
             assertEquals(envelope, RemoteProtocolCodec.decodeServerBinary(RemoteProtocolCodec.encodeServerBinary(envelope)))
         }

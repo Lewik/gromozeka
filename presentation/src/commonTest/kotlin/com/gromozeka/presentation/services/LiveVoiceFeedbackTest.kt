@@ -112,6 +112,46 @@ class LiveVoiceFeedbackTest {
     }
 
     @Test
+    fun `a failure after a complete reply reaches only the next steer in the same turn`() {
+        val conversation = Conversation.Id("operator")
+        val turn = ConversationRuntimeTurnId("receiving-turn")
+        val feedback = LiveOperatorFeedback(conversation)
+        val requestA = Conversation.Message.Id("request-a")
+        val requestB = Conversation.Message.Id("request-b")
+        feedback.registerDelegation(requestA, "live-a")
+        feedback.registerDelegation(requestB, "live-b")
+
+        val completedStep = ConversationRuntimeTask.Id("reply-step")
+        assertNull(feedback.onEvent(turnMessage(conversation, turn, "submission-a", requestA.value, fromOperator = false)))
+        assertEquals(listOf("live-a"), feedback.onEvent(turnMessage(conversation, turn, completedStep.value, "reply-a"))?.delegationIds)
+        assertNull(feedback.onEvent(ConversationRuntimeEvent.AgentResponseCompleted(conversation, turn, completedStep)))
+        assertTrue(feedback.awaitsDelivery(requestB))
+        assertNull(feedback.onEvent(turnMessage(conversation, turn, completedStep.value, requestB.value, fromOperator = false)))
+
+        val failure = ConversationRuntimeEvent.AgentTurnFailed(
+            conversation, turn, ConversationRuntimeTask.Id("next-model-step"), ConversationRuntimeCompletion.Reason.MODEL_ERROR,
+        )
+        assertEquals(listOf("live-b"), feedback.onEvent(failure)?.delegationIds)
+        assertNull(feedback.onEvent(failure))
+    }
+
+    @Test
+    fun `intermediate text does not close a delegation before a tool or model failure`() {
+        val conversation = Conversation.Id("operator")
+        val turn = ConversationRuntimeTurnId("receiving-turn")
+        val feedback = LiveOperatorFeedback(conversation)
+        val request = Conversation.Message.Id("request")
+        feedback.registerDelegation(request, "live-request")
+        assertNull(feedback.onEvent(turnMessage(conversation, turn, "submission", request.value, fromOperator = false)))
+        assertEquals(listOf("live-request"), feedback.onEvent(turnMessage(conversation, turn, "step-one", "progress"))?.delegationIds)
+
+        val failure = ConversationRuntimeEvent.AgentTurnFailed(
+            conversation, turn, ConversationRuntimeTask.Id("step-two"), ConversationRuntimeCompletion.Reason.MODEL_ERROR,
+        )
+        assertEquals(listOf("live-request"), feedback.onEvent(failure)?.delegationIds)
+    }
+
+    @Test
     fun `a failure before a delegation enters history must identify its submission task`() {
         val conversation = Conversation.Id("operator")
         val feedback = LiveOperatorFeedback(conversation)
