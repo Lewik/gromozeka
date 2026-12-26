@@ -623,6 +623,24 @@ class RemoteProtocolCodecTest {
     }
 
     @Test
+    fun liveCallStartAndCompactionProgressAreScopedToAConversation() {
+        val conversationId = Conversation.Id("operator-conversation")
+        val start = GromozekaClientEnvelope("start", StartLiveVoiceRequest(conversationId, "stone", "v=0"))
+        val waiting = GromozekaServerEnvelope("waiting", ConversationCompactionWaitChangedEvent(
+            "subscription", conversationId, ConversationRuntimeTask.Id("operator-task"), waiting = true,
+        ))
+
+        val startJson = RemoteProtocolCodec.encodeClientText(start)
+        val waitingJson = RemoteProtocolCodec.encodeServerText(waiting)
+        assertFalse(startJson.contains("\"threadId\""))
+        assertFalse(waitingJson.contains("\"threadId\""))
+        assertEquals(start, RemoteProtocolCodec.decodeClientText(startJson))
+        assertEquals(waiting, RemoteProtocolCodec.decodeServerText(waitingJson))
+        assertEquals(start, RemoteProtocolCodec.decodeClientBinary(RemoteProtocolCodec.encodeClientBinary(start)))
+        assertEquals(waiting, RemoteProtocolCodec.decodeServerBinary(RemoteProtocolCodec.encodeServerBinary(waiting)))
+    }
+
+    @Test
     fun threadVoiceSessionPayloadsRoundTripWithTheirBoundTargetAndLifecycle() {
         val sessionId = ThreadVoiceSession.Id("thread-voice-1")
         val conversationId = Conversation.Id("conversation-1")

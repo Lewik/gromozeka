@@ -1679,7 +1679,6 @@ data class ConversationHistoryChangedEvent(
 data class ConversationCompactionWaitChangedEvent(
     val subscriptionId: String,
     val conversationId: Conversation.Id,
-    val threadId: Conversation.Thread.Id,
     val taskId: ConversationRuntimeTask.Id,
     val waiting: Boolean,
 ) : ServerPayload

@@ -13,7 +13,6 @@ import com.gromozeka.domain.model.requireVoiceConversationTarget
 import com.gromozeka.domain.repository.AgentRepository
 import com.gromozeka.domain.repository.ConversationRepository
 import com.gromozeka.domain.repository.PromptRepository
-import com.gromozeka.domain.repository.ThreadRepository
 import com.gromozeka.domain.service.AiConfigurationService
 import com.gromozeka.domain.service.LiveVoiceProvider
 import com.gromozeka.domain.service.ProjectAccessService
@@ -40,7 +39,6 @@ class LiveVoiceApplicationService(
     private val aiConfiguration: AiConfigurationService,
     private val provider: LiveVoiceProvider,
     private val conversations: ConversationRepository,
-    private val threads: ThreadRepository,
     private val agents: AgentRepository,
     private val prompts: PromptRepository,
     private val projectAccess: ProjectAccessService,
@@ -50,7 +48,6 @@ class LiveVoiceApplicationService(
         val id: String,
         val ownerId: User.Id,
         val conversationId: Conversation.Id,
-        val threadId: Conversation.Thread.Id,
         val captures: ConcurrentHashMap<String, CompletableDeferred<ByteArray?>> = ConcurrentHashMap(),
     )
 
@@ -63,7 +60,7 @@ class LiveVoiceApplicationService(
         require(request.offerSdp.length <= 160_000 && request.offerSdp.startsWith("v=0") &&
             request.offerSdp.lineSequence().any { it.startsWith("m=audio ") }) { "Expected a WebRTC audio offer" }
         require(request.voice.matches(Regex("[a-z][a-z0-9_-]{0,63}"))) { "Invalid Live voice name" }
-        requireTarget(user, request.conversationId, request.threadId)
+        requireTarget(user, request.conversationId)
 
         aiConfiguration.refreshIfChanged()
         val runtime = requireNotNull(aiConfiguration.resolveAiRuntimeIfAvailable(AiRuntimeAssignment.Purpose.LIVE_VOICE)) {
@@ -81,7 +78,7 @@ class LiveVoiceApplicationService(
             "The Live voice role is unavailable"
         }
         val opened = provider.open(runtime, prompt.content, request.voice, request.offerSdp)
-        val call = Call(opened.sessionId, user.id, request.conversationId, request.threadId)
+        val call = Call(opened.sessionId, user.id, request.conversationId)
         check(calls.putIfAbsent(connectionId, call) == null) { "A Live call is already bound to this client" }
         log.info { "LIVE_VOICE opened session=${call.id} conversation=${call.conversationId.value} voice=${request.voice}" }
         return LiveVoiceStartedResponse(opened.sessionId, opened.answerSdp)
@@ -91,7 +88,7 @@ class LiveVoiceApplicationService(
         val call = requireCall(connectionId, user, request.sessionId)
         require(request.eventId.matches(Regex("[A-Za-z0-9_-]{1,128}"))) { "Invalid Live event id" }
         require(request.text.isNotBlank() && request.text.length <= 32_000) { "Invalid Live text" }
-        requireTarget(user, call.conversationId, call.threadId)
+        requireTarget(user, call.conversationId)
         val isLive = request.kind == LiveVoiceTextKind.LIVE_TRANSCRIPT
         val isDelegation = request.kind == LiveVoiceTextKind.DELEGATION
         request.screen?.let {
@@ -120,15 +117,14 @@ class LiveVoiceApplicationService(
             agentDefinitionId = operatorId.takeIf { isDelegation },
             delivery = if (isDelegation) MessageDelivery.STEER else MessageDelivery.QUEUE,
             actorUserId = call.ownerId,
-            expectedThreadId = call.threadId,
             acceptPreviouslySubmitted = true,
         )
         if (isDelegation) log.info { "LIVE_VOICE delegated session=${call.id} event=${request.eventId} accepted=$accepted" }
         return accepted
     }
 
-    fun deliversOperatorSpeech(userId: User.Id, conversationId: Conversation.Id, threadId: Conversation.Thread.Id): Boolean =
-        calls.values.any { it.ownerId == userId && it.conversationId == conversationId && it.threadId == threadId }
+    fun hasActiveCall(userId: User.Id, conversationId: Conversation.Id): Boolean =
+        calls.values.any { it.ownerId == userId && it.conversationId == conversationId }
 
     fun close(connectionId: String, user: User, sessionId: String): Boolean {
         val call = requireCall(connectionId, user, sessionId)
@@ -148,12 +144,11 @@ class LiveVoiceApplicationService(
     suspend fun captureScreen(
         ownerId: User.Id,
         conversationId: Conversation.Id,
-        threadId: Conversation.Thread.Id,
         send: suspend (String, CaptureLiveScreenDirective) -> Unit,
     ): ByteArray? {
         val (connectionId, call) = calls.entries.filter {
             val candidate = it.value
-            candidate.ownerId == ownerId && candidate.conversationId == conversationId && candidate.threadId == threadId
+            candidate.ownerId == ownerId && candidate.conversationId == conversationId
         }.singleOrNull() ?: return null
         val captureId = uuid7()
         val response = CompletableDeferred<ByteArray?>()
@@ -196,11 +191,10 @@ class LiveVoiceApplicationService(
             "This client has no active Live call with that id"
         }
 
-    private suspend fun requireTarget(user: User, conversationId: Conversation.Id, threadId: Conversation.Thread.Id) {
+    private suspend fun requireTarget(user: User, conversationId: Conversation.Id) {
         require(user.canUseAi) { "AI access is not allowed for this user" }
         val conversation = requireNotNull(conversations.findById(conversationId)) { "The Operator conversation is unavailable" }
         projectAccess.requirePermission(user.id, conversation.projectId, ProjectPermission.WRITE)
-        val thread = requireNotNull(threads.findById(threadId)) { "The Operator thread is unavailable" }
-        requireVoiceConversationTarget(conversation, thread, user.id, operatorId)
+        requireVoiceConversationTarget(conversation, user.id, operatorId)
     }
 }

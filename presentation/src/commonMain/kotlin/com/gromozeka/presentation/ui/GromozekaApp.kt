@@ -270,7 +270,7 @@ fun GromozekaAppContent(
                     try {
                         val saved = liveVoiceState?.conversationId ?: pinnedOperator
                         val target = if (saved != null) {
-                            requireNotNull(appComponents.conversationService.findById(saved)) { "The pinned Operator thread is unavailable" }
+                            requireNotNull(appComponents.conversationService.findById(saved)) { "The pinned Operator conversation is unavailable" }
                         } else {
                             val project = requireNotNull(currentTab).projectId
                             val operator = requireNotNull(appComponents.agentService.findById(operatorId)) { "The Operator agent is unavailable" }
@@ -916,7 +916,7 @@ fun GromozekaAppContent(
                                         } },
                                         onStart = liveVoiceTarget?.let { target ->
                                             {
-                                                liveVoiceController.start(target.id, target.currentThread, remoteClientSettings.liveVoiceName)
+                                                liveVoiceController.start(target.id, remoteClientSettings.liveVoiceName)
                                                 if (remoteClientSettings.pinnedOperatorConversationId != target.id) coroutineScope.launch {
                                                     val settingsService = appComponents.remoteClientSettingsService
                                                     settingsService.saveSettings(settingsService.settingsFlow.value.copy(pinnedOperatorConversationId = target.id))

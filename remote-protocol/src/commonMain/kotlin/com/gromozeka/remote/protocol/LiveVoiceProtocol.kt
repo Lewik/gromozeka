@@ -9,7 +9,6 @@ import kotlinx.serialization.Serializable
 @SerialName("start_live_voice")
 data class StartLiveVoiceRequest(
     val conversationId: Conversation.Id,
-    val threadId: Conversation.Thread.Id,
     val voice: String,
     val offerSdp: String,
 ) : ClientRequest

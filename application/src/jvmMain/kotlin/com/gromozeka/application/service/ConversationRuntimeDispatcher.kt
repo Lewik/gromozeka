@@ -56,6 +56,9 @@ class ConversationRuntimeDispatcher(
         expectedThreadId: Conversation.Thread.Id? = null,
         acceptPreviouslySubmitted: Boolean = false,
     ): Boolean {
+        require(expectedThreadId == null || agentDefinitionId != null) {
+            "Expected thread binding requires an addressed agent invocation"
+        }
         artifactReferenceValidator.validateReferences(conversationId, message.content)
         val task = messageSubmissionTask(
             conversationId = conversationId,
@@ -429,7 +432,7 @@ class ConversationRuntimeDispatcher(
                     agentDefinitionId = it,
                     expectedThreadId = expectedThreadId,
                 )
-            } ?: ConversationRuntimeTask.Payload.PostMessage(userMessage, autoRespondAgentIds, expectedThreadId = expectedThreadId),
+            } ?: ConversationRuntimeTask.Payload.PostMessage(userMessage, autoRespondAgentIds),
             placement = placement,
             idempotencyKey = "conversation:${conversationId.value}:message:${userMessage.id.value}",
             requirements = ConversationRuntimeTaskRequirements(

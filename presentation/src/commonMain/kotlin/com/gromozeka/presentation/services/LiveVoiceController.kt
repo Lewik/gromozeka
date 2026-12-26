@@ -64,7 +64,7 @@ internal class LiveVoiceController(
         val screenShared: Boolean = false,
         val screenChanging: Boolean = false,
     )
-    private class Call(val conversationId: Conversation.Id, val threadId: Conversation.Thread.Id, val voice: String) {
+    private class Call(val conversationId: Conversation.Id, val voice: String) {
         val ready = CompletableDeferred<Unit>()
         val stop = CompletableDeferred<Unit>()
         val closed = CompletableDeferred<Unit>()
@@ -78,9 +78,9 @@ internal class LiveVoiceController(
     val state = mutable.asStateFlow()
     private var active: Call? = null
 
-    fun start(conversationId: Conversation.Id, threadId: Conversation.Thread.Id, voice: String) {
+    fun start(conversationId: Conversation.Id, voice: String) {
         check(active == null) { "Stop the current Live call first" }
-        val call = Call(conversationId, threadId, voice)
+        val call = Call(conversationId, voice)
         active = call
         mutable.value = State(conversationId, Phase.STARTING)
         call.job = scope.launch(start = CoroutineStart.UNDISPATCHED) { runCall(call) }
@@ -127,7 +127,7 @@ internal class LiveVoiceController(
             val offer = connection.createOffer()
             if (call.stop.isCompleted) return
             call.openingOnServer = true
-            val started = service.start(StartLiveVoiceRequest(call.conversationId, call.threadId, call.voice, offer))
+            val started = service.start(StartLiveVoiceRequest(call.conversationId, call.voice, offer))
             sessionId = started.sessionId
             if (call.stop.isCompleted) return
             connection.acceptAnswer(started.answerSdp)
@@ -157,7 +157,7 @@ internal class LiveVoiceController(
     private suspend fun exchange(call: Call, media: LiveVoiceMedia, sessionId: String) = coroutineScope {
         val transcript = LiveVoiceTranscript()
         var connected = false
-        val visibleOutput = LiveOperatorOutput(call.threadId)
+        val visibleOutput = LiveOperatorOutput(call.conversationId)
         val operatorSubscribed = CompletableDeferred<Unit>()
         var compactionStatus: String? = null
         var flushTranscript: Job? = null
@@ -217,7 +217,7 @@ internal class LiveVoiceController(
                             }
                         }
                     }
-                    is ConversationRuntimeEvent.CompactionWaitChanged -> if (connected && operatorSubscribed.isCompleted && event.threadId == call.threadId) {
+                    is ConversationRuntimeEvent.CompactionWaitChanged -> if (connected && operatorSubscribed.isCompleted) {
                         thinking(if (event.waiting) "Ответ Оператора ждёт завершения компакта контекста."
                         else "Ответ Оператора больше не ждёт компакт контекста.")
                     }
@@ -385,12 +385,12 @@ internal class LiveVoiceTranscript {
     }
 }
 
-internal class LiveOperatorOutput(private val threadId: Conversation.Thread.Id) {
+internal class LiveOperatorOutput(private val conversationId: Conversation.Id) {
     private val sent = mutableMapOf<Conversation.Message.Id, String>()
 
     fun newText(event: ConversationRuntimeEvent.MessageEmitted): String? {
         val message = event.message
-        if (event.historyThreadId != threadId ||
+        if (event.conversationId != conversationId ||
             (message.author as? Conversation.Message.Author.Agent)?.agentDefinitionId != RuntimeCatalogTemplateDefaults.operatorAgentId
         ) return null
         val text = message.content.filterIsInstance<Conversation.Message.ContentItem.AssistantMessage>()

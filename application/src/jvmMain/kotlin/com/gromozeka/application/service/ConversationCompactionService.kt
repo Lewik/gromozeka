@@ -151,7 +151,7 @@ class ConversationCompactionService internal constructor(
             } else if (prepared.status == ProactiveCompaction.Status.RUNNING && thresholdExceeded) {
                 log.info { "COMPACTION phase=waiting id=${prepared.id} inputTokens=$occupied threshold=$threshold" }
                 val awaited = prepared
-                reportCompactionWait(task, conversation.currentThread) { preparations.await(awaited) }
+                reportCompactionWait(task) { preparations.await(awaited) }
                 currentCoroutineContext().ensureActive()
                 beforeCommit()
                 prepared = runtimeCoordinator.proactiveCompaction(conversation.id)
@@ -198,7 +198,7 @@ class ConversationCompactionService internal constructor(
         }
         currentCoroutineContext().ensureActive()
         beforeCommit()
-        return reportCompactionWait(task, conversation.currentThread) {
+        return reportCompactionWait(task) {
             val started = System.nanoTime()
             log.info { "COMPACTION phase=start id=${checkpointId.value} mode=blocking inputTokens=$occupied sources=${prefix.size} retained=${sources.size - prefix.size}" }
             val pins = preparationScope.pinPrompts(conversation)
@@ -545,12 +545,8 @@ class ConversationCompactionService internal constructor(
         )))
     }
 
-    private suspend fun <T> reportCompactionWait(
-        task: ConversationRuntimeTask,
-        threadId: Conversation.Thread.Id,
-        wait: suspend () -> T,
-    ): T {
-        val event = ConversationRuntimeEvent.CompactionWaitChanged(task.conversationId, threadId, task.id, waiting = true)
+    private suspend fun <T> reportCompactionWait(task: ConversationRuntimeTask, wait: suspend () -> T): T {
+        val event = ConversationRuntimeEvent.CompactionWaitChanged(task.conversationId, task.id, waiting = true)
         events.publish(event)
         try {
             return wait()

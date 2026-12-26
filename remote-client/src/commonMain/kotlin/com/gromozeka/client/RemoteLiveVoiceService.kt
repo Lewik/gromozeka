@@ -34,7 +34,7 @@ class RemoteLiveVoiceService internal constructor(
 
     suspend fun submit(request: SubmitLiveVoiceTextRequest) {
         check(client.requestTyped<SubmitLiveVoiceTextRequest, OperationResultResponse>(request).success) {
-            "The Operator thread did not accept Live input"
+            "The Operator conversation did not accept Live input"
         }
     }
 

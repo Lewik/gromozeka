@@ -1039,16 +1039,16 @@ class GromozekaRemoteServer(
                                     )
                                 } else if ((event.message.author as? Conversation.Message.Author.Agent)?.agentDefinitionId !=
                                     com.gromozeka.domain.model.RuntimeCatalogTemplateDefaults.operatorAgentId ||
-                                    !liveVoiceApplicationService.deliversOperatorSpeech(currentUser.id, event.conversationId, view.first)
+                                    !liveVoiceApplicationService.hasActiveCall(currentUser.id, event.conversationId)
                                 ) {
                                     clientPresentationRegistry.present(currentUser.id, event.message)
                                 }
                             }
                         }
                         is ConversationRuntimeEvent.CompactionWaitChanged -> if (liveEventsStarted &&
-                            liveVoiceApplicationService.deliversOperatorSpeech(currentUser.id, event.conversationId, event.threadId)
+                            liveVoiceApplicationService.hasActiveCall(currentUser.id, event.conversationId)
                         ) sender.send(command.subscriptionId, ConversationCompactionWaitChangedEvent(
-                            command.subscriptionId, event.conversationId, event.threadId, event.taskId, event.waiting,
+                            command.subscriptionId, event.conversationId, event.taskId, event.waiting,
                         ), encoding)
                         is ConversationRuntimeEvent.HistoryChanged -> sender.send(
                             command.subscriptionId,

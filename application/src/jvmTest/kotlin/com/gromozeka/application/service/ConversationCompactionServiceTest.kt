@@ -401,7 +401,8 @@ class ConversationCompactionServiceTest {
             if (invocation.method.name == "publish") {
                 val event = invocation.arguments[0]
                 if (event is ConversationRuntimeEvent.CompactionWaitChanged) {
-                    assertEquals(conversation.currentThread, event.threadId)
+                    assertEquals(conversation.id, event.conversationId)
+                    assertEquals(task.id, event.taskId)
                     order += if (event.waiting) "compact-wait-start" else "compact-wait-end"
                 } else order += "event"
                 Unit

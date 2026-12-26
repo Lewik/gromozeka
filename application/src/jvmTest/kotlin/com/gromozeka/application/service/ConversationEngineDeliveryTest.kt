@@ -1052,13 +1052,21 @@ class ConversationEngineDeliveryTest {
         }
     }
 
-    @Test fun `COW compaction keeps the root and queued steering across continuation`() = runBlocking {
+    @Test fun `COW compaction keeps the root and pending input addressed to the conversation`() = runBlocking {
         val f = Fixture()
         val root = f.messages.single()
         val running = f.begin()
-        f.onCompact = { request ->
+        val target = Conversation.Thread.Id("compacted-thread")
+        val transcript = input("queued-transcript").let { task ->
+            task.copy(payload = ConversationRuntimeTask.Payload.PostMessage(requireNotNull(task.userMessageOrNull())))
+        }
+        assertTrue(f.coordinator.submitMessage(transcript, MessageDelivery.QUEUE))
+        val transcriptHistoryVersions = mutableListOf<Conversation.Thread.Id>()
+        f.onAppend = { message ->
+            if (message.id.value == transcript.id.value) transcriptHistoryVersions += f.currentConversation.currentThread
+        }
+        f.onCompact = {
             assertTrue(f.requests.isEmpty())
-            val target = Conversation.Thread.Id("compacted-thread")
             f.messages += root.copy(id = Conversation.Message.Id("checkpoint"), role = Conversation.Message.Role.ASSISTANT,
                 author = Conversation.Message.Author.Agent(agentId, "Test"),
                 content = listOf(ContentItem.ContextCompactionResult(
@@ -1085,6 +1093,8 @@ class ConversationEngineDeliveryTest {
         assertEquals(root.id.value, request.options.toolContext[com.gromozeka.domain.tool.TOOL_CONTEXT_TARGET_MESSAGE_ID])
         assertTrue(request.messages.any { it.id.value == "late-steering" })
         assertEquals(root, f.messages.single { it.id == root.id })
+        assertEquals(listOf(target), transcriptHistoryVersions)
+        assertEquals(1, f.emitted.count { it.id.value == transcript.id.value })
         assertEquals(listOf(false, true), f.compactionChecks.map { it.second })
     }
 

@@ -16,7 +16,6 @@ import com.gromozeka.domain.model.ai.AiRuntimeSelection
 import com.gromozeka.domain.repository.AgentRepository
 import com.gromozeka.domain.repository.ConversationRepository
 import com.gromozeka.domain.repository.PromptRepository
-import com.gromozeka.domain.repository.ThreadRepository
 import com.gromozeka.domain.service.AiConfigurationService
 import com.gromozeka.domain.service.ArtifactReferenceValidator
 import com.gromozeka.domain.service.ConversationRuntimeCoordinator
@@ -29,7 +28,6 @@ import com.gromozeka.domain.service.ResolvedAiRuntime
 import com.gromozeka.domain.tool.AiToolResult
 import com.gromozeka.domain.tool.TOOL_CONTEXT_AGENT_DEFINITION_ID
 import com.gromozeka.domain.tool.TOOL_CONTEXT_CONVERSATION_ID
-import com.gromozeka.domain.tool.TOOL_CONTEXT_THREAD_ID
 import com.gromozeka.domain.tool.TOOL_CONTEXT_USER_ID
 import com.gromozeka.domain.tool.ToolExecutionContext
 import com.gromozeka.remote.protocol.CaptureLiveScreenDirective
@@ -57,7 +55,7 @@ import org.mockito.Mockito
 
 class LiveVoiceApplicationServiceTest {
     @Test
-    fun `transcript does not wake Operator and one delegation uses the regular thread and STEER`() = runBlocking<Unit> {
+    fun `transcript does not wake Operator and one delegation uses the conversation and STEER`() = runBlocking<Unit> {
         val f = Fixture()
         val call = f.service.start("client", f.user, f.start)
         assertEquals("live-fixture", call.sessionId)
@@ -71,21 +69,40 @@ class LiveVoiceApplicationServiceTest {
         assertEquals(3, tasks.size)
         assertEquals(listOf(MessageDelivery.QUEUE, MessageDelivery.QUEUE, MessageDelivery.STEER), f.deliveries)
         val transcript = tasks.take(2).map { assertIs<ConversationRuntimeTask.Payload.PostMessage>(it.payload) }
-        assertTrue(transcript.all { it.autoRespondAgentIds.isEmpty() && it.expectedThreadId == f.thread.id })
+        assertTrue(transcript.all { it.autoRespondAgentIds.isEmpty() })
         assertEquals(listOf(Conversation.Message.Role.USER, Conversation.Message.Role.ASSISTANT), transcript.map { it.userMessage.role })
         val delegation = assertIs<ConversationRuntimeTask.Payload.AgentInvocation>(tasks.last().payload)
         assertEquals(RuntimeCatalogTemplateDefaults.operatorAgentId, delegation.agentDefinitionId)
-        assertEquals(f.thread.id, delegation.expectedThreadId)
+        assertNull(delegation.expectedThreadId)
         assertEquals(f.user.id, tasks.last().actorUserId)
     }
 
     @Test
-    fun `changing the active thread or closing the call prevents further delivery`() = runBlocking<Unit> {
+    fun `the same call accepts transcripts and delegations across changes to conversation history`() = runBlocking<Unit> {
         val f = Fixture()
         f.service.start("client", f.user, f.start)
-        f.conversation = f.conversation.copy(currentThread = Conversation.Thread.Id("another-thread"))
-        assertFailsWith<IllegalArgumentException> { f.submit(LiveVoiceTextKind.CALLER_TRANSCRIPT, "caller") }
+        assertTrue(f.submit(LiveVoiceTextKind.DELEGATION, "before-compaction"))
+        val originalTask = f.runtime.listPending(f.conversation.id).single()
+
+        f.conversation = f.conversation.copy(currentThread = Conversation.Thread.Id("compacted-history"))
+        assertTrue(f.submit(LiveVoiceTextKind.CALLER_TRANSCRIPT, "after-compaction"))
+        f.conversation = f.conversation.copy(currentThread = Conversation.Thread.Id("edited-history"))
+        assertTrue(f.submit(LiveVoiceTextKind.DELEGATION, "after-edit"))
+        assertTrue(f.submit(LiveVoiceTextKind.DELEGATION, "before-compaction"))
+
+        assertTrue(f.service.hasActiveCall(f.user.id, f.conversation.id))
+        val tasks = f.runtime.listPending(f.conversation.id)
+        assertEquals(3, tasks.size)
+        assertEquals(originalTask, tasks.single { it.id == originalTask.id })
+        assertEquals(listOf(MessageDelivery.STEER, MessageDelivery.QUEUE, MessageDelivery.STEER), f.deliveries)
+    }
+
+    @Test
+    fun `closing the call prevents further delivery`() = runBlocking<Unit> {
+        val f = Fixture()
+        f.service.start("client", f.user, f.start)
         assertTrue(f.service.close("client", f.user, "live-fixture"))
+        assertFalse(f.service.hasActiveCall(f.user.id, f.conversation.id))
         assertFailsWith<IllegalArgumentException> { f.submit(LiveVoiceTextKind.DELEGATION, "late") }
         assertTrue(f.runtime.listPending(f.conversation.id).isEmpty())
     }
@@ -94,7 +111,7 @@ class LiveVoiceApplicationServiceTest {
     fun `screen tool request reaches only its bound call and accepts a fresh reply once`() = runBlocking<Unit> {
         val f = Fixture()
         f.service.start("client", f.user, f.start)
-        val bytes = f.service.captureScreen(f.user.id, f.conversation.id, f.thread.id) { connection, request ->
+        val bytes = f.service.captureScreen(f.user.id, f.conversation.id) { connection, request ->
             assertEquals("client", connection)
             val reply = SubmitLiveScreenRequest(request.sessionId, request.captureId, "/9j/2Q==")
             assertFalse(f.service.submitScreen("other-client", f.user, reply))
@@ -102,8 +119,13 @@ class LiveVoiceApplicationServiceTest {
             assertFalse(f.service.submitScreen(connection, f.user, reply))
         }
         assertContentEquals(byteArrayOf(0xff.toByte(), 0xd8.toByte(), 0xff.toByte(), 0xd9.toByte()), bytes)
-        assertNull(f.service.captureScreen(f.user.id, f.conversation.id, Conversation.Thread.Id("other")) { _, _ ->
-            error("A different thread cannot request that screen")
+        val otherConversation = Conversation.Id("other-operator-conversation")
+        assertFalse(f.service.hasActiveCall(f.user.id, otherConversation))
+        assertNull(f.service.captureScreen(f.user.id, otherConversation) { _, _ ->
+            error("A different conversation cannot request that screen")
+        })
+        assertNull(f.service.captureScreen(User.Id("other-user"), f.conversation.id) { _, _ ->
+            error("Another user cannot request that screen")
         })
     }
 
@@ -111,7 +133,7 @@ class LiveVoiceApplicationServiceTest {
     fun `closing the call drops outstanding and late screen frames`() = runBlocking<Unit> {
         val f = Fixture()
         f.service.start("client", f.user, f.start)
-        val bytes = f.service.captureScreen(f.user.id, f.conversation.id, f.thread.id) { connection, request ->
+        val bytes = f.service.captureScreen(f.user.id, f.conversation.id) { connection, request ->
             assertTrue(f.service.close(connection, f.user, request.sessionId))
             assertFalse(f.service.submitScreen(connection, f.user, SubmitLiveScreenRequest(request.sessionId, request.captureId, "/9j/2Q==")))
         }
@@ -137,9 +159,9 @@ class LiveVoiceApplicationServiceTest {
             TOOL_CONTEXT_USER_ID to f.user.id.value,
             TOOL_CONTEXT_AGENT_DEFINITION_ID to RuntimeCatalogTemplateDefaults.operatorAgentId.value,
             TOOL_CONTEXT_CONVERSATION_ID to f.conversation.id.value,
-            TOOL_CONTEXT_THREAD_ID to f.thread.id.value,
         ))
         assertIs<AiToolResult.Binary>(tool.callResult("{}", context).content.single())
+        f.conversation = f.conversation.copy(currentThread = Conversation.Thread.Id("edited-history"))
         assertIs<AiToolResult.Binary>(tool.callResult("""{"after_action":true}""", context).content.single())
         assertEquals(listOf(0L, 500L), requestsAt)
     }
@@ -156,8 +178,7 @@ class LiveVoiceApplicationServiceTest {
             createdAt = now,
             updatedAt = now,
         )
-        val thread = Conversation.Thread(conversation.currentThread, conversation.id, createdAt = now, updatedAt = now)
-        val start = StartLiveVoiceRequest(conversation.id, thread.id, "stone", "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n")
+        val start = StartLiveVoiceRequest(conversation.id, "stone", "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n")
         val runtime = InMemoryConversationRuntimeCoordinator()
         val deliveries = mutableListOf<MessageDelivery>()
         private val coordinator = object : ConversationRuntimeCoordinator by runtime {
@@ -191,9 +212,6 @@ class LiveVoiceApplicationServiceTest {
             },
             conversations = object : ConversationRepository by Mockito.mock(ConversationRepository::class.java) {
                 override suspend fun findById(id: Conversation.Id): Conversation? = conversation.takeIf { it.id == id }
-            },
-            threads = object : ThreadRepository by Mockito.mock(ThreadRepository::class.java) {
-                override suspend fun findById(id: Conversation.Thread.Id): Conversation.Thread? = thread.takeIf { it.id == id }
             },
             agents = object : AgentRepository by Mockito.mock(AgentRepository::class.java) {
                 override suspend fun findById(id: com.gromozeka.domain.model.AgentDefinition.Id) = operatorAgent.takeIf { it.id == id }

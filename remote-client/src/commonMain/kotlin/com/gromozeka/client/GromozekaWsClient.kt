@@ -356,7 +356,7 @@ internal class GromozekaWsClient(
                         )
                     )
                     is ConversationCompactionWaitChangedEvent -> emit(ConversationRuntimeEvent.CompactionWaitChanged(
-                        event.conversationId, event.threadId, event.taskId, event.waiting,
+                        event.conversationId, event.taskId, event.waiting,
                     ))
                     is ConversationHistoryChangedEvent -> emit(
                         ConversationRuntimeEvent.HistoryChanged(

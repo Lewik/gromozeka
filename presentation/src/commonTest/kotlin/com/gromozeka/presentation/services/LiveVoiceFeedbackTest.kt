@@ -21,28 +21,40 @@ class LiveVoiceFeedbackTest {
     }
 
     @Test
-    fun `only visible Operator output travels from the bound thread and incremental repeats are not echoed`() {
+    fun `Operator output follows the conversation across history versions without replaying old text`() {
         val conversation = Conversation.Id("operator")
-        val thread = Conversation.Thread.Id("bound")
-        val output = LiveOperatorOutput(thread)
-        fun event(text: String, history: Conversation.Thread.Id = thread) = ConversationRuntimeEvent.MessageEmitted(
-            conversationId = conversation,
+        val otherConversation = Conversation.Id("other-operator-conversation")
+        val initial = Conversation.Thread.Id("initial")
+        val compacted = Conversation.Thread.Id("compacted")
+        val edited = Conversation.Thread.Id("edited")
+        val output = LiveOperatorOutput(conversation)
+        fun event(
+            text: String,
+            history: Conversation.Thread.Id = initial,
+            source: Conversation.Id = conversation,
+            messageId: String = "progress",
+            author: Conversation.Message.Author = Conversation.Message.Author.Agent(RuntimeCatalogTemplateDefaults.operatorAgentId, "Оператор"),
+        ) = ConversationRuntimeEvent.MessageEmitted(
+            conversationId = source,
             taskId = null,
             message = Conversation.Message(
-                id = Conversation.Message.Id("progress"),
-                conversationId = conversation,
+                id = Conversation.Message.Id(messageId),
+                conversationId = source,
                 role = Conversation.Message.Role.ASSISTANT,
-                author = Conversation.Message.Author.Agent(RuntimeCatalogTemplateDefaults.operatorAgentId, "Оператор"),
+                author = author,
                 content = listOf(Conversation.Message.ContentItem.AssistantMessage(Conversation.Message.StructuredText(text))),
                 createdAt = Instant.parse("2026-12-25T00:00:00Z"),
             ),
             historyThreadId = history,
             hasMoreContent = true,
         )
-        assertNull(output.newText(event("Not our thread", Conversation.Thread.Id("other"))))
+        assertNull(output.newText(event("Not our conversation", source = otherConversation)))
+        assertNull(output.newText(event("Voice echo", author = Conversation.Message.Author.Runtime("Связной"))))
         assertEquals("Оператор написал:\nChecking", output.newText(event("Checking")))
-        assertEquals("Оператор продолжил:\n the result", output.newText(event("Checking the result")))
-        assertNull(output.newText(event("Checking the result")))
+        assertNull(output.newText(event("Checking", compacted)))
+        assertEquals("Оператор продолжил:\n the result", output.newText(event("Checking the result", compacted)))
+        assertNull(output.newText(event("Checking the result", edited)))
+        assertEquals("Оператор написал:\nDone", output.newText(event("Done", edited, messageId = "final")))
     }
 
     @Test

@@ -10,7 +10,6 @@ import com.gromozeka.domain.tool.AiToolExecutionScope
 import com.gromozeka.domain.tool.AiToolMetadata
 import com.gromozeka.domain.tool.AiToolResult
 import com.gromozeka.domain.tool.TOOL_CONTEXT_CONVERSATION_ID
-import com.gromozeka.domain.tool.TOOL_CONTEXT_THREAD_ID
 import com.gromozeka.domain.tool.ToolExecutionContext
 import com.gromozeka.domain.tool.requiredAgentDefinitionId
 import com.gromozeka.domain.tool.requiredUserId
@@ -29,7 +28,7 @@ class LiveScreenTool(
 ) : AiToolCallback {
     override val definition = AiToolDefinition(
         name = "grz_live_screen",
-        description = "Read the latest image from the screen the caller chose to share with Live in this thread. " +
+        description = "Read the latest image from the screen the caller chose to share with Live in this conversation. " +
             "Set after_action=true after an action to allow 500 ms for the UI to settle before taking a new frame. " +
             "This is a view, not a Worker display or a coordinate reference for computer actions.",
         inputSchema = """{"type":"object","properties":{"after_action":{"type":"boolean"}},"additionalProperties":false}""",
@@ -46,14 +45,13 @@ class LiveScreenTool(
         val caller = context.requiredUserId()
         val scope = requireNotNull(context)
         val conversation = Conversation.Id(requireNotNull(scope.getString(TOOL_CONTEXT_CONVERSATION_ID)))
-        val thread = Conversation.Thread.Id(requireNotNull(scope.getString(TOOL_CONTEXT_THREAD_ID)))
         val args = Json.parseToJsonElement(toolInput).jsonObject
         require(args.keys.all { it == "after_action" }) { "Unexpected Live screen arguments" }
         if (args["after_action"]?.jsonPrimitive?.boolean == true) delay(500)
         scope.cancellationSignal.throwIfCancellationRequested()
-        val screen = live.captureScreen(caller, conversation, thread) { connection, request ->
+        val screen = live.captureScreen(caller, conversation) { connection, request ->
             clients.requestLiveScreen(caller, connection, request)
-        } ?: return AiToolCallResult(content = listOf(AiToolResult.Text("No current shared Live screen in this thread.")), isError = true)
+        } ?: return AiToolCallResult(content = listOf(AiToolResult.Text("No current shared Live screen in this conversation.")), isError = true)
         return AiToolCallResult(content = listOf(AiToolResult.Binary(screen, "Live screen.jpg", "image/jpeg")))
     }
 }

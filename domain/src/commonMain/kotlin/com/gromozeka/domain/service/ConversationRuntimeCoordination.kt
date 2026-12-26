@@ -70,7 +70,6 @@ data class ConversationRuntimeTask(
             val userMessage: Conversation.Message,
             val autoRespondAgentIds: Set<AgentDefinition.Id> = emptySet(),
             val replaceExternalOriginalId: Conversation.Message.Id? = null,
-            val expectedThreadId: Conversation.Thread.Id? = null,
         ) : Payload
 
         @Serializable
@@ -912,7 +911,6 @@ sealed interface ConversationRuntimeEvent {
     @Serializable
     data class CompactionWaitChanged(
         override val conversationId: Conversation.Id,
-        val threadId: Conversation.Thread.Id,
         val taskId: ConversationRuntimeTask.Id,
         val waiting: Boolean,
         override val cursorSequence: Long? = null,
