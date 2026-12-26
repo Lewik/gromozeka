@@ -16,6 +16,9 @@ import java.sql.PreparedStatement
 import java.sql.ResultSet
 import java.sql.Types
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 internal class PostgresSemanticAssertionRecords(private val connection: Connection) {
     fun prepare(head: MemorySnapshot, revision: Long, recording: AssertionRepository.Recording): Assertion.Evidence {
@@ -330,23 +333,39 @@ internal class PostgresSemanticAssertionRecords(private val connection: Connecti
         return candidates.firstOrNull { definitions.getValue(it).roles == definition.roles }
     }
 
-    private fun matchingFrameId(head: MemorySnapshot, frame: Frame): Frame.Id? {
-        val candidates = selectIds("""
-            SELECT f.frame_id FROM semantic_memory_frames f
-            WHERE f.namespace = ? AND f.created_in_revision <= ? AND f.definition_id = ? AND EXISTS (
-                SELECT 1 FROM semantic_memory_frame_role_values v
-                WHERE v.namespace = f.namespace AND v.frame_id = f.frame_id AND v.entity_id = ?
-            )
-            ORDER BY f.created_in_revision, f.frame_id
-        """) {
-            setString(1, head.namespace.value)
-            setLong(2, head.revision)
-            setString(3, frame.definitionId.value)
-            setString(4, frame.referencedEntityIds.first().value)
-        }.mapTo(linkedSetOf(), Frame::Id)
-        if (candidates.isEmpty()) return null
-        val roles = loadRoleValues(head.namespace, candidates)
-        return candidates.firstOrNull { roles.getValue(it) == frame.roleValues }
+    private fun matchingFrameId(head: MemorySnapshot, frame: Frame): Frame.Id? = selectIds("""
+        WITH requested AS MATERIALIZED (
+            SELECT semantic_memory_frame_content_key(?, ?::jsonb) AS content_key
+        )
+        SELECT f.frame_id FROM semantic_memory_frames f
+        WHERE f.namespace = ? AND f.created_in_revision <= ?
+            AND f.content_fingerprint = (SELECT sha256(content_key) FROM requested)
+            AND semantic_memory_stored_frame_content_key(f.namespace, f.frame_id, f.definition_id) = (SELECT content_key FROM requested)
+        ORDER BY f.created_in_revision, f.frame_id LIMIT 1
+    """) {
+        setFrameContent(1, frame)
+        setString(3, head.namespace.value)
+        setLong(4, head.revision)
+    }.singleOrNull()?.let(Frame::Id)
+
+    private fun PreparedStatement.setFrameContent(startIndex: Int, frame: Frame) {
+        setString(startIndex, frame.definitionId.value)
+        val roleRows = buildJsonArray {
+            frame.roleValues.forEach { (role, values) ->
+                values.forEachIndexed { ordinal, value ->
+                    add(buildJsonObject {
+                        put("role_id", role.value)
+                        put("ordinal", ordinal)
+                        when (value) {
+                            is Frame.RoleValue.EntityReference -> put("entity_id", value.entityId.value)
+                            is Frame.RoleValue.Text -> put("text_value", value.value)
+                            is Frame.RoleValue.Integer -> put("integer_value", value.value)
+                        }
+                    })
+                }
+            }
+        }
+        setString(startIndex + 1, roleRows.toString())
     }
 
     private fun activeAssertionId(head: MemorySnapshot, assertion: Assertion): String? = selectIds("""
@@ -414,12 +433,14 @@ internal class PostgresSemanticAssertionRecords(private val connection: Connecti
 
     private fun insertFrame(frame: Frame) {
         insert("""
-            INSERT INTO semantic_memory_frames (namespace, frame_id, definition_id, created_in_revision) VALUES (?, ?, ?, ?)
+            INSERT INTO semantic_memory_frames (namespace, frame_id, definition_id, created_in_revision, content_fingerprint)
+            VALUES (?, ?, ?, ?, sha256(semantic_memory_frame_content_key(?, ?::jsonb)))
         """) {
             setString(1, frame.namespace.value)
             setString(2, frame.id.value)
             setString(3, frame.definitionId.value)
             setLong(4, frame.createdInRevision)
+            setFrameContent(5, frame)
         }
         connection.prepareStatement("""
             INSERT INTO semantic_memory_frame_role_values (

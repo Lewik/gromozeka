@@ -25,6 +25,7 @@ import org.postgresql.ds.PGSimpleDataSource
 class PostgresSemanticMemoryStoreTest {
     private companion object {
         const val ROLE_LITERALS_MIGRATION = "V119__semantic_memory_frame_role_literals.sql"
+        const val FRAME_FINGERPRINTS_MIGRATION = "V121__semantic_memory_frame_content_fingerprints.sql"
     }
 
     private val project = MemoryNamespace("project:atlas")
@@ -567,7 +568,7 @@ class PostgresSemanticMemoryStoreTest {
     }
 
     @Test
-    fun `role literal migration keeps existing Entity references readable`() = withDatabase(includeRoleLiterals = false) { source ->
+    fun `existing Frames remain readable and can be found as duplicates after migration`() = withDatabase(includeRoleLiterals = false) { source ->
         val store = PostgresSemanticMemoryStore(source)
         store.create(project, atlas, "Atlas", emptySet(), actor)
         source.connection.use { connection -> connection.createStatement().use { statement ->
@@ -582,12 +583,69 @@ class PostgresSemanticMemoryStoreTest {
                 VALUES ('project:atlas', 'frame:existing', 'definition:existing', 'user', 0, 'entity:atlas');
             """.trimIndent())
         } }
-        applyMemoryMigrations(source, ROLE_LITERALS_MIGRATION)
-        val recorded = store.record(project, recording(atlas).copy(
-            frame = AssertionRepository.FrameInput.Existing(Frame.Id("frame:existing")),
-        ), actor)
+        applyMemoryMigrations(source, ROLE_LITERALS_MIGRATION, FRAME_FINGERPRINTS_MIGRATION)
+        val originalFrameId = Frame.Id("frame:existing")
+        val input = recording(atlas)
+        val duplicate = assertFailsWith<DuplicateMemoryRecordException> {
+            store.record(project, input.copy(frame = AssertionRepository.FrameInput.New(
+                AssertionRepository.DefinitionInput.Existing(FrameDefinition.Id("definition:existing")),
+                mapOf(usersRole to listOf(EntityReference(atlas))),
+            )), actor)
+        }
+        assertEquals(DuplicateMemoryRecordException.RecordType.FRAME, duplicate.recordType)
+        assertEquals(originalFrameId.value, duplicate.existingId)
+        assertEquals(MemorySnapshot(project, 1), duplicate.snapshot)
+
+        val recorded = store.record(project, input.copy(frame = AssertionRepository.FrameInput.Existing(originalFrameId)), actor)
+        assertEquals(originalFrameId, recorded.evidence.frame.id)
+        assertEquals(1L, recorded.evidence.frame.createdInRevision)
         assertEquals(listOf<Frame.RoleValue>(EntityReference(atlas)), recorded.evidence.frame.roleValues[usersRole])
+        assertEquals(2L, recorded.snapshot.revision)
         assertEquals(recorded.evidence, store.list(recorded.snapshot, atlas, 10).single())
+    }
+
+    @Test
+    fun `Frame fingerprint preserves typed role order and exact comparison skips a collision`() = withDatabase { source ->
+        val store = PostgresSemanticMemoryStore(source)
+        store.create(project, atlas, "Atlas", emptySet(), actor)
+        val typedValues = listOf(Frame.RoleValue.Text(Long.MAX_VALUE.toString()), Frame.RoleValue.Integer(Long.MAX_VALUE),
+            Frame.RoleValue.Text("в проде 📌"))
+        val input = recording(atlas)
+        val firstDraft = (input.frame as AssertionRepository.FrameInput.New).copy(roleValues = mapOf(
+            usersRole to listOf(EntityReference(atlas)), toolRole to typedValues,
+        ))
+        val first = store.record(project, input.copy(frame = firstDraft), actor)
+        val reversed = listOf(typedValues[1], typedValues[0], typedValues[2])
+        val secondDraft = AssertionRepository.FrameInput.New(
+            AssertionRepository.DefinitionInput.Existing(first.evidence.definition.id),
+            mapOf(usersRole to listOf(EntityReference(atlas)), toolRole to reversed),
+        )
+        val next = input.copy(source = AssertionRepository.SourceInput.Existing(first.evidence.source.id), frame = secondDraft)
+        val second = store.record(project, next, actor)
+        assertNotEquals(first.evidence.frame.id, second.evidence.frame.id)
+
+        // Give the older, different Frame the same fingerprint to exercise the exact comparison.
+        source.connection.use { connection ->
+            connection.prepareStatement("""
+                UPDATE semantic_memory_frames earlier SET content_fingerprint = later.content_fingerprint
+                FROM semantic_memory_frames later
+                WHERE earlier.namespace = ? AND later.namespace = earlier.namespace
+                    AND earlier.frame_id = ? AND later.frame_id = ? AND earlier.content_fingerprint <> later.content_fingerprint
+            """.trimIndent()).use { statement ->
+                statement.setString(1, project.value)
+                statement.setString(2, first.evidence.frame.id.value)
+                statement.setString(3, second.evidence.frame.id.value)
+                assertEquals(1, statement.executeUpdate())
+            }
+        }
+        val mapInDifferentOrder = mapOf(toolRole to reversed, usersRole to listOf(EntityReference(atlas)))
+        val duplicate = assertFailsWith<DuplicateMemoryRecordException> {
+            store.record(project, next.copy(frame = secondDraft.copy(roleValues = mapInDifferentOrder)), actor)
+        }
+        assertEquals(DuplicateMemoryRecordException.RecordType.FRAME, duplicate.recordType)
+        assertEquals(second.evidence.frame.id.value, duplicate.existingId)
+        assertEquals(second.snapshot, duplicate.snapshot)
+        assertEquals(second.snapshot.revision, store.findRevision(project, MemorySnapshot.Selection())?.number)
     }
 
     private val usersRole = FrameDefinition.Role.Id("user")
@@ -617,7 +675,7 @@ class PostgresSemanticMemoryStoreTest {
                 "V115__semantic_memory_entities.sql", "V116__semantic_memory_assertions.sql",
                 "V117__semantic_memory_assertion_changes.sql", "V118__semantic_memory_revision_undos.sql",
             )
-            if (includeRoleLiterals) applyMemoryMigrations(source, ROLE_LITERALS_MIGRATION)
+            if (includeRoleLiterals) applyMemoryMigrations(source, ROLE_LITERALS_MIGRATION, FRAME_FINGERPRINTS_MIGRATION)
             block(source)
         } finally {
             admin.connection.use { connection -> connection.createStatement().use { it.execute("DROP SCHEMA $schema CASCADE") } }
