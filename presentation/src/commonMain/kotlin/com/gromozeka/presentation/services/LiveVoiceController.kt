@@ -160,7 +160,7 @@ internal class LiveVoiceController(
         val visibleOutput = LiveOperatorOutput(call.conversationId)
         val operatorSubscribed = CompletableDeferred<Unit>()
         var compactionStatus: String? = null
-        var flushTranscript: Job? = null
+        val transcriptFlushes = mutableMapOf<LiveVoiceTextKind, Job>()
         val delegations = mutableSetOf<String>()
         val delegationTasks = mutableMapOf<String, String>()
         var lastDelegation: Job? = null
@@ -274,13 +274,12 @@ internal class LiveVoiceController(
                         if (kind == LiveVoiceTextKind.CALLER_TRANSCRIPT && delta.isNotBlank()) lastCallerFragment = TimeSource.Monotonic.markNow()
                         val complete = transcript.append(kind, delta,
                             event["start_ms"]?.jsonPrimitive?.longOrNull, event["end_ms"]?.jsonPrimitive?.longOrNull)
-                        flushTranscript?.cancel()
+                        transcriptFlushes.remove(kind)?.cancel()
                         postTranscript(complete)
-                        flushTranscript = launch {
+                        transcriptFlushes[kind] = launch {
                             delay(1_250)
-                            val utterance = transcript.flush()
-                            flushTranscript = null
-                            postTranscript(utterance)
+                            transcriptFlushes.remove(kind)
+                            postTranscript(transcript.flush(kind))
                         }
                     }
                     "session.delegation.created" -> {
@@ -327,8 +326,8 @@ internal class LiveVoiceController(
                     "session.usage.updated" -> log.info { "LIVE_VOICE usage session=$sessionId usage=${event["usage"]}" }
                     "session.closed" -> {
                         log.info { "LIVE_VOICE final usage session=$sessionId usage=${event["usage"]}" }
-                        flushTranscript?.cancel()
-                        postTranscript(transcript.flush())
+                        transcriptFlushes.values.forEach { it.cancel() }
+                        transcript.flushRemaining().forEach { postTranscript(it) }
                         call.closed.complete(Unit)
                         return@first true
                     }
@@ -337,7 +336,7 @@ internal class LiveVoiceController(
                 false
             }
         } finally {
-            flushTranscript?.cancel()
+            transcriptFlushes.values.forEach { it.cancel() }
             runtime.cancel()
             screenshots.cancel()
             startup.cancel()
@@ -348,40 +347,82 @@ internal class LiveVoiceController(
 
 internal class LiveVoiceTranscript {
     data class Utterance(val kind: LiveVoiceTextKind, val text: String, val startMs: Long?)
-    private var source: LiveVoiceTextKind? = null
-    private var startMs: Long? = null
-    private var endMs: Long? = null
-    private val pending = StringBuilder()
-    private var latestCaller: Utterance? = null
+
+    private val caller = PendingSpeech()
+    private val voice = PendingSpeech()
+    private var callerForDelegation: SpeechFragment? = null
 
     fun takeCallerForDelegation(offsetMs: Long): String? {
-        if (source == LiveVoiceTextKind.CALLER_TRANSCRIPT && startMs?.let { it <= offsetMs } != false) flush()
-        val utterance = latestCaller?.takeIf { it.startMs?.let { start -> start <= offsetMs } != false } ?: return null
-        latestCaller = null
-        return utterance.text
+        if (caller.startMs?.let { it <= offsetMs } != false) flush(LiveVoiceTextKind.CALLER_TRANSCRIPT)
+        val utterance = callerForDelegation?.takeIf { it.startMs?.let { start -> start <= offsetMs } != false } ?: return null
+        callerForDelegation = null
+        return utterance.text.trim()
     }
 
     fun append(kind: LiveVoiceTextKind, delta: String, startMs: Long?, endMs: Long?): Utterance? {
-        val previousEnd = this.endMs
-        val utterance = if (source != kind || (previousEnd != null && startMs != null && startMs - previousEnd > 900)) flush() else null
-        source = kind
-        if (this.startMs == null) this.startMs = startMs
-        this.endMs = endMs
-        pending.append(delta)
+        if (delta.isEmpty()) return null
+        val pending = pendingSpeech(kind)
+        val utterance = if (pauseMs(pending.endMs, startMs)?.let { it > MAX_UTTERANCE_GAP_MS } == true) flush(kind) else null
+        pending.append(delta, startMs, endMs)
         return utterance
     }
 
-    fun flush(): Utterance? {
-        val kind = source ?: return null
-        val text = pending.toString().trim()
-        val utterance = Utterance(kind, text, startMs)
-        pending.clear()
-        source = null
-        startMs = null
-        endMs = null
-        if (text.isBlank()) return null
-        if (kind == LiveVoiceTextKind.CALLER_TRANSCRIPT) latestCaller = utterance
-        return utterance
+    fun flush(kind: LiveVoiceTextKind): Utterance? {
+        val fragment = pendingSpeech(kind).drain() ?: return null
+        if (kind == LiveVoiceTextKind.CALLER_TRANSCRIPT) rememberCaller(fragment)
+        val text = fragment.text.trim()
+        return if (text.isBlank()) null else Utterance(kind, text, fragment.startMs)
+    }
+
+    fun flushRemaining(): List<Utterance> =
+        listOfNotNull(flush(LiveVoiceTextKind.CALLER_TRANSCRIPT), flush(LiveVoiceTextKind.LIVE_TRANSCRIPT)).sortedBy { it.startMs }
+
+    private fun rememberCaller(fragment: SpeechFragment) {
+        // A timer may have saved the first part to history before an adjacent fragment arrived.
+        val previous = callerForDelegation
+        val adjacent = pauseMs(previous?.endMs, fragment.startMs)?.let { it <= MAX_UTTERANCE_GAP_MS } == true
+        val utterance = if (previous != null && adjacent) {
+            SpeechFragment(previous.text + fragment.text, previous.startMs, fragment.endMs)
+        } else fragment
+        if (utterance.text.isNotBlank()) callerForDelegation = utterance
+    }
+
+    private fun pendingSpeech(kind: LiveVoiceTextKind): PendingSpeech = when (kind) {
+        LiveVoiceTextKind.CALLER_TRANSCRIPT -> caller
+        LiveVoiceTextKind.LIVE_TRANSCRIPT -> voice
+        LiveVoiceTextKind.DELEGATION -> error("A delegation is not transcript input")
+    }
+
+    private data class SpeechFragment(val text: String, val startMs: Long?, val endMs: Long?)
+
+    private class PendingSpeech {
+        private val text = StringBuilder()
+        var startMs: Long? = null
+            private set
+        var endMs: Long? = null
+            private set
+
+        fun append(delta: String, startMs: Long?, endMs: Long?) {
+            if (this.startMs == null) this.startMs = startMs
+            this.endMs = endMs
+            text.append(delta)
+        }
+
+        fun drain(): SpeechFragment? {
+            if (text.isEmpty()) return null
+            val fragment = SpeechFragment(text.toString(), startMs, endMs)
+            text.clear()
+            startMs = null
+            endMs = null
+            return fragment
+        }
+    }
+
+    private companion object {
+        const val MAX_UTTERANCE_GAP_MS = 900L
+
+        fun pauseMs(previousEnd: Long?, nextStart: Long?): Long? =
+            if (previousEnd != null && nextStart != null) nextStart - previousEnd else null
     }
 }
 

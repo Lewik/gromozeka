@@ -19,11 +19,14 @@ import com.gromozeka.domain.repository.PromptRepository
 import com.gromozeka.domain.service.AiConfigurationService
 import com.gromozeka.domain.service.ArtifactReferenceValidator
 import com.gromozeka.domain.service.ConversationRuntimeCoordinator
+import com.gromozeka.domain.service.ConversationRuntimeExecutorIdentity
+import com.gromozeka.domain.service.ConversationRuntimeServerSessionId
 import com.gromozeka.domain.service.ConversationRuntimeStateSyncService
 import com.gromozeka.domain.service.ConversationRuntimeTask
 import com.gromozeka.domain.service.LiveVoiceConnection
 import com.gromozeka.domain.service.LiveVoiceProvider
 import com.gromozeka.domain.service.ProjectAccessService
+import com.gromozeka.domain.service.QueuedMessagePlacement
 import com.gromozeka.domain.service.ResolvedAiRuntime
 import com.gromozeka.domain.tool.AiToolResult
 import com.gromozeka.domain.tool.TOOL_CONTEXT_AGENT_DEFINITION_ID
@@ -44,10 +47,12 @@ import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
+import kotlin.time.Clock
 import kotlin.time.Instant
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
@@ -75,6 +80,33 @@ class LiveVoiceApplicationServiceTest {
         assertEquals(RuntimeCatalogTemplateDefaults.operatorAgentId, delegation.agentDefinitionId)
         assertNull(delegation.expectedThreadId)
         assertEquals(f.user.id, tasks.last().actorUserId)
+    }
+
+    @Test
+    fun `only the complete delegation enters the active Operator turn`() = runBlocking<Unit> {
+        val f = Fixture()
+        f.service.start("client", f.user, f.start)
+        val conversationId = f.conversation.id
+        assertTrue(f.submit(LiveVoiceTextKind.DELEGATION, "running"))
+        val running = f.runtime.listPending(conversationId).single()
+        val executor = ConversationRuntimeExecutorIdentity.Server(ConversationRuntimeServerSessionId("server"))
+        assertNotNull(f.runtime.claimDeliveredTask(conversationId, running.id, executor, running.requirements.capabilities, emptySet()))
+        assertTrue(f.runtime.markActiveTaskStarted(conversationId, running.id, executor, Clock.System.now()))
+
+        val instruction = "Не меняй файл, покажи только превью."
+        assertTrue(f.submit(LiveVoiceTextKind.CALLER_TRANSCRIPT, "caller", "Не меняй файл,"))
+        assertTrue(f.submit(LiveVoiceTextKind.LIVE_TRANSCRIPT, "backchannel", "Угу."))
+        assertTrue(f.submit(LiveVoiceTextKind.DELEGATION, "delegate", instruction))
+        assertTrue(f.submit(LiveVoiceTextKind.DELEGATION, "delegate", instruction))
+
+        val steering = f.runtime.claimActiveInsertions(
+            conversationId, running.id, executor, QueuedMessagePlacement.AFTER_TOOL_RESULT,
+        ).single()
+        val invocation = assertIs<ConversationRuntimeTask.Payload.AgentInvocation>(steering.payload)
+        assertEquals(listOf(Conversation.Message.ContentItem.UserMessage(instruction)), invocation.userMessage.content)
+        val pending = f.runtime.listPending(conversationId)
+        assertEquals(listOf(QueuedMessagePlacement.END_OF_TURN, QueuedMessagePlacement.END_OF_TURN), pending.map { it.placement })
+        assertTrue(pending.all { assertIs<ConversationRuntimeTask.Payload.PostMessage>(it.payload).autoRespondAgentIds.isEmpty() })
     }
 
     @Test
@@ -228,8 +260,8 @@ class LiveVoiceApplicationServiceTest {
             ),
         )
 
-        suspend fun submit(kind: LiveVoiceTextKind, id: String) = service.submit(
-            "client", user, SubmitLiveVoiceTextRequest("live-fixture", id, kind, "Check the build"),
+        suspend fun submit(kind: LiveVoiceTextKind, id: String, text: String = "Check the build") = service.submit(
+            "client", user, SubmitLiveVoiceTextRequest("live-fixture", id, kind, text),
         )
     }
 }

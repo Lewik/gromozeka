@@ -58,11 +58,51 @@ class LiveVoiceFeedbackTest {
     }
 
     @Test
+    fun `delegation carries the full instruction even when Live speaks over it`() {
+        val transcript = LiveVoiceTranscript()
+        val caller = LiveVoiceTextKind.CALLER_TRANSCRIPT
+        val live = LiveVoiceTextKind.LIVE_TRANSCRIPT
+        transcript.append(caller, "Не меняй файл,", 0, 600)
+        transcript.append(live, "Угу.", 580, 740)
+        transcript.append(caller, " покажи только превью.", 680, 1_400)
+
+        // The ongoing Operator turn gets the delegation before queued transcripts.
+        assertEquals("Не меняй файл, покажи только превью.", transcript.takeCallerForDelegation(1_500))
+        assertNull(transcript.takeCallerForDelegation(1_500))
+        val remaining = transcript.flushRemaining().single()
+        assertEquals(live, remaining.kind)
+        assertEquals("Угу.", remaining.text)
+    }
+
+    @Test
+    fun `an idle history flush does not cut adjacent caller speech out of the delegation`() {
+        val transcript = LiveVoiceTranscript()
+        val caller = LiveVoiceTextKind.CALLER_TRANSCRIPT
+        transcript.append(caller, "Не меняй файл,", 0, 600)
+        assertEquals("Не меняй файл,", transcript.flush(caller)?.text)
+
+        transcript.append(caller, " покажи только превью.", 1_500, 2_200)
+        assertEquals("Не меняй файл, покажи только превью.", transcript.takeCallerForDelegation(2_300))
+        assertNull(transcript.flush(caller))
+    }
+
+    @Test
+    fun `a pause above the utterance gap keeps the previous request separate`() {
+        val transcript = LiveVoiceTranscript()
+        val caller = LiveVoiceTextKind.CALLER_TRANSCRIPT
+        transcript.append(caller, "Покажи календарь.", 0, 600)
+        val earlier = transcript.append(caller, "Открой отчёт.", 1_501, 2_000)
+
+        assertEquals("Покажи календарь.", earlier?.text)
+        assertEquals("Открой отчёт.", transcript.takeCallerForDelegation(2_100))
+    }
+
+    @Test
     fun `a delegation consumes one staged caller transcript without replaying earlier instructions`() {
         val transcript = LiveVoiceTranscript()
         assertNull(transcript.append(LiveVoiceTextKind.CALLER_TRANSCRIPT, "Open", 0, 330))
         assertNull(transcript.append(LiveVoiceTextKind.CALLER_TRANSCRIPT, " it", 330, 430))
-        assertEquals("Open it", transcript.flush()?.text)
+        assertEquals("Open it", transcript.flush(LiveVoiceTextKind.CALLER_TRANSCRIPT)?.text)
         assertNull(transcript.takeCallerForDelegation(0L - 1))
         assertEquals("Open it", transcript.takeCallerForDelegation(500))
         assertNull(transcript.takeCallerForDelegation(800))
