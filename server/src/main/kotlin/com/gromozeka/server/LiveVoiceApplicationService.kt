@@ -4,7 +4,6 @@ import com.gromozeka.application.service.ConversationRuntimeDispatcher
 import com.gromozeka.domain.model.Conversation
 import com.gromozeka.domain.model.MessageDelivery
 import com.gromozeka.domain.model.ProjectPermission
-import com.gromozeka.domain.model.Prompt
 import com.gromozeka.domain.model.RuntimeCatalogTemplateDefaults
 import com.gromozeka.domain.model.User
 import com.gromozeka.domain.model.ai.AiExecutionTarget
@@ -78,7 +77,7 @@ class LiveVoiceApplicationService(
             "The Operator model must support images and tool calls"
         }
         require(runtime.connection.executionTarget == AiExecutionTarget.Server) { "Live voice must run on the Server" }
-        val prompt = requireNotNull(prompts.findById(Prompt.Id("global:live-voice.role.md"))) {
+        val prompt = requireNotNull(prompts.findById(RuntimeCatalogTemplateDefaults.liveVoiceRolePromptId)) {
             "The Live voice role is unavailable"
         }
         val opened = provider.open(runtime, prompt.content, request.voice, request.offerSdp)

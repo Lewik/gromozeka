@@ -14,6 +14,8 @@ import com.gromozeka.domain.model.ai.AiRuntimeSelection
 object RuntimeCatalogTemplateDefaults {
     val defaultAgentId = AgentDefinition.Id("global:default-gromozeka")
     val operatorAgentId = AgentDefinition.Id("global:operator")
+    val operatorRolePromptId = Prompt.Id("global:operator.role.md")
+    val liveVoiceRolePromptId = Prompt.Id("global:live-voice.role.md")
 
     fun catalog(modelSpecs: List<AiModelSpec>): AiCatalog = AiCatalog(
         connections = connections(),
