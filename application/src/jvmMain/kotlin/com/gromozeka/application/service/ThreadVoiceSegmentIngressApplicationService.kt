@@ -6,7 +6,7 @@ import com.gromozeka.domain.model.ProjectPermission
 import com.gromozeka.domain.model.ThreadVoiceSession
 import com.gromozeka.domain.model.User
 import com.gromozeka.domain.model.UserIdentity
-import com.gromozeka.domain.model.requireThreadVoiceTarget
+import com.gromozeka.domain.model.requireVoiceConversationTarget
 import com.gromozeka.domain.repository.ConversationRepository
 import com.gromozeka.domain.repository.IdentityRepository
 import com.gromozeka.domain.repository.ThreadRepository
@@ -40,7 +40,7 @@ class ThreadVoiceSegmentIngressApplicationService(
         }
         projectAccess.requirePermission(owner.id, conversation.projectId, ProjectPermission.WRITE)
         val thread = requireNotNull(threads.findById(session.threadId)) { "Thread voice thread is unavailable" }
-        requireThreadVoiceTarget(
+        requireVoiceConversationTarget(
             conversation = conversation,
             thread = thread,
             userId = owner.id,

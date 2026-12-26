@@ -1,6 +1,9 @@
 package com.gromozeka.application.service
 
+import com.gromozeka.domain.model.AGENT_COLLABORATION_TOOL_NAMES
 import com.gromozeka.domain.model.AiProvider
+import com.gromozeka.domain.model.Prompt
+import com.gromozeka.domain.model.RuntimeCatalogTemplateDefaults
 import com.gromozeka.domain.model.SecretRef
 import com.gromozeka.domain.model.ai.AiConnection
 import com.gromozeka.domain.model.ai.AiModelBehavior
@@ -12,11 +15,58 @@ import com.gromozeka.domain.model.ai.AiReasoningDisplay
 import com.gromozeka.domain.model.ai.AiReasoningEffort
 import com.gromozeka.domain.model.ai.AiReasoningMode
 import com.gromozeka.domain.model.ai.AiRuntimeAssignment
+import com.gromozeka.domain.model.ai.AiRuntimeSelection
+import com.gromozeka.domain.tool.ToolAccessPolicy
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertIs
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class RuntimeCatalogTemplateApplicationServiceTest {
+    @Test
+    fun seedsOperatorAsOrdinaryAgentWithPreloadedTools() {
+        val seed = RuntimeCatalogTemplateApplicationService().createSeed()
+        val operator = seed.agents.single { it.id == RuntimeCatalogTemplateDefaults.operatorAgentId }
+        val configuration = seed.aiCatalog.modelConfigurations.single { it.id == operator.runtimeSelection.modelConfigurationId }
+
+        assertEquals("Оператор", operator.name)
+        assertEquals(RuntimeCatalogTemplateDefaults.defaultAgentId, seed.aiCatalog.defaultAgentId)
+        assertIs<AiConnection.OpenAiSubscription>(seed.aiCatalog.connectionFor(configuration))
+        val capabilities = requireNotNull(seed.aiCatalog.modelSpecFor(configuration)).capabilities
+        assertTrue(AiModelCapability.IMAGE_INPUT in capabilities)
+        assertTrue(AiModelCapability.TOOL_CALLING in capabilities)
+        assertEquals(ToolAccessPolicy.DenyListed(), operator.toolAccess)
+        assertTrue(AGENT_COLLABORATION_TOOL_NAMES.all(operator.tools.names::contains))
+        assertTrue(setOf("grz_computer_targets", "grz_computer_observe", "grz_computer_act", "grz_visual", "grz_message_search")
+            .all(operator.tools.names::contains))
+        assertTrue(Prompt.Id("global:operator.role.md") in operator.prompts)
+    }
+
+    @Test
+    fun exposesLiveAsOptionalOpenAiApiAssignmentInsteadOfTranscription() {
+        val catalog = RuntimeCatalogTemplateApplicationService().getTemplates().aiCatalog
+        val live = catalog.modelConfigurations.single { it.providerModelId == "gpt-live-1.2" }
+        val purpose = AiRuntimeAssignment.Purpose.LIVE_VOICE
+        val spec = requireNotNull(catalog.modelSpecFor(live))
+        val connection = assertIs<AiConnection.OpenAiApi>(catalog.connectionFor(live))
+        val subscription = catalog.connections.filterIsInstance<AiConnection.OpenAiSubscription>().single()
+
+        assertNull(catalog.runtimeSelectionFor(purpose))
+        assertTrue(purpose.accepts(connection, spec))
+        assertTrue(!purpose.accepts(subscription, spec))
+        assertEquals(setOf(AiModelCapability.LIVE_VOICE), spec.capabilities)
+        val configured = catalog.copy(runtimeAssignments =
+            catalog.runtimeAssignments + AiRuntimeAssignment(purpose, AiRuntimeSelection(live.id)))
+        assertEquals(live.id, configured.runtimeSelectionFor(purpose)?.modelConfigurationId)
+        assertFailsWith<IllegalArgumentException> {
+            configured.copy(modelConfigurations = configured.modelConfigurations.map {
+                if (it.id == live.id) it.copy(connectionId = subscription.id) else it
+            })
+        }
+    }
+
     @Test
     fun loadsModelSpecsFromDefaultResource() {
         val catalog = RuntimeCatalogTemplateApplicationService().getTemplates().aiCatalog

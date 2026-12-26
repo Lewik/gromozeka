@@ -80,6 +80,7 @@ data class AppComponents(
     val realtimeTranscriptionService: RemoteRealtimeTranscriptionService,
     val textTranslationService: RemoteTextTranslationService,
     val threadVoiceService: com.gromozeka.client.ThreadVoiceClient,
+    val liveVoiceService: com.gromozeka.client.RemoteLiveVoiceService,
     val clientSideSpeechToTextService: ClientSideSpeechToTextService,
     val pcmAudioStreamer: ClientPcmAudioStreamer,
     val globalHotkeyController: GlobalHotkeyController,

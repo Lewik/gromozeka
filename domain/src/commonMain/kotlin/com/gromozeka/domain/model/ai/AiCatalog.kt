@@ -115,9 +115,10 @@ data class AiCatalog(
                 "AI runtime assignment ${assignment.purpose.name} references model configuration " +
                     "${configuration.id.value} without a matching model spec"
             )
-            require(spec.capabilities.containsAll(assignment.purpose.requiredCapabilities)) {
-                "AI runtime assignment ${assignment.purpose.name} requires capabilities " +
-                    "${assignment.purpose.requiredCapabilities}, but ${configuration.id.value} has ${spec.capabilities}"
+            val connection = checkNotNull(connectionFor(configuration))
+            require(assignment.purpose.accepts(connection, spec)) {
+                "AI runtime assignment ${assignment.purpose.name} is incompatible with " +
+                    "${configuration.id.value} (${connection.kind}, ${spec.capabilities})"
             }
         }
 
@@ -207,7 +208,7 @@ data class AiCatalog(
         val connection = connectionFor(configuration) ?: return false
         if (!connection.enabled) return false
         val spec = modelSpecFor(configuration) ?: return false
-        return spec.capabilities.containsAll(purpose.requiredCapabilities)
+        return purpose.accepts(connection, spec)
     }
 }
 
@@ -233,7 +234,7 @@ data class AiCatalogSnapshot(
         val connection = catalog.connectionFor(configuration) ?: return false
         if (!connection.enabled && connection.id !in runtimeEnabledConnectionIds) return false
         val spec = catalog.modelSpecFor(configuration) ?: return false
-        return spec.capabilities.containsAll(purpose.requiredCapabilities)
+        return purpose.accepts(connection, spec)
     }
 
     fun availableRuntimeSelectionFor(purpose: AiRuntimeAssignment.Purpose): AiRuntimeSelection? {

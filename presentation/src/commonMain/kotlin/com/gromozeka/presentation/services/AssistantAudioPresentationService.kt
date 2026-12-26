@@ -44,7 +44,10 @@ class AssistantAudioPresentationService(
             .onEach { directive ->
                 when (directive) {
                     is PresentAssistantMessageDirective -> schedulePresentation(directive)
-                    is PlayClientFeedbackDirective, is com.gromozeka.remote.protocol.HighlightVisualDirective -> Unit
+                    is PlayClientFeedbackDirective,
+                    is com.gromozeka.remote.protocol.HighlightVisualDirective,
+                    is com.gromozeka.remote.protocol.CaptureLiveScreenDirective,
+                    -> Unit
                     StopTtsDirective -> stopPlayback()
                 }
             }

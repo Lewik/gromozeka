@@ -375,6 +375,11 @@ class ConversationEngineService(
     ): ConversationRuntimeTaskOutcome {
         ensureRuntimeTaskOwner(task.conversationId, task.id, executor)
         requireActorConnected(task)
+        payload.expectedThreadId?.let { thread ->
+            require(conversationService.findById(task.conversationId)?.currentThread == thread) {
+                "Conversation thread changed before the bound message could be delivered"
+            }
+        }
         payload.replaceExternalOriginalId?.let { originalId ->
             require(task.externalChannel != null && payload.autoRespondAgentIds.isEmpty())
             historyMutationExecutor.replaceExternalMessage(originalId, payload.userMessage)
@@ -387,7 +392,7 @@ class ConversationEngineService(
             }
             val firstResponse = runAgentInvocationStep(
                 task, executor,
-                ConversationRuntimeTask.Payload.AgentInvocation(payload.userMessage, agentIds.first()),
+                ConversationRuntimeTask.Payload.AgentInvocation(payload.userMessage, agentIds.first(), payload.expectedThreadId),
                 emitMessage,
             )
             check(firstResponse is ConversationRuntimeTaskOutcome.Continue)
@@ -2059,7 +2064,7 @@ class ConversationEngineService(
         val invocation = when (val payload = queued.payload) {
             is ConversationRuntimeTask.Payload.AgentInvocation -> payload
             is ConversationRuntimeTask.Payload.PostMessage -> ConversationRuntimeTask.Payload.AgentInvocation(
-                payload.userMessage, requireNotNull(payload.autoRespondAgentIds.minByOrNull { it.value }),
+                payload.userMessage, requireNotNull(payload.autoRespondAgentIds.minByOrNull { it.value }), payload.expectedThreadId,
             )
             else -> error("Safe-point input is not a message submission")
         }

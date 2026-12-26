@@ -35,7 +35,7 @@ class ConversationCompactionServiceTest {
         val f = Fixture(100)
         val changed = assertNotNull(f.apply())
         assertNotEquals(f.conversation.currentThread, changed.currentThread)
-        assertEquals(listOf("inspect", "owner", "text-compact", "owner", "commit", "event"), f.order)
+        assertEquals(listOf("inspect", "owner", "compact-wait-start", "text-compact", "owner", "commit", "event", "compact-wait-end"), f.order)
         assertEquals(f.sources.dropLast(1), f.compactedSources)
         val result = assertNotNull(f.committed).content.single() as Checkpoint
         assertTrue(result.sourceMessageIds.isEmpty())
@@ -124,6 +124,7 @@ class ConversationCompactionServiceTest {
         assertFailsWith<CancellationException> { f.apply { if (stopped) throw CancellationException("Stop") } }
         assertEquals(1, f.textCompactionCalls)
         assertEquals(0, f.commits)
+        assertEquals(listOf("compact-wait-start", "compact-wait-end"), f.order.filter { it.startsWith("compact-wait-") })
     }
 
     @Test fun `configuration change during preparation prevents commit`() = runBlocking {
@@ -397,7 +398,14 @@ class ConversationCompactionServiceTest {
                 invocation.arguments[0] as ConversationRuntimeEvent, now) else Mockito.RETURNS_DEFAULTS.answer(invocation)
         }
         private val events = Mockito.mock(ConversationRuntimeEventBus::class.java) { invocation ->
-            if (invocation.method.name == "publish") { order += "event"; Unit } else Mockito.RETURNS_DEFAULTS.answer(invocation)
+            if (invocation.method.name == "publish") {
+                val event = invocation.arguments[0]
+                if (event is ConversationRuntimeEvent.CompactionWaitChanged) {
+                    assertEquals(conversation.currentThread, event.threadId)
+                    order += if (event.waiting) "compact-wait-start" else "compact-wait-end"
+                } else order += "event"
+                Unit
+            } else Mockito.RETURNS_DEFAULTS.answer(invocation)
         }
         var request = AiRuntimeRequest(emptyList(), sources.dropLast(1), options = AiRuntimeOptions(
             usagePurpose = "CONVERSATION", toolContext = mapOf("threadId" to conversation.currentThread.value)))

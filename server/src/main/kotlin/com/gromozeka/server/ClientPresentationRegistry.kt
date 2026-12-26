@@ -193,6 +193,18 @@ class ClientPresentationRegistry(
         }
     }
 
+    suspend fun requestLiveScreen(
+        userId: User.Id,
+        connectionId: String,
+        directive: com.gromozeka.remote.protocol.CaptureLiveScreenDirective,
+    ) {
+        val target = mutex.withLock {
+            sessionKeysByConnection[connectionId]?.let { sessionsByKey[it] }
+                ?.takeIf { it.userId == userId && it.connectionId == connectionId }
+        } ?: return
+        target.send(directive, target.encoding)
+    }
+
     /** Ephemeral UI command, broadcast to the initiating user's connected clients only. */
     suspend fun presentVisualHighlight(userId: User.Id, command: com.gromozeka.domain.visual.VisualHighlightCommand): Int =
         deliveryMutex.withLock {

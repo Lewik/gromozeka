@@ -77,6 +77,8 @@ import com.gromozeka.domain.model.UserDeviceSettings
 import com.gromozeka.presentation.AppComponents
 import com.gromozeka.presentation.services.MessageTranslationController
 import com.gromozeka.presentation.services.PttState
+import com.gromozeka.presentation.services.LiveVoiceController
+import com.gromozeka.presentation.services.LiveVoiceMedia
 import com.gromozeka.presentation.services.ThreadVoiceController
 import com.gromozeka.presentation.services.UiFeedbackEvent
 import com.gromozeka.presentation.services.UnifiedGestureDetector
@@ -127,6 +129,7 @@ fun GromozekaApp(
     skipLoadingScreen: Boolean = false,
     forceCompactLayout: Boolean = false,
     clientPlatform: ClientPlatform = ClientPlatform.DESKTOP,
+    liveVoiceMediaFactory: (() -> LiveVoiceMedia)? = null,
 ) {
     val currentTheme by appComponents.themeService.currentTheme.collectAsState()
     GromozekaTheme(
@@ -140,6 +143,7 @@ fun GromozekaApp(
                 skipLoadingScreen = skipLoadingScreen,
                 forceCompactLayout = forceCompactLayout,
                 clientPlatform = clientPlatform,
+                liveVoiceMediaFactory = liveVoiceMediaFactory,
             )
         }
     }
@@ -151,10 +155,23 @@ fun GromozekaAppContent(
     skipLoadingScreen: Boolean = false,
     forceCompactLayout: Boolean = false,
     clientPlatform: ClientPlatform = ClientPlatform.DESKTOP,
+    liveVoiceMediaFactory: (() -> LiveVoiceMedia)? = null,
 ) {
     val localization = LocalTranslation.current
     val log = KLoggers.logger("ChatWindow")
     val coroutineScope = rememberCoroutineScope()
+    val liveVoiceController = remember(appComponents, liveVoiceMediaFactory, coroutineScope) {
+        liveVoiceMediaFactory?.let { LiveVoiceController(appComponents.liveVoiceService, it, coroutineScope) }
+    }
+    androidx.compose.runtime.DisposableEffect(liveVoiceController) {
+        onDispose { liveVoiceController?.shutdown() }
+    }
+    val liveVoiceState = liveVoiceController?.state?.collectAsState()?.value
+    val liveVoiceConfigured = if (liveVoiceController != null) {
+        appComponents.aiConfigurationService.snapshotFlow.collectAsState().value?.availableRuntimeSelectionFor(
+            com.gromozeka.domain.model.ai.AiRuntimeAssignment.Purpose.LIVE_VOICE,
+        ) != null
+    } else false
     val threadVoiceController = remember(appComponents, coroutineScope) {
         ThreadVoiceController(
             appComponents.threadVoiceService,
@@ -235,6 +252,53 @@ fun GromozekaAppContent(
     val tabs = appTabsState.tabs
     val currentTabIndex = appTabsState.currentTabIndex
     val currentTab = appTabsState.currentTab
+    val pinnedOperator = remoteClientSettings.pinnedOperatorConversationId
+    val currentConversation = if (liveVoiceConfigured) currentTab?.conversation?.collectAsState(initial = null)?.value else null
+    val operatorId = com.gromozeka.domain.model.RuntimeCatalogTemplateDefaults.operatorAgentId
+    val liveVoiceTarget = currentConversation?.takeIf {
+        it.externalChannel == null && (pinnedOperator == null || pinnedOperator == it.id) &&
+            Conversation.Participant.Agent(operatorId) in it.participants
+    }
+    var openingOperator by remember { mutableStateOf(false) }
+    var operatorOpenError by remember { mutableStateOf<String?>(null) }
+    val openOperator: (() -> Unit)? = if (liveVoiceConfigured && (pinnedOperator != null || currentTab != null)) {
+        {
+            if (!openingOperator) {
+                openingOperator = true
+                operatorOpenError = null
+                coroutineScope.launch {
+                    try {
+                        val saved = liveVoiceState?.conversationId ?: pinnedOperator
+                        val target = if (saved != null) {
+                            requireNotNull(appComponents.conversationService.findById(saved)) { "The pinned Operator thread is unavailable" }
+                        } else {
+                            val project = requireNotNull(currentTab).projectId
+                            val operator = requireNotNull(appComponents.agentService.findById(operatorId)) { "The Operator agent is unavailable" }
+                            appComponents.conversationService.create(
+                                projectId = project,
+                                participants = setOf(
+                                    Conversation.Participant.User(appComponents.authenticatedUser.id),
+                                    Conversation.Participant.Agent(operator.id),
+                                ),
+                                displayName = operator.name,
+                            )
+                        }
+                        val settings = appComponents.remoteClientSettingsService
+                        if (pinnedOperator != target.id) settings.saveSettings(settings.settingsFlow.value.copy(pinnedOperatorConversationId = target.id))
+                        appComponents.appViewModel.createTab(projectId = target.projectId, conversationId = target.id,
+                            setAsCurrent = true, initiator = ConversationInitiator.User)
+                        if (pinnedOperator != target.id) appComponents.appViewModel.moveTab(target.id, 0)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        operatorOpenError = error.message ?: "Could not open Operator"
+                    } finally {
+                        openingOperator = false
+                    }
+                }
+            }
+        }
+    } else null
     val latestCurrentTab = rememberUpdatedState(currentTab)
     val conversations by appComponents.appViewModel.conversations.collectAsState()
     val unreadConversationIds by appComponents.appViewModel.unreadConversationIds.collectAsState()
@@ -784,6 +848,7 @@ fun GromozekaAppContent(
                                         tabs = tabs,
                                         conversations = conversations,
                                         activities = conversationActivities,
+                                        pinnedOperatorConversationId = remoteClientSettings.pinnedOperatorConversationId,
                                         hoveredTabIndex = hoveredTabIndex,
                                         onTabSelect = { tabIndex ->
                                             coroutineScope.launch {
@@ -835,6 +900,33 @@ fun GromozekaAppContent(
 
                                 if (!currentUiSettings.showTabsAtBottom) {
                                     tabRowWithCorners()
+                                }
+                                if (liveVoiceController != null && liveVoiceState != null &&
+                                    (openOperator != null || liveVoiceTarget != null || liveVoiceState.phase != null || liveVoiceState.error != null)
+                                ) {
+                                    LiveVoiceBar(
+                                        state = liveVoiceState,
+                                        voice = remoteClientSettings.liveVoiceName,
+                                        onOpenOperator = openOperator?.takeIf { liveVoiceTarget == null },
+                                        openingOperator = openingOperator,
+                                        operatorOpenError = operatorOpenError,
+                                        onVoiceChange = { name -> coroutineScope.launch {
+                                            val settings = appComponents.remoteClientSettingsService
+                                            settings.saveSettings(settings.settingsFlow.value.copy(liveVoiceName = name))
+                                        } },
+                                        onStart = liveVoiceTarget?.let { target ->
+                                            {
+                                                liveVoiceController.start(target.id, target.currentThread, remoteClientSettings.liveVoiceName)
+                                                if (remoteClientSettings.pinnedOperatorConversationId != target.id) coroutineScope.launch {
+                                                    val settingsService = appComponents.remoteClientSettingsService
+                                                    settingsService.saveSettings(settingsService.settingsFlow.value.copy(pinnedOperatorConversationId = target.id))
+                                                    appComponents.appViewModel.moveTab(target.id, 0)
+                                                }
+                                            }
+                                        },
+                                        onStop = liveVoiceController::stop,
+                                        onToggleScreen = liveVoiceController::toggleScreen,
+                                    )
                                 }
 
                                 Column(modifier = Modifier.weight(1f)) {

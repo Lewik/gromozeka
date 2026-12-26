@@ -18,6 +18,7 @@ import com.gromozeka.remote.protocol.ClientPayload
 import com.gromozeka.remote.protocol.ClientPresentationDirective
 import com.gromozeka.remote.protocol.ClientRequest
 import com.gromozeka.remote.protocol.ClientSessionId
+import com.gromozeka.remote.protocol.ConversationCompactionWaitChangedEvent
 import com.gromozeka.remote.protocol.ConversationExecutionCompletedEvent
 import com.gromozeka.remote.protocol.ConversationExecutionFailedEvent
 import com.gromozeka.remote.protocol.ConversationHistoryChangedEvent
@@ -156,7 +157,6 @@ internal class GromozekaWsClient(
     private val pending = mutableMapOf<String, CompletableDeferred<ServerResponse>>()
     private val streams = mutableMapOf<String, Channel<ServerPayload>>()
     private val conversationSubscriptions = mutableMapOf<String, ConversationSubscription>()
-    private val conversationEventSequences = mutableMapOf<Conversation.Id, Long>()
     private val stateSubscriptions = mutableMapOf<String, RemoteStateSubscription>()
     private val realtimeTranscriptionSessions = mutableMapOf<String, RealtimeTranscriptionClientSession>()
     private val threadVoiceSessions = mutableMapOf<ThreadVoiceSession.Id, ThreadVoiceSessionClientRegistration>()
@@ -296,16 +296,11 @@ internal class GromozekaWsClient(
         val subscription = ConversationSubscription(
             subscriptionId = subscriptionId,
             conversationId = conversationId,
-            initialAfterEventSequence = afterEventSequence,
+            afterEventSequence = afterEventSequence,
             channel = channel,
         )
         registryMutex.withLock {
             conversationSubscriptions[subscriptionId] = subscription
-            if (afterEventSequence != null) {
-                conversationEventSequences[conversationId] = maxOf(
-                    afterEventSequence, conversationEventSequences[conversationId] ?: 0L,
-                )
-            }
         }
 
         runCatching {
@@ -328,17 +323,18 @@ internal class GromozekaWsClient(
             for (event in channel) {
                 val cursorSequence = event.cursorSequenceOrNull()
                 if (cursorSequence != null) {
-                    val previousSequence = registryMutex.withLock {
-                        conversationEventSequences[conversationId] ?: 0L
+                    val accepted = registryMutex.withLock {
+                        val previousSequence = subscription.afterEventSequence ?: 0L
+                        if (cursorSequence <= previousSequence && event !is ConversationReplayCompletedEvent) {
+                            false
+                        } else {
+                            subscription.afterEventSequence = if (event is ConversationReplayCompletedEvent && event.historyReset) {
+                                cursorSequence
+                            } else maxOf(previousSequence, cursorSequence)
+                            true
+                        }
                     }
-                    if (cursorSequence <= previousSequence && event !is ConversationReplayCompletedEvent) {
-                        continue
-                    }
-                    registryMutex.withLock {
-                        conversationEventSequences[conversationId] = if (event is ConversationReplayCompletedEvent && event.historyReset) {
-                            cursorSequence
-                        } else maxOf(previousSequence, cursorSequence)
-                    }
+                    if (!accepted) continue
                 }
                 when (event) {
                     is MessageUpsertedEvent -> emit(
@@ -359,6 +355,9 @@ internal class GromozekaWsClient(
                             cursorSequence = event.cursorSequence,
                         )
                     )
+                    is ConversationCompactionWaitChangedEvent -> emit(ConversationRuntimeEvent.CompactionWaitChanged(
+                        event.conversationId, event.threadId, event.taskId, event.waiting,
+                    ))
                     is ConversationHistoryChangedEvent -> emit(
                         ConversationRuntimeEvent.HistoryChanged(
                             conversationId = event.conversationId,
@@ -790,6 +789,7 @@ internal class GromozekaWsClient(
                 when (val payload = envelope.payload) {
                     is ServerResponse -> registryMutex.withLock { pending.remove(envelope.id) }?.complete(payload)
                     is MessageUpsertedEvent -> routeConversationEvent(payload.subscriptionId, payload)
+                    is ConversationCompactionWaitChangedEvent -> routeConversationEvent(payload.subscriptionId, payload)
                     is ConversationHistoryChangedEvent -> routeConversationEvent(payload.subscriptionId, payload)
                     is ConversationExecutionCompletedEvent -> routeConversationEvent(payload.subscriptionId, payload)
                     is ConversationReplayCompletedEvent -> routeConversationEvent(payload.subscriptionId, payload)
@@ -899,9 +899,7 @@ internal class GromozekaWsClient(
     private suspend fun observeConversationEnvelope(
         subscription: ConversationSubscription,
     ): GromozekaClientEnvelope {
-        val replayAfterSequence = registryMutex.withLock {
-            conversationEventSequences[subscription.conversationId] ?: subscription.initialAfterEventSequence
-        }
+        val replayAfterSequence = registryMutex.withLock { subscription.afterEventSequence }
         return GromozekaClientEnvelope(
             id = uuid7(),
             payload = ObserveConversationCommand(
@@ -1073,7 +1071,7 @@ internal class GromozekaWsClient(
     private data class ConversationSubscription(
         val subscriptionId: String,
         val conversationId: Conversation.Id,
-        val initialAfterEventSequence: Long?,
+        var afterEventSequence: Long?,
         val channel: Channel<ServerPayload>,
     )
 

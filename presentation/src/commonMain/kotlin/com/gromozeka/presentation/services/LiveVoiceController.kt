@@ -1,0 +1,418 @@
+package com.gromozeka.presentation.services
+
+import com.gromozeka.client.RemoteLiveVoiceService
+import com.gromozeka.domain.model.Artifact
+import com.gromozeka.domain.model.Conversation
+import com.gromozeka.domain.model.RuntimeCatalogTemplateDefaults
+import com.gromozeka.domain.service.ConversationHistoryMutationKind
+import com.gromozeka.domain.service.ConversationRuntimeEvent
+import com.gromozeka.remote.protocol.LiveVoiceTextKind
+import com.gromozeka.remote.protocol.StartLiveVoiceRequest
+import com.gromozeka.remote.protocol.SubmitLiveScreenRequest
+import com.gromozeka.remote.protocol.SubmitLiveVoiceTextRequest
+import com.gromozeka.shared.uuid.uuid7
+import klog.KLoggers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
+import kotlin.io.encoding.Base64
+import kotlin.time.TimeSource
+
+interface LiveVoiceMedia {
+    val events: Flow<String>
+    suspend fun createOffer(): String
+    suspend fun acceptAnswer(sdp: String)
+    fun send(event: String)
+    suspend fun shareScreen()
+    suspend fun stopScreen()
+    suspend fun screenJpegBase64(): String?
+    fun close()
+}
+
+internal class LiveVoiceController(
+    private val service: RemoteLiveVoiceService,
+    private val createMedia: () -> LiveVoiceMedia,
+    private val scope: CoroutineScope,
+) {
+    enum class Phase { STARTING, CONNECTED, STOPPING }
+    data class State(
+        val conversationId: Conversation.Id? = null,
+        val phase: Phase? = null,
+        val error: String? = null,
+        val screenShared: Boolean = false,
+        val screenChanging: Boolean = false,
+    )
+    private class Call(val conversationId: Conversation.Id, val threadId: Conversation.Thread.Id, val voice: String) {
+        val ready = CompletableDeferred<Unit>()
+        val stop = CompletableDeferred<Unit>()
+        val closed = CompletableDeferred<Unit>()
+        var job: Job? = null
+        var media: LiveVoiceMedia? = null
+        var openingOnServer = false
+    }
+
+    private val log = KLoggers.logger(this)
+    private val mutable = MutableStateFlow(State())
+    val state = mutable.asStateFlow()
+    private var active: Call? = null
+
+    fun start(conversationId: Conversation.Id, threadId: Conversation.Thread.Id, voice: String) {
+        check(active == null) { "Stop the current Live call first" }
+        val call = Call(conversationId, threadId, voice)
+        active = call
+        mutable.value = State(conversationId, Phase.STARTING)
+        call.job = scope.launch(start = CoroutineStart.UNDISPATCHED) { runCall(call) }
+    }
+
+    fun stop() {
+        val call = active ?: return
+        val wasConnected = mutable.value.phase == Phase.CONNECTED
+        if (mutable.value.phase == Phase.STOPPING) return
+        mutable.value = mutable.value.copy(phase = Phase.STOPPING)
+        call.stop.complete(Unit)
+        if (!wasConnected) {
+            if (!call.openingOnServer) call.job?.cancel()
+        }
+    }
+
+    fun toggleScreen() {
+        val call = active ?: return
+        val current = mutable.value
+        val media = call.media ?: return
+        if (current.phase != Phase.CONNECTED || current.screenChanging) return
+        mutable.value = current.copy(error = null, screenChanging = true)
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                if (current.screenShared) media.stopScreen() else media.shareScreen()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (active === call) mutable.value = mutable.value.copy(error = error.message ?: "Screen sharing failed")
+            } finally {
+                if (active === call) mutable.value = mutable.value.copy(screenChanging = false)
+            }
+        }
+    }
+
+    fun shutdown() { active?.job?.cancel() }
+
+    private suspend fun runCall(call: Call) {
+        var sessionId: String? = null
+        var media: LiveVoiceMedia? = null
+        var failure: String? = null
+        try {
+            val connection = createMedia().also { media = it; call.media = it }
+            val offer = connection.createOffer()
+            if (call.stop.isCompleted) return
+            call.openingOnServer = true
+            val started = service.start(StartLiveVoiceRequest(call.conversationId, call.threadId, call.voice, offer))
+            sessionId = started.sessionId
+            if (call.stop.isCompleted) return
+            connection.acceptAnswer(started.answerSdp)
+            if (call.stop.isCompleted) return
+            exchange(call, connection, started.sessionId)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            failure = error.message ?: "Live call failed"
+            log.warn { "LIVE_VOICE call failed: ${error::class.simpleName}" }
+        } finally {
+            media?.close()
+            sessionId?.let { id ->
+                withContext(NonCancellable) {
+                    try { withTimeout(3_000) { service.close(id) } }
+                    catch (error: Exception) {
+                        log.warn { "LIVE_VOICE could not release call: ${error::class.simpleName}" }
+                        if (failure == null) failure = "Could not release the Live call on the server"
+                    }
+                }
+            }
+            active = null
+            mutable.value = State(error = failure)
+        }
+    }
+
+    private suspend fun exchange(call: Call, media: LiveVoiceMedia, sessionId: String) = coroutineScope {
+        val transcript = LiveVoiceTranscript()
+        var connected = false
+        val visibleOutput = LiveOperatorOutput(call.threadId)
+        val operatorSubscribed = CompletableDeferred<Unit>()
+        var compactionStatus: String? = null
+        var flushTranscript: Job? = null
+        val delegations = mutableSetOf<String>()
+        val delegationTasks = mutableMapOf<String, String>()
+        var lastDelegation: Job? = null
+        var lastCallerFragment = TimeSource.Monotonic.markNow()
+        suspend fun post(kind: LiveVoiceTextKind, text: String, id: String = uuid7(), screen: Artifact.Reference? = null) {
+            val submission = SubmitLiveVoiceTextRequest(sessionId, id, kind, text, screen)
+            if (kind == LiveVoiceTextKind.DELEGATION) delegationTasks[submission.messageId.value] = id
+            service.submit(submission)
+        }
+        suspend fun captureScreen(): String? = try {
+            media.screenJpegBase64()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            log.warn { "LIVE_VOICE screen capture failed: ${error::class.simpleName}" }
+            mutable.value = mutable.value.copy(error = error.message ?: "Could not read the shared screen")
+            null
+        }
+        val screenshots = launch(start = CoroutineStart.UNDISPATCHED) {
+            service.screenRequests.collect { request ->
+                if (request.sessionId == sessionId) {
+                    service.replyWithScreen(SubmitLiveScreenRequest(sessionId, request.captureId, captureScreen()))
+                }
+            }
+        }
+        suspend fun postTranscript(utterance: LiveVoiceTranscript.Utterance?) {
+            if (utterance != null) post(utterance.kind, utterance.text)
+        }
+        fun appendQuietly(content: String, delegation: String?) {
+            media.send(buildJsonObject {
+                put("type", "session.thinking.append")
+                put("event_id", uuid7())
+                put("delegation_id", delegation)
+                put("content", content)
+            }.toString())
+        }
+        fun thinking(text: String, delegation: String? = null) {
+            val parts = text.liveContextParts()
+            parts.forEachIndexed { index, part ->
+                appendQuietly(if (parts.size == 1) part else "Часть ${index + 1}/${parts.size}:\n$part", delegation)
+            }
+        }
+        val runtime = launch {
+            service.observeOperator(call.conversationId).collect { event ->
+                when (event) {
+                    is ConversationRuntimeEvent.ReplayCompleted -> operatorSubscribed.complete(Unit)
+                    is ConversationRuntimeEvent.SnapshotUpdated -> if (connected && operatorSubscribed.isCompleted) {
+                        val status = event.snapshot.proactiveCompaction?.status?.name
+                        if (status != compactionStatus) {
+                            compactionStatus = status
+                            when (status) {
+                                "RUNNING" -> thinking("Оператор готовит компакт контекста в фоне. Это не означает, что ответ ждёт его.")
+                                "FAILED" -> thinking("Фоновый компакт Оператора не удался.")
+                            }
+                        }
+                    }
+                    is ConversationRuntimeEvent.CompactionWaitChanged -> if (connected && operatorSubscribed.isCompleted && event.threadId == call.threadId) {
+                        thinking(if (event.waiting) "Ответ Оператора ждёт завершения компакта контекста."
+                        else "Ответ Оператора больше не ждёт компакт контекста.")
+                    }
+                    is ConversationRuntimeEvent.HistoryChanged -> if (connected && operatorSubscribed.isCompleted &&
+                        event.kind == ConversationHistoryMutationKind.COMPACT
+                    ) thinking("Оператор применил компакт контекста.")
+                    is ConversationRuntimeEvent.MessageEmitted -> if (connected && operatorSubscribed.isCompleted) {
+                        visibleOutput.newText(event)?.let { thinking(it, event.taskId?.let { task -> delegationTasks[task.value] }) }
+                    }
+                    else -> Unit
+                }
+            }
+        }
+        val startup = launch {
+            check(withTimeoutOrNull(20_000) { call.ready.await(); true } == true) { "Live did not confirm startup" }
+        }
+        val stopper = launch {
+            call.stop.await()
+            call.ready.await()
+            media.send(buildJsonObject { put("type", "session.close"); put("event_id", uuid7()) }.toString())
+            check(withTimeoutOrNull(8_000) { call.closed.await(); true } == true) { "Live did not confirm that the call ended" }
+        }
+        try {
+            media.events.first { raw ->
+                val event = Json.parseToJsonElement(raw).jsonObject
+                when (event.getValue("type").jsonPrimitive.content) {
+                    "session.started" -> {
+                        val session = event.getValue("session").jsonObject
+                        check(session.getValue("id").jsonPrimitive.content == sessionId) { "Unexpected Live session" }
+                        check(session["delegation"]?.jsonObject?.get("type")?.jsonPrimitive?.content == "client") {
+                            "Live did not confirm client delegation"
+                        }
+                        check(session["audio"]?.jsonObject?.get("output")?.jsonObject?.get("voice")?.jsonPrimitive?.content == call.voice) {
+                            "Live did not confirm the selected voice"
+                        }
+                        connected = true
+                        if (!call.stop.isCompleted) mutable.value = State(call.conversationId, Phase.CONNECTED)
+                        call.ready.complete(Unit)
+                    }
+                    "client.screen_changed" -> {
+                        val sharing = event.getValue("sharing").jsonPrimitive.boolean
+                        mutable.value = mutable.value.copy(screenShared = sharing)
+                        media.send(buildJsonObject {
+                            put("type", "session.instructions.append")
+                            put("event_id", uuid7()); put("delegation_id", null as String?)
+                            put("content", if (sharing) "Screen sharing is on. Use the video to observe layout or movement. For exact reading, delegate to Operator. Do not announce this update."
+                            else "Screen sharing is off. Previous frames are history. Do not claim to see the current screen or announce this update.")
+                        }.toString())
+                    }
+                    "session.input_transcript.delta", "session.output_transcript.delta" -> if (event["client_event_id"]?.jsonPrimitive?.contentOrNull == null) {
+                        val kind = if (event.getValue("type").jsonPrimitive.content == "session.input_transcript.delta")
+                            LiveVoiceTextKind.CALLER_TRANSCRIPT else LiveVoiceTextKind.LIVE_TRANSCRIPT
+                        val delta = event.getValue("delta").jsonPrimitive.content
+                        if (kind == LiveVoiceTextKind.CALLER_TRANSCRIPT && delta.isNotBlank()) lastCallerFragment = TimeSource.Monotonic.markNow()
+                        val complete = transcript.append(kind, delta,
+                            event["start_ms"]?.jsonPrimitive?.longOrNull, event["end_ms"]?.jsonPrimitive?.longOrNull)
+                        flushTranscript?.cancel()
+                        postTranscript(complete)
+                        flushTranscript = launch {
+                            delay(1_250)
+                            val utterance = transcript.flush()
+                            flushTranscript = null
+                            postTranscript(utterance)
+                        }
+                    }
+                    "session.delegation.created" -> {
+                        val delegation = event.getValue("delegation").jsonObject
+                        check(delegation.getValue("target").jsonPrimitive.content == "client") { "Unexpected Live delegation mode" }
+                        val id = delegation.getValue("id").jsonPrimitive.content
+                        val offsetMs = requireNotNull(event["offset_ms"]?.jsonPrimitive?.longOrNull) { "Missing Live delegation offset" }
+                        if (delegations.add(id)) {
+                            appendQuietly("", id)
+                            val previous = lastDelegation
+                            val requestedAt = TimeSource.Monotonic.markNow()
+                            val sharing = mutable.value.screenShared
+                            val capture = if (sharing) async(start = CoroutineStart.UNDISPATCHED) { captureScreen() } else null
+                            lastDelegation = launch {
+                                // Live may announce a delegation before the last timed transcript fragment reaches us.
+                                delay(300)
+                                while (lastCallerFragment.elapsedNow().inWholeMilliseconds < 300 &&
+                                    requestedAt.elapsedNow().inWholeMilliseconds < 1_200
+                                ) delay(50)
+                                previous?.join()
+                                if (call.stop.isCompleted) return@launch
+                                val utterance = transcript.takeCallerForDelegation(offsetMs)
+                                if (utterance == null) {
+                                    thinking("Нет новой расшифровки для отдельного поручения. Если нужно, попроси уточнить.", id)
+                                } else {
+                                    withTimeout(10_000) { operatorSubscribed.await() }
+                                    val frame = capture?.await()
+                                    val screen = if (frame == null) null else try {
+                                        service.attachScreen(call.conversationId, Base64.decode(frame))
+                                    } catch (cancelled: CancellationException) {
+                                        throw cancelled
+                                    } catch (error: Exception) {
+                                        mutable.value = mutable.value.copy(error = error.message ?: "Could not attach the Live screen")
+                                        null
+                                    }
+                                    if (call.stop.isCompleted) return@launch
+                                    post(LiveVoiceTextKind.DELEGATION, utterance, id, screen)
+                                    thinking(if (sharing && screen == null) "Оператор получил поручение без снимка: свежий кадр недоступен."
+                                    else "Оператор получил поручение.", id)
+                                }
+                            }
+                        }
+                    }
+                    "session.usage.updated" -> log.info { "LIVE_VOICE usage session=$sessionId usage=${event["usage"]}" }
+                    "session.closed" -> {
+                        log.info { "LIVE_VOICE final usage session=$sessionId usage=${event["usage"]}" }
+                        flushTranscript?.cancel()
+                        postTranscript(transcript.flush())
+                        call.closed.complete(Unit)
+                        return@first true
+                    }
+                    "error" -> error(event["error"]?.jsonObject?.get("message")?.jsonPrimitive?.contentOrNull ?: "Live reported an error")
+                }
+                false
+            }
+        } finally {
+            flushTranscript?.cancel()
+            runtime.cancel()
+            screenshots.cancel()
+            startup.cancel()
+            stopper.cancel()
+        }
+    }
+}
+
+internal class LiveVoiceTranscript {
+    data class Utterance(val kind: LiveVoiceTextKind, val text: String, val startMs: Long?)
+    private var source: LiveVoiceTextKind? = null
+    private var startMs: Long? = null
+    private var endMs: Long? = null
+    private val pending = StringBuilder()
+    private var latestCaller: Utterance? = null
+
+    fun takeCallerForDelegation(offsetMs: Long): String? {
+        if (source == LiveVoiceTextKind.CALLER_TRANSCRIPT && startMs?.let { it <= offsetMs } != false) flush()
+        val utterance = latestCaller?.takeIf { it.startMs?.let { start -> start <= offsetMs } != false } ?: return null
+        latestCaller = null
+        return utterance.text
+    }
+
+    fun append(kind: LiveVoiceTextKind, delta: String, startMs: Long?, endMs: Long?): Utterance? {
+        val previousEnd = this.endMs
+        val utterance = if (source != kind || (previousEnd != null && startMs != null && startMs - previousEnd > 900)) flush() else null
+        source = kind
+        if (this.startMs == null) this.startMs = startMs
+        this.endMs = endMs
+        pending.append(delta)
+        return utterance
+    }
+
+    fun flush(): Utterance? {
+        val kind = source ?: return null
+        val text = pending.toString().trim()
+        val utterance = Utterance(kind, text, startMs)
+        pending.clear()
+        source = null
+        startMs = null
+        endMs = null
+        if (text.isBlank()) return null
+        if (kind == LiveVoiceTextKind.CALLER_TRANSCRIPT) latestCaller = utterance
+        return utterance
+    }
+}
+
+internal class LiveOperatorOutput(private val threadId: Conversation.Thread.Id) {
+    private val sent = mutableMapOf<Conversation.Message.Id, String>()
+
+    fun newText(event: ConversationRuntimeEvent.MessageEmitted): String? {
+        val message = event.message
+        if (event.historyThreadId != threadId ||
+            (message.author as? Conversation.Message.Author.Agent)?.agentDefinitionId != RuntimeCatalogTemplateDefaults.operatorAgentId
+        ) return null
+        val text = message.content.filterIsInstance<Conversation.Message.ContentItem.AssistantMessage>()
+            .map { it.structured.fullText }.filter(String::isNotBlank).joinToString("\n")
+        if (text.isBlank()) return null
+        val previous = sent.put(message.id, text) ?: return "Оператор написал:\n$text"
+        if (text == previous) return null
+        if (!text.startsWith(previous)) return "Оператор обновил своё сообщение:\n$text"
+        return "Оператор продолжил:\n${text.substring(previous.length)}"
+    }
+}
+
+internal fun String.liveContextParts(): List<String> {
+    if (isBlank()) return emptyList()
+    val bytes = encodeToByteArray()
+    return buildList {
+        var start = 0
+        while (start < bytes.size) {
+            var end = minOf(start + 400, bytes.size)
+            while (end < bytes.size && (bytes[end].toInt() and 0xc0) == 0x80) end--
+            add(bytes.decodeToString(start, end))
+            start = end
+        }
+    }
+}

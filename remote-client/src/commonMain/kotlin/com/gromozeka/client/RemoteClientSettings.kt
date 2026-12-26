@@ -2,6 +2,7 @@ package com.gromozeka.client
 
 import com.gromozeka.remote.protocol.ClientInstanceId
 import com.gromozeka.remote.protocol.RemoteProtocolEncoding
+import com.gromozeka.domain.model.Conversation
 import com.gromozeka.domain.model.TranslationSnapshot
 import com.gromozeka.domain.model.User
 import com.gromozeka.shared.localization.BundledTranslations
@@ -18,6 +19,8 @@ data class RemoteClientSettings(
     val protocolEncoding: RemoteProtocolEncoding = RemoteProtocolEncoding.CBOR,
     val clientInstanceId: ClientInstanceId? = null,
     val bootstrapLocale: String? = null,
+    val liveVoiceName: String = "marin",
+    val pinnedOperatorConversationId: Conversation.Id? = null,
     val translationCache: Map<String, TranslationSnapshot> = emptyMap(),
 )
 

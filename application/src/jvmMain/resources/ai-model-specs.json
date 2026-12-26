@@ -440,6 +440,11 @@
     "capabilities": ["SPEECH_TO_TEXT", "REALTIME_TRANSCRIPTION"]
   },
   {
+    "id": "gpt-live-1.2",
+    "provider": "OPENAI",
+    "capabilities": ["LIVE_VOICE"]
+  },
+  {
     "id": "gpt-live-transcribe",
     "provider": "OPENAI",
     "capabilities": ["REALTIME_TRANSCRIPTION"]
