@@ -1,0 +1,593 @@
+package com.gromozeka.server
+
+import com.gromozeka.application.service.ConversationArtifactApplicationService
+import com.gromozeka.application.service.memory.MEMORY_ASSERTION_CHANGE_TOOL_NAME
+import com.gromozeka.application.service.memory.MEMORY_ASSERTION_LIST_TOOL_NAME
+import com.gromozeka.application.service.memory.MEMORY_ASSERTION_RECORD_TOOL_NAME
+import com.gromozeka.application.service.memory.MEMORY_ENTITY_CREATE_TOOL_NAME
+import com.gromozeka.application.service.memory.MEMORY_ENTITY_GET_TOOL_NAME
+import com.gromozeka.application.service.memory.MEMORY_ENTITY_RENAME_TOOL_NAME
+import com.gromozeka.application.service.memory.MEMORY_ENTITY_SEARCH_TOOL_NAME
+import com.gromozeka.application.service.memory.MEMORY_REVISION_UNDO_TOOL_NAME
+import com.gromozeka.domain.model.Conversation
+import com.gromozeka.domain.model.Conversation.Message.ContentItem
+import com.gromozeka.domain.model.Project
+import com.gromozeka.domain.model.Settings
+import com.gromozeka.domain.model.User
+import com.gromozeka.domain.model.safeToolOutputText
+import com.gromozeka.domain.service.AuthenticationService
+import com.gromozeka.domain.service.ConversationDomainService
+import com.gromozeka.domain.service.FirstUserBootstrapToken
+import com.gromozeka.domain.service.ProjectAccessService
+import com.gromozeka.server.testsupport.app.ServerTestHarness
+import java.sql.DriverManager
+import java.util.UUID
+import kotlin.test.*
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.*
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable
+import org.springframework.context.ConfigurableApplicationContext
+import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post
+
+@EnabledIfEnvironmentVariable(named = "GROMOZEKA_POSTGRES_RUNTIME_TEST", matches = "true")
+class PostgresSemanticMemoryMcpTest {
+    @Test
+    fun `MCP records two exact Source quotes for one Frame without rewriting earlier snapshots`() = withGateway { api, _, _ ->
+        val atlas = api.success(MEMORY_ENTITY_CREATE_TOOL_NAME, """{"canonical_name":"Atlas"}""").record("entity", "id")
+        val postgres = api.success(MEMORY_ENTITY_CREATE_TOOL_NAME, """{"canonical_name":"PostgreSQL"}""").record("entity", "id")
+        val firstInput = """{
+            "source":{"content":"📌 Note: Atlas uses PostgreSQL.\n","locator":{"kind":"document","external_id":"atlas-doc"}},
+            "anchor":{"quote":"Atlas uses PostgreSQL."},
+            "frame":{"definition":{"name":"uses","description":"A system uses a technology.","roles":{"user":"The user.","tool":"The technology."}},
+                     "role_values":{"user":[$atlas],"tool":[$postgres]}}
+        }"""
+        val first = api.success(MEMORY_ASSERTION_RECORD_TOOL_NAME, firstInput)
+        val firstEvidence = first.getValue("evidence").jsonObject
+        val frame = firstEvidence.record("frame", "id")
+        val second = api.success(MEMORY_ASSERTION_RECORD_TOOL_NAME, """{
+            "source":{"content":"Atlas runs on PostgreSQL.","locator":{"kind":"message","external_id":"secret://literal-reference"}},
+            "anchor":{"start_offset":0,"end_offset":25}, "frame":{"id":$frame}
+        }""")
+        val secondEvidence = second.getValue("evidence").jsonObject
+        assertEquals(frame, secondEvidence.record("frame", "id"))
+        assertNotEquals(firstEvidence.record("source", "id"), secondEvidence.record("source", "id"))
+        assertEquals(JsonPrimitive("Atlas uses PostgreSQL."), firstEvidence["quote"])
+        assertEquals(JsonPrimitive("Atlas runs on PostgreSQL."), secondEvidence["quote"])
+        val secondLocator = secondEvidence.getValue("source").jsonObject.getValue("locator").jsonObject
+        assertEquals(JsonPrimitive("secret://literal-reference"), secondLocator["external_id"])
+        assertEquals(JsonPrimitive(3), first["revision"])
+        assertEquals(JsonPrimitive(4), second["revision"])
+        assertEquals(emptyList(), api.list(atlas, revision = 2))
+        assertEquals(listOf(firstEvidence), api.list(atlas, revision = 3))
+        assertEquals(listOf(secondEvidence, firstEvidence), api.list(postgres))
+        assertFalse("content" in firstEvidence.getValue("source").jsonObject)
+
+        val bad = api.call(MEMORY_ASSERTION_RECORD_TOOL_NAME, firstInput.replace(
+            "\"quote\":\"Atlas uses PostgreSQL.\"", "\"quote\":\"Atlas uses MySQL.\""))
+        assertTrue(bad.getValue("isError").jsonPrimitive.boolean, bad.toString())
+        assertEquals(JsonPrimitive(4), api.success(MEMORY_ASSERTION_LIST_TOOL_NAME, """{"entity_id":$atlas}""")["revision"])
+    }
+
+    @Test
+    fun `revision and retraction change one Assertion without changing old snapshots`() = withGateway { api, _, _ ->
+        val atlas = api.createEntity("Atlas")
+        val postgres = api.createEntity("PostgreSQL")
+        val sqlite = api.createEntity("SQLite")
+        val initial = api.recordSource(atlas, postgres, "Atlas uses PostgreSQL.").getValue("evidence").jsonObject
+        val oldId = initial.record("assertion", "id")
+        val independent = api.recordSource(atlas, postgres, "Atlas runs on PostgreSQL.", initial.record("frame", "id"))
+        val independentEvidence = independent.getValue("evidence").jsonObject
+        val oldRevision = independent.getValue("revision").jsonPrimitive.long
+        val oldPage = api.success(MEMORY_ASSERTION_LIST_TOOL_NAME, """{"entity_id":$atlas,"limit":1}""")
+        assertEquals(independentEvidence, oldPage.getValue("assertions").jsonArray.single())
+        val cursor = oldPage.getValue("next_cursor").jsonObject
+        val definition = initial.record("definition", "id")
+        val correctionInput = """{
+            "assertion_id":$oldId,"action":"revise",
+            "replacement":{
+                "source":{"content":"Correction: Atlas uses SQLite."},
+                "anchor":{"quote":"Atlas uses SQLite."},
+                "frame":{"definition":{"id":$definition},"role_values":{"user":[$atlas],"tool":[$sqlite]}}
+            }
+        }"""
+        val correction = api.success(MEMORY_ASSERTION_CHANGE_TOOL_NAME, correctionInput)
+        assertEquals(JsonPrimitive("revised"), correction["status"])
+        assertEquals(oldId, correction["assertion_id"])
+        val correctionRevision = correction.getValue("revision").jsonPrimitive.long
+        val replacementId = correction.getValue("replacement_assertion_id").jsonPrimitive
+        assertEquals(oldRevision + 1, correctionRevision)
+        val revisedList = api.list(atlas)
+        val replacement = revisedList.first().jsonObject
+        assertEquals(replacementId, replacement.record("assertion", "id"))
+        assertEquals(JsonPrimitive("Atlas uses SQLite."), replacement["quote"])
+        assertEquals(JsonPrimitive(correctionRevision), replacement.record("assertion", "created_in_revision"))
+        assertEquals(listOf<JsonElement>(replacement, independentEvidence), revisedList)
+        assertEquals(listOf(independentEvidence), api.list(postgres))
+        assertEquals(listOf(replacement), api.list(sqlite))
+        assertTrue(api.call(MEMORY_ASSERTION_CHANGE_TOOL_NAME, correctionInput).getValue("isError").jsonPrimitive.boolean)
+
+        val retractionQuote = "The Atlas team withdrew its latest database note."
+        val retractionInput = """{
+            "assertion_id":$replacementId,"action":"retract",
+            "evidence":{"source":{"content":"Update: $retractionQuote"},"anchor":{"quote":"$retractionQuote"}}
+        }"""
+        val retraction = api.success(MEMORY_ASSERTION_CHANGE_TOOL_NAME, retractionInput)
+        assertEquals(JsonPrimitive("retracted"), retraction["status"])
+        assertEquals(JsonPrimitive(correctionRevision + 1), retraction["revision"])
+        assertFalse("replacement_assertion_id" in retraction)
+        val anchor = retraction.getValue("source_anchor").jsonObject
+        assertEquals(JsonPrimitive(8), anchor["start_offset"])
+        assertEquals(JsonPrimitive(8 + retractionQuote.length), anchor["end_offset"])
+        val replay = api.success(MEMORY_ASSERTION_CHANGE_TOOL_NAME, """{"assertion_id":$replacementId,"action":"retract"}""")
+        assertEquals(JsonPrimitive("already_retracted"), replay["status"])
+        assertEquals(retraction["revision"], replay["revision"])
+        assertEquals(anchor, replay["source_anchor"])
+
+        assertEquals(listOf(independentEvidence), api.list(atlas))
+        assertTrue(api.list(sqlite).isEmpty())
+        assertEquals(listOf(independentEvidence, initial), api.list(atlas, revision = oldRevision))
+        assertEquals(revisedList, api.list(atlas, revision = correctionRevision))
+        val restOfOldPage = api.page(atlas, cursor).body
+        assertEquals(JsonPrimitive(oldRevision), restOfOldPage["revision"])
+        assertEquals(initial, restOfOldPage.getValue("assertions").jsonArray.single())
+        assertEquals(retraction["revision"], api.page(atlas).body["revision"])
+    }
+
+    @Test
+    fun `Undo of a mistaken correction restores its target and invalidates only the undone snapshot`() = withGateway { api, _, _ ->
+        val atlas = api.createEntity("Atlas")
+        val postgres = api.createEntity("PostgreSQL")
+        val sqlite = api.createEntity("SQLite")
+        val original = api.recordSource(atlas, postgres, "Atlas uses PostgreSQL.").getValue("evidence").jsonObject
+        val originalId = original.record("assertion", "id")
+        val independent = api.recordSource(atlas, postgres, "Atlas runs on PostgreSQL.", original.record("frame", "id"))
+        val previous = independent.getValue("revision").jsonPrimitive.long
+        val earlier = api.list(atlas, previous)
+        val mistaken = api.success(MEMORY_ASSERTION_CHANGE_TOOL_NAME, """{
+            "assertion_id":$originalId,"action":"revise",
+            "replacement":{"source":{"content":"Atlas uses SQLite."},"anchor":{"quote":"Atlas uses SQLite."},
+                "frame":{"definition":{"id":${original.record("definition", "id")}},"role_values":{"user":[$atlas],"tool":[$sqlite]}}}
+        }""")
+        val revision = mistaken.getValue("revision").jsonPrimitive.long
+        val oldPage = api.success(MEMORY_ASSERTION_LIST_TOOL_NAME, """{"entity_id":$atlas,"limit":1}""")
+        val invalidatedCursor = oldPage.getValue("next_cursor").jsonObject
+        val undone = api.success(MEMORY_REVISION_UNDO_TOOL_NAME, """{"expected_revision":$revision}""")
+        assertEquals(JsonPrimitive(revision), undone["undone_revision"])
+        assertEquals(JsonPrimitive(previous), undone["revision"])
+        assertEquals(earlier, api.list(atlas))
+        assertTrue(api.list(sqlite).isEmpty())
+        for (input in listOf(api.listInput(atlas, revision = revision), api.listInput(atlas, cursor = invalidatedCursor))) {
+            val failure = api.call(MEMORY_ASSERTION_LIST_TOOL_NAME, input)
+            assertTrue(failure.getValue("isError").jsonPrimitive.boolean)
+            assertContains(failure.getValue("content").jsonArray.single().jsonObject.getValue("text").jsonPrimitive.content,
+                "permanently removed by Undo")
+        }
+        val later = api.recordSource(atlas, postgres, "The upgrade guide confirms the PostgreSQL dependency.", original.record("frame", "id"))
+        assertEquals(JsonPrimitive(revision + 1), later["revision"])
+        assertTrue(api.call(MEMORY_REVISION_UNDO_TOOL_NAME, """{"expected_revision":$revision}""").getValue("isError").jsonPrimitive.boolean)
+        assertEquals(later["revision"], api.page(atlas).body["revision"])
+        assertEquals(earlier, api.list(atlas, previous))
+    }
+
+    @Test
+    fun `pages keep complete Runtime JSON and do not move when another Assertion is written`() = withGateway { api, context, user ->
+        val atlas = api.createEntity("Atlas")
+        val postgres = api.createEntity("PostgreSQL")
+        val first = api.recordSource(atlas, postgres, "Atlas uses PostgreSQL.").getValue("evidence").jsonObject
+        val frame = first.record("frame", "id")
+        val expected = mutableListOf<JsonElement>(first)
+        repeat(12) { index ->
+            // C1 controls occupy more characters in the actual Runtime preview than in the wire JSON.
+            val quote = "Atlas ${"\u0085".repeat(3500)} PostgreSQL $index."
+            expected += api.recordSource(atlas, postgres, quote, frame).getValue("evidence").jsonObject
+        }
+        val conversation = context.getBean(ConversationDomainService::class.java).create(
+            api.project, setOf(Conversation.Participant.User(user)), "Assertion paging test",
+        )
+        val artifacts = context.getBean(ConversationArtifactApplicationService::class.java)
+        var page = api.page(atlas)
+        val snapshotRevision = page.body.getValue("revision")
+        assertTrue("next_cursor" in page.body, "Valid quotes exceed one Runtime page")
+        api.recordSource(atlas, postgres, "A later source says Atlas uses PostgreSQL.", frame)
+        assertNotEquals(snapshotRevision, api.page(atlas).body["revision"])
+        val cursor = page.body.getValue("next_cursor").jsonObject
+        for (badInput in listOf(
+            api.listInput(postgres, cursor = cursor),
+            api.listInput(atlas, revision = snapshotRevision.jsonPrimitive.long, cursor = cursor),
+            api.listInput(atlas, cursor = JsonObject(cursor + ("project_id" to JsonPrimitive("some-other-project")))),
+        )) {
+            assertTrue(api.call(MEMORY_ASSERTION_LIST_TOOL_NAME, badInput).getValue("isError").jsonPrimitive.boolean)
+        }
+        val seen = mutableListOf<JsonElement>()
+        var pageCount = 0
+        while (true) {
+            pageCount++
+            assertTrue(pageCount <= expected.size, "Continuation must advance")
+            assertEquals(snapshotRevision, page.body["revision"])
+            val toolResult = ContentItem.ToolResult(
+                ContentItem.ToolCall.Id("assertion-page-$pageCount"), MEMORY_ASSERTION_LIST_TOOL_NAME,
+                listOf(ContentItem.ToolResult.Data.Text(page.text)),
+            )
+            val stored = artifacts.persistAndCommitToolResults(conversation, user, listOf(toolResult)).single()
+            val persistedText = stored.result.filterIsInstance<ContentItem.ToolResult.Data.Text>().single().content
+            assertTrue(persistedText.length <= 65_536)
+            assertEquals(page.body, Json.parseToJsonElement(persistedText))
+            val assertions = page.body.getValue("assertions").jsonArray
+            assertTrue(assertions.isNotEmpty())
+            assertEquals(assertions.size, page.body.getValue("count").jsonPrimitive.int)
+            seen.addAll(assertions)
+            val next = page.body["next_cursor"]?.jsonObject ?: break
+            page = api.page(atlas, next)
+        }
+        assertTrue(pageCount > 1)
+        assertEquals(expected.reversed(), seen)
+    }
+
+    @Test
+    fun `evidence too large for one result is rejected before publication`() = withGateway { api, _, _ ->
+        val atlas = api.createEntity("Atlas")
+        val postgres = api.createEntity("PostgreSQL")
+        val quote = "Atlas uses PostgreSQL."
+        val input = buildJsonObject {
+            putJsonObject("source") { put("content", quote) }
+            putJsonObject("anchor") { put("quote", quote) }
+            putJsonObject("frame") {
+                putJsonObject("definition") {
+                    put("name", "uses")
+                    put("description", "Technology use.")
+                    putJsonObject("roles") { repeat(32) { put("role$it", "D" + "\u0085".repeat(511)) } }
+                }
+                putJsonObject("role_values") {
+                    put("role0", JsonArray(listOf(atlas)))
+                    put("role1", JsonArray(listOf(postgres)))
+                }
+            }
+        }
+        val response = api.call(MEMORY_ASSERTION_RECORD_TOOL_NAME, input.toString())
+        assertTrue(response.getValue("isError").jsonPrimitive.boolean)
+        assertContains(response.getValue("content").jsonArray.single().jsonObject.getValue("text").jsonPrimitive.content,
+            "Assertion evidence is too large for one tool result")
+        val bank = api.page(atlas).body
+        assertEquals(JsonPrimitive(2), bank["revision"])
+        assertEquals(JsonArray(emptyList()), bank["assertions"])
+    }
+
+    @Test
+    fun `MCP finds an Entity by alias without returning aliases in search`() = withGateway { api, _, _ ->
+        val aliases = (1..10).map { index ->
+            val label = "Atlas alias $index"
+            label + "\u0080".repeat(512 - label.length)
+        }
+        fun request(name: String, inputAliases: List<String>) = buildJsonObject {
+            put("canonical_name", name)
+            put("aliases", JsonArray(inputAliases.map(::JsonPrimitive)))
+        }.toString()
+        val created = api.success(MEMORY_ENTITY_CREATE_TOOL_NAME, request("Atlas", aliases))
+        val rejected = api.call(MEMORY_ENTITY_CREATE_TOOL_NAME, request("Other", aliases + "Another name"))
+        assertTrue(rejected.getValue("isError").jsonPrimitive.boolean)
+
+        val search = api.success(MEMORY_ENTITY_SEARCH_TOOL_NAME, buildJsonObject {
+            put("query", aliases.first())
+        }.toString())
+        assertEquals(created["revision"], search["revision"])
+        val hit = search.getValue("matches").jsonArray.single().jsonObject
+        assertEquals(JsonPrimitive("exact_alias"), hit["match"])
+        val match = hit.getValue("entity").jsonObject
+        assertEquals(buildJsonObject { put("id", created.record("entity", "id")); put("canonical_name", "Atlas") }, match)
+        assertFalse("truncated_by_size" in search)
+
+        val get = api.success(MEMORY_ENTITY_GET_TOOL_NAME, buildJsonObject {
+            put("entity_id", match.getValue("id"))
+            put("revision", search.getValue("revision"))
+        }.toString())
+        val returnedAliases = get.getValue("entity").jsonObject.getValue("aliases").jsonArray.map { it.jsonPrimitive.content }
+        assertEquals(aliases.sorted(), returnedAliases)
+        assertTrue(get.toString().safeToolOutputText().length <= 65_536)
+    }
+
+    @Test
+    fun `Frame literals survive MCP recording and correction on their own bank revisions`() = withGateway { api, _, _ ->
+        val server = api.createEntity("Gromozeka Server")
+        val oldQuote = "The default server port is 8765. It listens on the loopback interface."
+        val oldValues = Json.parseToJsonElement("""{
+            "component":[$server],"port":[{"integer":8765}],"interfaces":[{"text":"127.0.0.1"},{"text":"localhost"}]
+        }""").jsonObject
+        val schema = """{"name":"default_listener","description":"The default listener settings of a component.",
+            "roles":{"component":"The component.","port":"The TCP port.","interfaces":"The interface labels."}}"""
+        fun recording(quote: String, definition: JsonObject, values: JsonObject) = buildJsonObject {
+            putJsonObject("source") { put("content", quote) }
+            putJsonObject("anchor") { put("quote", quote) }
+            putJsonObject("frame") { put("definition", definition); put("role_values", values) }
+        }
+        val first = api.success(MEMORY_ASSERTION_RECORD_TOOL_NAME,
+            recording(oldQuote, Json.parseToJsonElement(schema).jsonObject, oldValues).toString())
+        val firstEvidence = first.getValue("evidence").jsonObject
+        val firstRevision = first.getValue("revision").jsonPrimitive.long
+        assertEquals(oldValues, firstEvidence.getValue("frame").jsonObject["role_values"])
+
+        val definition = buildJsonObject { put("id", firstEvidence.record("definition", "id")) }
+        val currentQuote = "Correction: the default server port is 9443."
+        val newValues = buildJsonObject {
+            oldValues.forEach { (key, value) -> if (key != "port") put(key, value) }
+            putJsonArray("port") { add(buildJsonObject { put("integer", 9443) }) }
+        }
+        val revision = api.success(MEMORY_ASSERTION_CHANGE_TOOL_NAME, buildJsonObject {
+            put("assertion_id", firstEvidence.record("assertion", "id"))
+            put("action", "revise")
+            put("replacement", recording(currentQuote, definition, newValues))
+        }.toString()).getValue("revision")
+        val replacement = api.list(server).single().jsonObject
+        assertEquals(JsonPrimitive(currentQuote), replacement["quote"])
+        assertEquals(newValues, replacement.getValue("frame").jsonObject["role_values"])
+        assertEquals(firstEvidence, api.list(server, firstRevision).single().jsonObject)
+
+        val invalidValues = listOf(
+            """{"port":[{"integer":8765}]}""",
+            """{"component":[$server],"port":[{"integer":"8765"}]}""",
+            """{"component":[$server],"port":[{"integer":8765.5}]}""",
+            """{"component":[$server],"port":[{"integer":8765,"text":"8765"}]}""",
+        )
+        for (values in invalidValues) {
+            val invalid = recording(oldQuote, definition, Json.parseToJsonElement(values).jsonObject)
+            assertTrue(api.call(MEMORY_ASSERTION_RECORD_TOOL_NAME, invalid.toString()).getValue("isError").jsonPrimitive.boolean)
+        }
+        assertEquals(revision, api.page(server).body["revision"])
+    }
+
+    @Test
+    fun `HTTP MCP validates Frame integers without rounding`() = withGateway { api, _, _ ->
+        val component = api.createEntity("Gromozeka Server")
+        val schema = """{"name":"reported_offset","description":"A component reports a byte offset.",
+            "roles":{"component":"The component.","offset":"The byte offset."}}"""
+        fun recording(definition: String, number: String) = """{
+            "source":{"content":"The reported byte offset is $number."},
+            "anchor":{"quote":"The reported byte offset is $number."},
+            "frame":{"definition":$definition,"role_values":{"component":[$component],"offset":[{"integer":$number}]}}
+        }"""
+        fun offset(evidence: JsonObject) = evidence.getValue("frame").jsonObject
+            .getValue("role_values").jsonObject.getValue("offset").jsonArray.single().jsonObject.getValue("integer")
+
+        val first = api.success(MEMORY_ASSERTION_RECORD_TOOL_NAME, recording(schema, "9007199254740993.0"))
+        val evidence = first.getValue("evidence").jsonObject
+        assertEquals(JsonPrimitive(9_007_199_254_740_993L), offset(evidence))
+        val definition = """{"id":${evidence.record("definition", "id")}}"""
+        fun correction(assertion: JsonPrimitive, number: String) = """{
+            "assertion_id":$assertion,"action":"revise","replacement":${recording(definition, number)}
+        }"""
+        val revised = api.success(MEMORY_ASSERTION_CHANGE_TOOL_NAME,
+            correction(evidence.record("assertion", "id"), "9223372036854775807.0"))
+        val replacement = api.list(component).single().jsonObject
+        assertEquals(JsonPrimitive(Long.MAX_VALUE), offset(replacement))
+        assertEquals(evidence, api.list(component, first.getValue("revision").jsonPrimitive.long).single())
+
+        val assertion = replacement.record("assertion", "id")
+        for (invalid in listOf("1.00000000000000001", "9223372036854775808.0")) {
+            val results = listOf(
+                api.call(MEMORY_ASSERTION_RECORD_TOOL_NAME, recording(definition, invalid)),
+                api.call(MEMORY_ASSERTION_CHANGE_TOOL_NAME, correction(assertion, invalid)),
+            )
+            for (result in results) {
+                assertTrue(result.getValue("isError").jsonPrimitive.boolean, "Expected $invalid to fail: $result")
+                assertContains(result.getValue("content").jsonArray.single().jsonObject.getValue("text").jsonPrimitive.content,
+                    "expected a signed 64-bit integer")
+            }
+            assertEquals(revised["revision"], api.page(component).body["revision"])
+            assertEquals(listOf(replacement), api.list(component))
+        }
+    }
+
+    @Test
+    fun `record and revise reject duplicate active evidence without changing history`() = withGateway { api, _, _ ->
+        val atlas = api.createEntity("Atlas")
+        val postgres = api.createEntity("PostgreSQL")
+        val quote = "Atlas uses PostgreSQL."
+        val first = api.recordSource(atlas, postgres, quote)
+        val evidence = first.getValue("evidence").jsonObject
+        val assertion = evidence.record("assertion", "id")
+        val frame = evidence.record("frame", "id")
+        val source = evidence.record("source", "id")
+        val exactEvidence = """{
+            "source":{"id":$source},
+            "anchor":{"start_offset":0,"end_offset":${quote.length}},"frame":{"id":$frame}
+        }"""
+        val independent = api.recordSource(atlas, postgres, "Our guide also says Atlas uses PostgreSQL.", frame)
+        val secondEvidence = independent.getValue("evidence").jsonObject
+        val head = independent.getValue("revision").jsonPrimitive
+        api.expectDuplicate(MEMORY_ASSERTION_RECORD_TOOL_NAME, exactEvidence, "assertion", assertion, head)
+        api.expectDuplicate(MEMORY_ASSERTION_RECORD_TOOL_NAME,
+            """{"source":{"content":"$quote"},"anchor":{"quote":"$quote"},"frame":{"id":$frame}}""", "source", source, head)
+        for (target in listOf(assertion, secondEvidence.record("assertion", "id"))) {
+            api.expectDuplicate(MEMORY_ASSERTION_CHANGE_TOOL_NAME,
+                """{"assertion_id":$target,"action":"revise","replacement":$exactEvidence}""", "assertion", assertion, head)
+        }
+        assertEquals(head, api.page(atlas).body["revision"])
+        assertEquals(listOf(secondEvidence, evidence), api.list(atlas))
+
+        val retracted = api.success(MEMORY_ASSERTION_CHANGE_TOOL_NAME, """{"assertion_id":$assertion,"action":"retract"}""")
+        assertEquals(JsonPrimitive(head.long + 1), retracted["revision"])
+        assertEquals(listOf(secondEvidence), api.list(atlas))
+        assertEquals(listOf(evidence), api.list(atlas, first.getValue("revision").jsonPrimitive.long))
+        val restored = api.success(MEMORY_ASSERTION_RECORD_TOOL_NAME, exactEvidence)
+        assertEquals(JsonPrimitive(head.long + 2), restored["revision"])
+        assertNotEquals(assertion, restored.getValue("evidence").jsonObject.record("assertion", "id"))
+    }
+
+    @Test
+    fun `new evidence rejects exact Source FrameDefinition and Frame duplicates separately`() = withGateway { api, _, _ ->
+        val atlas = api.createEntity("Atlas")
+        val occurrences = """"users":[$atlas],"environments":[{"text":"prod"},{"text":"staging"}]"""
+        val roles = """{"users":"The component.","environments":"Deployed environments."}"""
+        val schema = """{"name":"deployed_in","description":"A deployment.","roles":$roles}"""
+        fun reference(id: JsonPrimitive) = """{"id":$id}"""
+        fun frame(definition: String, values: String = occurrences) = """{"definition":$definition,"role_values":{$values}}"""
+        val quote = "Atlas runs in prod and staging."
+        fun source(locator: String, observedAt: String = "2026-12-20T12:00:00Z") = """{
+            "content":"$quote","locator":{"kind":"document","external_id":"$locator"},"observed_at":"$observedAt"
+        }"""
+        fun recording(source: String, frame: String) = """{"source":$source,"anchor":{"quote":"$quote"},"frame":$frame}"""
+        val original = api.success(MEMORY_ASSERTION_RECORD_TOOL_NAME, recording(source("guide"), frame(schema)))
+        val evidence = original.getValue("evidence").jsonObject
+        val frameId = evidence.record("frame", "id")
+        val definitionId = evidence.record("definition", "id")
+        val sourceId = evidence.record("source", "id")
+        val head = original.getValue("revision").jsonPrimitive
+        api.expectDuplicate(MEMORY_ASSERTION_RECORD_TOOL_NAME,
+            recording(source("guide"), reference(frameId)), "source", sourceId, head)
+        api.expectDuplicate(MEMORY_ASSERTION_CHANGE_TOOL_NAME, """{
+            "assertion_id":${evidence.record("assertion", "id")},"action":"retract",
+            "evidence":{"source":${source("guide")},"anchor":{"quote":"$quote"}}
+        }""", "source", sourceId, head)
+        val reorderedRoles = """{"environments":"Deployed environments.","users":"The component."}"""
+        api.expectDuplicate(MEMORY_ASSERTION_RECORD_TOOL_NAME,
+            recording(source("other-guide"), frame(schema.replace(roles, reorderedRoles))), "frame_definition", definitionId, head)
+        api.expectDuplicate(MEMORY_ASSERTION_RECORD_TOOL_NAME,
+            recording(source("other-guide"), frame(reference(definitionId))), "frame", frameId, head)
+        assertEquals(head, api.page(atlas).body["revision"])
+        assertEquals(listOf(evidence), api.list(atlas))
+
+        val independent = api.success(MEMORY_ASSERTION_RECORD_TOOL_NAME, recording(source("other-guide"), reference(frameId)))
+        val independentSource = independent.getValue("evidence").jsonObject.record("source", "id")
+        assertNotEquals(sourceId, independentSource)
+        assertEquals(JsonPrimitive(head.long + 1), independent["revision"])
+        val laterObservation = api.success(MEMORY_ASSERTION_RECORD_TOOL_NAME,
+            recording(source("guide", "2026-12-21T12:00:00Z"), reference(frameId)))
+        assertNotEquals(sourceId, laterObservation.getValue("evidence").jsonObject.record("source", "id"))
+        val changedOrder = api.success(MEMORY_ASSERTION_RECORD_TOOL_NAME, recording(reference(sourceId), frame(reference(definitionId),
+            """"users":[$atlas],"environments":[{"text":"staging"},{"text":"prod"}]""")))
+        assertNotEquals(frameId, changedOrder.getValue("evidence").jsonObject.record("frame", "id"))
+        val distinctDefinition = api.success(MEMORY_ASSERTION_RECORD_TOOL_NAME,
+            recording(reference(sourceId), frame(schema.replace("A deployment.", "A verified deployment."))))
+        assertNotEquals(definitionId, distinctDefinition.getValue("evidence").jsonObject.record("definition", "id"))
+        assertEquals(JsonPrimitive(head.long + 4), api.page(atlas).body["revision"])
+    }
+
+    @Test
+    fun `a current canonical Entity name can only belong to one Entity within a project`() = withGateway { api, _, _ ->
+        val atlas = api.createEntity("Atlas Lab")
+        val beta = api.success(MEMORY_ENTITY_CREATE_TOOL_NAME, """{"canonical_name":"Beta","aliases":["Atlas Lab"]}""")
+        val betaId = beta.record("entity", "id")
+        val head = beta.getValue("revision").jsonPrimitive
+        fun rename(id: JsonPrimitive, name: String) = """{"entity_id":$id,"canonical_name":"$name"}"""
+        api.expectDuplicate(MEMORY_ENTITY_CREATE_TOOL_NAME, """{"canonical_name":"ATLAS\u00a0LAB"}""", "entity", atlas, head)
+        api.expectDuplicate(MEMORY_ENTITY_RENAME_TOOL_NAME, rename(betaId, "atlas lab"), "entity", atlas, head)
+        assertEquals(head, api.page(atlas).body["revision"])
+        assertEquals(JsonPrimitive("Beta"), api.success(MEMORY_ENTITY_GET_TOOL_NAME, """{"entity_id":$betaId}""")
+            .record("entity", "canonical_name"))
+
+        val renamed = api.success(MEMORY_ENTITY_RENAME_TOOL_NAME, rename(atlas, "Atlas Billing"))
+        val promoted = api.success(MEMORY_ENTITY_RENAME_TOOL_NAME, rename(betaId, "Atlas Lab"))
+        assertEquals(JsonPrimitive(head.long + 1), renamed["revision"])
+        assertEquals(JsonPrimitive(head.long + 2), promoted["revision"])
+        assertEquals(JsonPrimitive("Atlas Lab"), promoted.record("entity", "canonical_name"))
+        assertEquals(JsonArray(emptyList()), promoted.getValue("entity").jsonObject["aliases"])
+        val historical = api.success(MEMORY_ENTITY_GET_TOOL_NAME, """{"entity_id":$atlas,"revision":$head}""")
+        assertEquals(JsonPrimitive("Atlas Lab"), historical.record("entity", "canonical_name"))
+    }
+
+    private fun withGateway(block: suspend (Caller, ConfigurableApplicationContext, User.Id) -> Unit) = runBlocking<Unit> {
+        val url = requireNotNull(System.getenv("GROMOZEKA_POSTGRES_URL"))
+        val username = requireNotNull(System.getenv("GROMOZEKA_POSTGRES_USER"))
+        val password = requireNotNull(System.getenv("GROMOZEKA_POSTGRES_PASSWORD"))
+        val schema = "semantic_mcp_${UUID.randomUUID().toString().replace("-", "")}"
+        try {
+            ServerTestHarness(settings = Settings(), subscriptionSession = null, aiCatalogTransform = { it }, systemProperties = mapOf(
+                "gromozeka.postgres.jdbc-url" to url, "gromozeka.postgres.username" to username,
+                "gromozeka.postgres.password" to password, "gromozeka.postgres.schema" to schema,
+                "gromozeka.llm.cassette.mode" to "replay-only",
+            )).use { harness ->
+                val context = harness.context
+                val authentication = context.getBean(AuthenticationService::class.java)
+                val session = authentication.createFirstUser(
+                    assertNotNull(context.getBean(FirstUserBootstrapToken::class.java).currentToken()),
+                    "semantic-owner", "Semantic memory test owner", "synthetic-test-password".toCharArray(), "semantic-mcp-test",
+                )
+                val projects = context.getBean(ProjectAccessService::class.java)
+                val project = projects.create(session.user.id, "Atlas")
+                SpringHttpTestFixture(GromozekaStatelessMcpHttp(context.getBean(GromozekaMcpServerFactory::class.java)),
+                    authentication = authentication).use { http ->
+                    block(Caller(http, session.token, project.id), context, session.user.id)
+                }
+            }
+        } finally {
+            DriverManager.getConnection(url, username, password).use { connection ->
+                connection.createStatement().use { it.execute("DROP SCHEMA IF EXISTS $schema CASCADE") }
+            }
+        }
+    }
+
+    private class Caller(val http: SpringHttpTestFixture, val token: String, val project: Project.Id) {
+        suspend fun call(name: String, input: String): JsonObject {
+            val response = http.perform(post("/mcp").secureTestRequest(token).contentType("application/json")
+                .header("Accept", "application/json, text/event-stream").header("MCP-Protocol-Version", "2025-06-18")
+                .content(buildJsonObject {
+                    put("jsonrpc", "2.0"); put("id", 1); put("method", "tools/call")
+                    putJsonObject("params") {
+                        put("name", name)
+                        putJsonObject("arguments") {
+                            Json.parseToJsonElement(input).jsonObject.forEach { (key, value) -> put(key, value) }
+                            putJsonObject("_grz") { put("project_id", project.value) }
+                        }
+                    }
+                }.toString()))
+            assertEquals(200, response.status, response.contentAsString)
+            return Json.parseToJsonElement(response.contentAsString).jsonObject.getValue("result").jsonObject
+        }
+
+        suspend fun success(name: String, input: String): JsonObject {
+            val result = call(name, input)
+            assertFalse(result.getValue("isError").jsonPrimitive.boolean, result.toString())
+            return result.getValue("structuredContent").jsonObject
+        }
+
+        suspend fun expectDuplicate(name: String, input: String, kind: String, existingId: JsonPrimitive, head: JsonPrimitive) {
+            val expected = buildJsonObject {
+                put("status", "duplicate")
+                put("record_type", kind)
+                put("existing_id", existingId)
+                put("revision", head)
+            }
+            assertEquals(expected, success(name, input))
+        }
+
+        suspend fun createEntity(name: String) = success(MEMORY_ENTITY_CREATE_TOOL_NAME,
+            buildJsonObject { put("canonical_name", name) }.toString()).record("entity", "id")
+
+        suspend fun recordSource(atlas: JsonPrimitive, postgres: JsonPrimitive, quote: String, frameId: JsonPrimitive? = null) =
+            success(MEMORY_ASSERTION_RECORD_TOOL_NAME, buildJsonObject {
+                putJsonObject("source") { put("content", quote) }
+                putJsonObject("anchor") { put("quote", quote) }
+                putJsonObject("frame") {
+                    if (frameId != null) put("id", frameId) else {
+                        putJsonObject("definition") {
+                            put("name", "uses")
+                            put("description", "A system uses a technology.")
+                            putJsonObject("roles") { put("user", "The user."); put("tool", "The technology.") }
+                        }
+                        putJsonObject("role_values") {
+                            put("user", JsonArray(listOf(atlas))); put("tool", JsonArray(listOf(postgres)))
+                        }
+                    }
+                }
+            }.toString())
+
+        suspend fun list(entityId: JsonPrimitive, revision: Long? = null) = success(MEMORY_ASSERTION_LIST_TOOL_NAME,
+            listInput(entityId, revision = revision)).getValue("assertions").jsonArray.toList()
+
+        suspend fun page(entityId: JsonPrimitive, cursor: JsonObject? = null): Page {
+            val response = call(MEMORY_ASSERTION_LIST_TOOL_NAME, listInput(entityId, cursor = cursor))
+            assertFalse(response.getValue("isError").jsonPrimitive.boolean, response.toString())
+            return Page(response.getValue("structuredContent").jsonObject,
+                response.getValue("content").jsonArray.single().jsonObject.getValue("text").jsonPrimitive.content)
+        }
+
+        fun listInput(entityId: JsonPrimitive, revision: Long? = null, cursor: JsonObject? = null) = buildJsonObject {
+            put("entity_id", entityId)
+            revision?.let { put("revision", it) }
+            cursor?.let { put("cursor", it) }
+        }.toString()
+    }
+
+    private data class Page(val body: JsonObject, val text: String)
+}
+
+private fun JsonObject.record(key: String, field: String) = getValue(key).jsonObject.getValue(field).jsonPrimitive

@@ -209,8 +209,8 @@ complete schema maps. Each request gets a fresh authenticated native catalog;
 there is no second tool registry or Spring AI tool scan. Callback coroutine jobs
 belong to that HTTP request and are cancelled/joined with it. SDK errors are
 serialized as bounded protocol errors, never Throwable beans with causes or
-stack traces. The removed `/mcp/control` route and external memory publication
-are not restored. WebSocket callbacks feed a bounded coroutine channel; overload,
+stack traces. The removed `/mcp/control` route and legacy memory tools are not
+exposed. WebSocket callbacks feed a bounded coroutine channel; overload,
 failed sends, disconnects, and shutdown close that connection and its owned work.
 
 HTTP regression tests use actual MVC dispatch and the production Security filter
@@ -1649,21 +1649,129 @@ security-audit events.
 
 ## Memory Banks
 
-A `MemoryNamespace` is an internal memory-bank boundary selected by trusted
-runtime context, not by model or client input.
+A `MemoryNamespace` is an internal memory-bank boundary. Tools do not accept a
+raw namespace. Conversations use their bound Project bank, `project:<project-id>`.
+`global` is reserved for explicit tests and benchmarks, not a production fallback.
 
-- Conversation memory uses the Conversation Project bank:
-  `project:<project-id>`. Existing Project permissions govern access.
-- External memory MCP uses the authenticated User's personal bank:
-  `user:<user-id>`.
-- Tool arguments and hidden MCP context cannot select or override a bank.
-- Run status, queue status, maintenance, embeddings, reads, and writes remain
-  inside the same selected bank.
-- `global` is reserved for explicit tests and benchmarks. Production code must
-  never fall back to it implicitly.
+### Manual semantic memory
 
-Adding shared or cross-project memory later requires an explicit grant model.
-Do not infer access from a supplied namespace string.
+`memory_entity_create`, `memory_entity_rename`, `memory_entity_get`, and
+`memory_entity_search` use the same project bank from a conversation or from
+`/mcp`. Direct MCP clients select an authorized project with `_grz.project_id`;
+managed command scripts use their bound project. The server checks project
+`READ` for lookups and `WRITE` for mutations. Publication identity comes from
+trusted runtime context, not tool arguments.
+
+These tools do not run an AI pipeline and do not depend on automatic remember
+or recall. Reads return the bank `revision`; pass it to another read to reuse
+that snapshot. Reads can instead take `known_at`, an instant with an explicit
+UTC offset. It selects the last revision with a recording timestamp at or before
+that instant. The server assigns this timestamp once in the write transaction;
+it does not represent the database commit time. For equal timestamps, the
+higher revision number wins. Use at most one selector. Revision `0` is the empty
+bank, and an unknown positive revision is an error. Without either selector, a
+new read uses the latest published revision.
+
+A rename keeps the Entity ID, closes the previous name version, and publishes
+the new version atomically. The old canonical name is not added as an alias. If
+an existing alias becomes the canonical name, it is no longer listed as an
+alias. Renaming to the current name does not publish a revision.
+
+A current canonical name lookup key belongs to only one Entity in a bank.
+Aliases can overlap across Entities. An Entity can have up to ten aliases,
+not counting its canonical name. `memory_entity_search` matches both names
+and aliases but only returns each
+match's ID, canonical name, and match kind. Use `memory_entity_get` at the same
+revision to read all aliases. If `truncated_by_size` is true in a search result,
+the result contains only the highest-ranked matches that fit. Refine the query
+for more specific results.
+
+Name matching uses Unicode 17.0 default case folding and collapses Unicode
+whitespace in lookup keys. It does not change stored display names. Invalid
+UTF-16 is rejected before an Entity version is written. After deployment, a
+change to the lookup-key rules requires rebuilding the stored keys.
+
+`memory_assertion_record` stores an Assertion with an exact excerpt from an
+immutable Source. Pass `source.content` (with an optional `locator` and
+`observed_at`) or `source.id`. Use `anchor.quote` for a unique exact match, or
+`anchor.start_offset` and `anchor.end_offset` for a half-open UTF-16 range. The
+server does not rewrite the text, resolve named-secret references in these
+arguments, or fetch or verify an external locator.
+
+Pass `frame.id` to reuse immutable content, or pass `frame.definition` and
+`frame.role_values` to create a Frame. The definition can be an existing `id`
+or a new schema with `name`, `description`, and `roles` (role IDs mapped to
+descriptions). `role_values` maps those role IDs to ordered lists. A string is
+an existing Entity ID. Use `{"text":"localhost"}` for literal text or
+`{"integer":8765}` for a signed 64-bit integer. Text keeps its original spelling
+and is limited to 512 Unicode code points. At least one value in the Frame
+must reference an Entity so the Assertion can be found by Entity. Reads return
+role values in the same form.
+
+The service publishes all new records in one bank revision. Two sources may
+present the same Frame through separate Assertions; neither record is a
+judgment that the content is true.
+
+The bank checks for duplicates before publishing. An occupied canonical Entity
+name, or an exact match for a new Source, FrameDefinition, or Frame, returns
+`status: "duplicate"`, `record_type`, `existing_id`, and the current `revision`.
+No part of the write is applied. For a new Source, the text, locator, and stored
+observation time must all match. For a new FrameDefinition, the name,
+description, and role descriptions must match. For a new Frame, the definition
+ID and all typed role values in their original order must match. Use the
+existing ID when you intend to reference one of these records.
+
+Recording or revising also rejects an active Assertion with the same Source ID,
+exact range, and Frame ID. A rejected revision does not close its target.
+An inactive Assertion does not block a later recording of that passage.
+
+`memory_assertion_list` finds Assertions that reference an Entity in any role
+on the selected revision. It returns each Frame, its definition, the Source
+locator when supplied, and the exact quote, not the full Source text. Source
+`observed_at` describes the original material and does not control visibility.
+
+A page may have fewer records than `limit` so that its complete JSON fits the
+conversation tool result. If it contains `next_cursor`, pass that object back
+as `cursor` with the same `entity_id` and project, without `revision` or
+`known_at`. It continues the original snapshot even after new writes. An
+Assertion too large for one result is rejected before it is published. Manual
+memory input errors describe the problem without including raw names, aliases,
+query text, Source text, or invalid field values.
+
+`memory_assertion_change` targets one active `assertion_id`, not its `Frame`.
+Use `action: "revise"` with a `replacement` in the same format as
+`memory_assertion_record`, or `action: "retract"` with no replacement. A
+retraction can include `evidence` with a `source` and `anchor`. The revision
+records who applied the change; it does not establish the author's identity or
+whether the original claim was true. The result includes the change revision,
+and the replacement ID or retraction anchor when present. Repeating a
+retraction returns the original revision and does not replace its evidence.
+
+A correction publishes the replacement and the link to the target in the same
+transaction. A retraction adds no Assertion. Neither edits the target, its
+Source, or its Frame. `memory_assertion_list` stops returning the target at the
+change revision but keeps it in earlier snapshots and cursors. Independent
+Assertions remain visible. Retracting a replacement does not restore the
+original. A revised target cannot be changed again. Use the ID of an active
+replacement if one exists.
+
+`memory_revision_undo` is a destructive emergency tool, not a way to revise or
+retract an Assertion. The agent must never call it on its own initiative. Use
+it only when the user directly asks to undo a mistaken write. The tool is
+available to agents under normal project `WRITE` permission; the agent follows
+this calling rule without a separate Runtime approval step.
+
+Pass `expected_revision` for the revision to remove. If it is not the current
+live revision, the call fails without removing anything. Undo removes the revision's effects in
+one transaction and returns the remaining live revision (or `0`). There is no
+redo. The removed revision number is reserved and never reused. Reads by that
+revision or its cursors fail, as do `known_at` reads whose selected snapshot
+was removed. `known_at` at or after Undo can select the preceding live
+revision. Undo removes records from the memory bank, not from logs or backups.
+
+Semantic records use a separate store from legacy memory. The legacy tools
+for runs, maintenance, embeddings, and AI-based reads and writes are not
+exposed through `/mcp`.
 
 ## Development Model
 
@@ -1721,9 +1829,14 @@ resource never silently changes an existing runtime entity.
   not in static prompt definitions.
 - Change prompts in response to observed behavior and validate the assembled
   stack rather than only checking individual fragments.
-- Treat Agent Skills as imported project-scoped packages. Prefer
-  `grz_skill_export_to_directory` and `grz_skill_import_from_directory` for
-  model-driven editing so package bytes stay outside model context. Inline
+- Agent Skills are editable project-scoped packages. The distribution ships
+  `memory-read` and `memory-write` templates as `SKILL.md` resources. Server
+  startup seeds existing projects, and project creation seeds new projects.
+  Each template is considered once per project: an existing same-name package
+  wins, user edits are never overwritten, and deleting a copy does not restore
+  it on restart. Assign the copies to an agent through the normal Skill settings.
+- Prefer `grz_skill_export_to_directory` and `grz_skill_import_from_directory`
+  for model-driven editing so package bytes stay outside model context. Inline
   import/export is for small integrations and carries text and base64 binaries
   through model context.
 - Agent Skill import derives a workspace materialization plan. Runtime opening

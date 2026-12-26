@@ -1,5 +1,10 @@
 package com.gromozeka.application.service
 
+import com.gromozeka.application.service.memory.MEMORY_ASSERTION_RECORD_TOOL_NAME
+import com.gromozeka.domain.model.Conversation.Message.ContentItem.ToolCall
+import com.gromozeka.domain.model.User
+import kotlinx.coroutines.runBlocking
+import org.mockito.Mockito
 import com.gromozeka.domain.tool.filesystem.GRZ_EXECUTE_COMMAND_TOOL_NAME
 import kotlin.test.Test
 import kotlin.test.assertContains
@@ -13,6 +18,18 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
 class SecretArgumentSubstitutorTest {
+
+    @Test
+    fun `Assertion evidence is not a named secret input`() = runBlocking<Unit> {
+        val input = """{"source":{"content":"secret://literal-example"},"anchor":{"quote":"secret://literal-example"}}"""
+        val service = Mockito.mock(NamedSecretApplicationService::class.java)
+        val call = ToolCall(ToolCall.Id("record"), ToolCall.Data(MEMORY_ASSERTION_RECORD_TOOL_NAME, Json.parseToJsonElement(input).jsonObject))
+        assertTrue(ToolSecretResolutionService(service).resolve(User.Id("writer"), listOf(call)).isEmpty())
+        Mockito.verifyNoInteractions(service)
+        val prepared = SecretArgumentSubstitutor().prepare(MEMORY_ASSERTION_RECORD_TOOL_NAME, input,
+            mapOf("literal-example" to "synthetic-private-value"))
+        assertEquals(PreparedToolArguments(input), prepared)
+    }
     @Test
     fun `Python source and argv remain literal while named secrets go only to environment`() {
         val input = """{"code":"reference = 'secret://github-pat'","arguments":["secret://github-pat"],"secret_env":{"TOKEN":"secret://github-pat"}}"""

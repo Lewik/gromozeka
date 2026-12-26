@@ -1,5 +1,6 @@
 package com.gromozeka.application.service
 
+import com.gromozeka.application.service.memory.semanticMemoryAssertionToolNames
 import com.gromozeka.domain.model.Conversation
 import com.gromozeka.domain.model.NamedSecret
 import com.gromozeka.domain.model.User
@@ -33,8 +34,7 @@ class ToolSecretResolutionService(
     }
 
     private fun collectNames(call: Conversation.Message.ContentItem.ToolCall): Set<String> {
-        // Visual markup/state are public UI data. Only its private handler launcher resolves secrets.
-        if (call.call.name == "grz_visual") return emptySet()
+        if (keepsLiteralArguments(call.call.name)) return emptySet()
         if (call.call.name == GRZ_EXECUTE_COMMAND_TOOL_NAME) {
             val input = call.call.input.jsonObject
             return CommandSecretEnvironment.secretNames(input.command(), input.secretEnvironmentReferences()).values.toSet()
@@ -110,7 +110,7 @@ class SecretArgumentSubstitutor {
     private val json = Json
 
     fun prepare(toolName: String, arguments: String, values: Map<String, String>): PreparedToolArguments {
-        if (toolName == "grz_visual") return PreparedToolArguments(arguments)
+        if (keepsLiteralArguments(toolName)) return PreparedToolArguments(arguments)
         if (toolName == GRZ_EXECUTE_COMMAND_TOOL_NAME) {
             val input = json.parseToJsonElement(arguments).jsonObject
             val environment = CommandSecretEnvironment.resolve(input.command(), input.secretEnvironmentReferences(), values)
@@ -144,6 +144,11 @@ class SecretArgumentSubstitutor {
         }
     }
 }
+
+// The private Visual handler resolves its own environment, independently of the public state.
+// Assertion arguments include literal evidence, not secret inputs.
+private fun keepsLiteralArguments(toolName: String): Boolean =
+    toolName == "grz_visual" || toolName in semanticMemoryAssertionToolNames
 
 private fun JsonObject.command(): String = (get("command") as? JsonPrimitive)?.takeIf { it.isString }?.content
     ?: error("command must be a string")
