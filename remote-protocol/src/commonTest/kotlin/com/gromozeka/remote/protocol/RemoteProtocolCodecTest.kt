@@ -35,7 +35,9 @@ import com.gromozeka.domain.model.mcp.McpToolSnapshot
 import com.gromozeka.domain.model.MessageDelivery
 import com.gromozeka.domain.service.CommandMonitor
 import com.gromozeka.domain.service.ActiveGenerationSnapshot
+import com.gromozeka.domain.service.ConversationRuntimeCompletion
 import com.gromozeka.domain.service.ConversationRuntimeTask
+import com.gromozeka.domain.service.ConversationRuntimeTurnId
 import com.gromozeka.domain.service.ConversationRuntimeControlAction
 import com.gromozeka.domain.service.ConversationHistoryMutationKind
 import com.gromozeka.domain.service.ConversationRuntimeSnapshot
@@ -620,6 +622,51 @@ class RemoteProtocolCodecTest {
         assertContentEquals(bytes, response.audioData)
         assertEquals("audio/mpeg", response.mediaType)
         assertEquals("mp3", response.fileExtension)
+    }
+
+    @Test
+    fun liveCallStartAndCompactionProgressAreScopedToAConversation() {
+        val conversationId = Conversation.Id("operator-conversation")
+        val start = GromozekaClientEnvelope("start", StartLiveVoiceRequest(conversationId, "stone", "v=0"))
+        val waiting = GromozekaServerEnvelope("waiting", ConversationCompactionWaitChangedEvent(
+            "subscription", conversationId, ConversationRuntimeTask.Id("operator-task"), waiting = true,
+        ))
+
+        val startJson = RemoteProtocolCodec.encodeClientText(start)
+        val waitingJson = RemoteProtocolCodec.encodeServerText(waiting)
+        assertFalse(startJson.contains("\"threadId\""))
+        assertFalse(waitingJson.contains("\"threadId\""))
+        assertEquals(start, RemoteProtocolCodec.decodeClientText(startJson))
+        assertEquals(waiting, RemoteProtocolCodec.decodeServerText(waitingJson))
+        assertEquals(start, RemoteProtocolCodec.decodeClientBinary(RemoteProtocolCodec.encodeClientBinary(start)))
+        assertEquals(waiting, RemoteProtocolCodec.decodeServerBinary(RemoteProtocolCodec.encodeServerBinary(waiting)))
+    }
+
+    @Test
+    fun operatorRepliesAndResponseOutcomesPreserveTheActualTurn() {
+        val conversation = Conversation.Id("operator-conversation")
+        val turn = ConversationRuntimeTurnId("already-active")
+        val step = ConversationRuntimeTask.Id("model-step")
+        val input = Conversation.Message(
+            id = Conversation.Message.Id("voiced-correction"),
+            conversationId = conversation,
+            role = Conversation.Message.Role.USER,
+            content = listOf(Conversation.Message.ContentItem.UserMessage("Use the preview")),
+            createdAt = Instant.parse("2026-12-26T00:00:00Z"),
+        )
+        val inserted = GromozekaServerEnvelope("inserted", MessageUpsertedEvent(
+            "subscription", conversation, step, input, cursorSequence = 5, turnId = turn,
+        ))
+        val completed = GromozekaServerEnvelope("completed", ConversationAgentResponseCompletedEvent(
+            "subscription", conversation, turn, step, cursorSequence = 6,
+        ))
+        val failed = GromozekaServerEnvelope("failed", ConversationAgentTurnFailedEvent(
+            "subscription", conversation, turn, step, ConversationRuntimeCompletion.Reason.MODEL_ERROR, cursorSequence = 7,
+        ))
+        for (envelope in listOf(inserted, completed, failed)) {
+            assertEquals(envelope, RemoteProtocolCodec.decodeServerText(RemoteProtocolCodec.encodeServerText(envelope)))
+            assertEquals(envelope, RemoteProtocolCodec.decodeServerBinary(RemoteProtocolCodec.encodeServerBinary(envelope)))
+        }
     }
 
     @Test

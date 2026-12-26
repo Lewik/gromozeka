@@ -3,6 +3,7 @@ package com.gromozeka.application.service
 import com.gromozeka.domain.model.AgentDefinition
 import com.gromozeka.domain.model.Conversation
 import com.gromozeka.domain.model.Project
+import com.gromozeka.domain.model.RuntimeCatalogTemplateDefaults
 import com.gromozeka.domain.model.TokenUsageStatistics
 import com.gromozeka.domain.model.User
 import com.gromozeka.domain.model.ai.AiConnection
@@ -40,6 +41,13 @@ class AiUsageRecorder(
             val context = request.options.toolContext
             val conversationId = context.stringValue(TOOL_CONTEXT_CONVERSATION_ID)
                 ?: request.messages.firstOrNull()?.conversationId?.value
+            val agentId = context.stringValue(TOOL_CONTEXT_AGENT_DEFINITION_ID)?.let(AgentDefinition::Id)
+            if (agentId == RuntimeCatalogTemplateDefaults.operatorAgentId) log.info {
+                "LIVE_OPERATOR usage conversation=$conversationId connection=${runtime.connection.id.value} " +
+                    "model=${runtime.modelConfiguration.providerModelId} purpose=${request.options.usagePurpose} " +
+                    "prompt=${usage.promptTokens} completion=${usage.completionTokens} cacheRead=${usage.cacheReadTokens} " +
+                    "cacheCreation=${usage.cacheCreationTokens} reasoning=${usage.thinkingTokens}"
+            }
             val price = AiUsagePriceCatalog.price(
                 connectionKind = runtime.connection.kind,
                 modelId = runtime.modelConfiguration.providerModelId,
@@ -51,7 +59,7 @@ class AiUsageRecorder(
                     id = TokenUsageStatistics.Id("ai-usage:${uuid7()}"),
                     userId = context.stringValue(TOOL_CONTEXT_USER_ID)?.let(User::Id),
                     projectId = context.stringValue(TOOL_CONTEXT_PROJECT_ID)?.let(Project::Id),
-                    agentDefinitionId = context.stringValue(TOOL_CONTEXT_AGENT_DEFINITION_ID)?.let(AgentDefinition::Id),
+                    agentDefinitionId = agentId,
                     conversationId = conversationId?.let(Conversation::Id),
                     threadId = context.stringValue(TOOL_CONTEXT_THREAD_ID)?.let(Conversation.Thread::Id),
                     lastMessageId = (

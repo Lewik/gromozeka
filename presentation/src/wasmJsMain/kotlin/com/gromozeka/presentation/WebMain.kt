@@ -145,6 +145,7 @@ private fun GromozekaWebApp() {
             skipLoadingScreen = true,
             forceCompactLayout = layoutHints.forceCompactLayout,
             clientPlatform = layoutHints.clientPlatform,
+            liveVoiceMediaFactory = { com.gromozeka.presentation.services.BrowserLiveVoiceMedia() },
         )
         authenticationStatus != null && authenticationStatus?.authenticatedUser == null -> ClientTheme(localization) {
             val status = requireNotNull(authenticationStatus)

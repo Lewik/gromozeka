@@ -1,5 +1,6 @@
 package com.gromozeka.application.service
 
+import com.gromozeka.application.service.ConversationRuntimeTaskRunner.Emission
 import com.gromozeka.domain.model.*
 import com.gromozeka.domain.model.Conversation.Message.ContentItem
 import com.gromozeka.domain.model.ai.*
@@ -168,8 +169,8 @@ class ConversationEngineDeliveryTest {
         val f = Fixture(); val task = f.begin()
         var emitted = false
         f.onPrepare = { assertTrue(emitted, "Preparation must follow answer delivery") }
-        assertIs<ConversationRuntimeTaskOutcome.CompleteTurn>(f.engine.runRuntimeTask(task, executor) { message ->
-            if (message.content.any { it is ContentItem.AssistantMessage }) emitted = true
+        assertIs<ConversationRuntimeTaskOutcome.CompleteTurn>(f.engine.runRuntimeTask(task, executor) { emission ->
+            if (emission is Emission.Message && emission.message.content.any { it is ContentItem.AssistantMessage }) emitted = true
         })
         val continued = Fixture(); val active = continued.begin(); continued.onCall = { answer(AiStepOutcome.CONTINUE) }
         assertIs<ConversationRuntimeTaskOutcome.Continue>(continued.engine.runRuntimeTask(active, executor) {})
@@ -422,7 +423,7 @@ class ConversationEngineDeliveryTest {
     @Test fun `queued broadcast is delivered before a new model call and preserves human provenance`() = runBlocking {
         val f = Fixture(); val task = f.begin()
         assertTrue(f.coordinator.submitMessage(input("steer", bob, broadcast = true), MessageDelivery.STEER))
-        val next = assertIs<ConversationRuntimeTaskOutcome.Continue>(f.engine.runRuntimeTask(task, executor) { f.emitted += it }).nextTask
+        val next = assertIs<ConversationRuntimeTaskOutcome.Continue>(f.runTask(task)).nextTask
         assertTrue(f.requests.isEmpty())
         assertEquals(bob, next.actorUserId)
         assertEquals(listOf("steer"), f.emitted.map { it.id.value })
@@ -432,12 +433,21 @@ class ConversationEngineDeliveryTest {
         assertEquals("bob", f.requests.single().options.toolContext[TOOL_CONTEXT_USER_ID])
         assertTrue(f.requests.single().messages.any { it.id.value == "steer" })
     }
-    @Test fun `steer during model-only response waits for call and continues the same turn`() = runBlocking {
+    @Test fun `steer during a complete model-only response enters the same turn after the response boundary`() = runBlocking {
+        verifySteerAfterModelOnlyResponse(AiStepOutcome.COMPLETE)
+    }
+
+    @Test fun `steer during a nonterminal model-only response does not close that response`() = runBlocking {
+        verifySteerAfterModelOnlyResponse(AiStepOutcome.CONTINUE)
+    }
+
+    private suspend fun verifySteerAfterModelOnlyResponse(modelOutcome: AiStepOutcome) = coroutineScope {
         withTimeout(10_000) {
             val f = Fixture(); val task = f.begin()
+            val emissions = mutableListOf<Emission>()
             val started = CompletableDeferred<Unit>(); val finish = CompletableDeferred<Unit>()
-            f.onCall = { started.complete(Unit); finish.await(); answer() }
-            val running = async { f.engine.runRuntimeTask(task, executor) { f.emitted += it } }
+            f.onCall = { started.complete(Unit); finish.await(); answer(modelOutcome) }
+            val running = async { f.engine.runRuntimeTask(task, executor) { emissions += it } }
             started.await()
             f.coordinator.submitMessage(input("steer"), MessageDelivery.STEER)
             yield()
@@ -447,6 +457,11 @@ class ConversationEngineDeliveryTest {
             val next = assertIs<ConversationRuntimeTaskOutcome.Continue>(running.await()).nextTask
             assertEquals(task.turnId, next.turnId)
             assertEquals(listOf(Conversation.Message.Role.USER, Conversation.Message.Role.ASSISTANT, Conversation.Message.Role.USER), f.messages.map { it.role })
+            assertEquals(buildList<Emission> {
+                add(Emission.Message(f.messages[1]))
+                if (modelOutcome == AiStepOutcome.COMPLETE) add(Emission.ResponseCompleted)
+                add(Emission.Message(f.messages[2]))
+            }, emissions)
             f.advance(task, next)
             f.onCall = { answer() }
             assertIs<ConversationRuntimeTaskOutcome.CompleteTurn>(f.engine.runRuntimeTask(next, executor) {})
@@ -479,13 +494,16 @@ class ConversationEngineDeliveryTest {
             f.advance(model, processing)
             f.messages += toolResult
             f.coordinator.submitMessage(input("new"), mode)
-            val result = f.engine.runRuntimeTask(processing, executor) {}
+            val emissions = mutableListOf<Emission>()
+            val result = f.engine.runRuntimeTask(processing, executor) { emissions += it }
             if (mode == MessageDelivery.STEER) {
                 assertIs<ConversationRuntimeTaskOutcome.Continue>(result)
                 assertEquals(listOf("result", "new"), f.messages.takeLast(2).map { it.id.value })
+                assertEquals(listOf(Emission.ResponseCompleted, Emission.Message(f.messages.last())), emissions)
             } else {
                 assertIs<ConversationRuntimeTaskOutcome.CompleteTurn>(result)
                 assertEquals(toolResult, f.messages.last())
+                assertTrue(emissions.isEmpty())
             }
             assertTrue(f.requests.isEmpty())
         }
@@ -526,7 +544,7 @@ class ConversationEngineDeliveryTest {
             val task = model.copy(id = ConversationRuntimeTask.Id("review"), parentTaskId = model.id, idempotencyKey = "review",
                 payload = ConversationRuntimeTask.Payload.ResponseReview("draft", agentId))
             f.advance(model, task)
-            val result = f.engine.runRuntimeTask(task, executor) { f.emitted += it }
+            val result = f.runTask(task)
             if (text == null) assertIs<ConversationRuntimeTaskOutcome.CompleteWithoutNotification>(result)
             else assertIs<ConversationRuntimeTaskOutcome.CompleteTurn>(result)
             assertTrue(f.emitted.any { it.providerMetadata["collaborationReviewId"] == JsonPrimitive("draft") })
@@ -555,7 +573,7 @@ class ConversationEngineDeliveryTest {
             payload = ConversationRuntimeTask.Payload.ResponseReview("draft", agentId))
         f.advance(model, task)
         f.coordinator.submitMessage(input("new", bob, broadcast = true), MessageDelivery.STEER)
-        val next = assertIs<ConversationRuntimeTaskOutcome.Continue>(f.engine.runRuntimeTask(task, executor) { f.emitted += it }).nextTask
+        val next = assertIs<ConversationRuntimeTaskOutcome.Continue>(f.runTask(task)).nextTask
         assertEquals(bob, next.actorUserId)
         assertTrue(f.requests.isEmpty(), "Queued steer must bypass stale response checking")
         assertTrue(f.emitted.flatMap { it.content }.filterIsInstance<ContentItem.AssistantMessage>().isEmpty())
@@ -723,7 +741,7 @@ class ConversationEngineDeliveryTest {
         val task = input("new-message")
         assertTrue(f.coordinator.submit(task)); f.claim(task)
         repeat(2) {
-            assertIs<ConversationRuntimeTaskOutcome.Continue>(f.engine.runRuntimeTask(task, executor) { f.emitted += it })
+            assertIs<ConversationRuntimeTaskOutcome.Continue>(f.runTask(task))
         }
         assertEquals(1, f.messages.count { it.id.value == "new-message" })
         assertEquals(listOf("new-message"), f.emitted.map { it.id.value })
@@ -742,7 +760,7 @@ class ConversationEngineDeliveryTest {
                 Conversation.Message.Id("root"), result.id, agentId, 1, returnDirect = false))
         f.advance(running, task)
         repeat(2) {
-            assertIs<ConversationRuntimeTaskOutcome.Continue>(f.engine.runRuntimeTask(task, executor) { f.emitted += it })
+            assertIs<ConversationRuntimeTaskOutcome.Continue>(f.runTask(task))
         }
         assertEquals(1, f.messages.count { it.id == result.id })
         assertTrue(f.emitted.isEmpty()); assertTrue(f.requests.isEmpty())
@@ -850,7 +868,7 @@ class ConversationEngineDeliveryTest {
         val f = Fixture(realBackground = true)
         val running = f.begin()
         val command = f.queueCommandCompletion("ready")
-        val delivery = assertIs<ConversationRuntimeTaskOutcome.Continue>(f.engine.runRuntimeTask(running, executor) { f.emitted += it })
+        val delivery = assertIs<ConversationRuntimeTaskOutcome.Continue>(f.runTask(running))
         assertTrue(f.requests.isEmpty())
         assertEquals(user, delivery.nextTask.actorUserId)
         assertEquals(running.turnId, delivery.nextTask.turnId)
@@ -868,7 +886,7 @@ class ConversationEngineDeliveryTest {
         val f = Fixture(realBackground = true)
         val running = f.begin()
         val command = f.queueCommandCompletion("before-commit")
-        val prepared = assertIs<ConversationRuntimeTaskOutcome.Continue>(f.engine.runRuntimeTask(running, executor) { f.emitted += it })
+        val prepared = assertIs<ConversationRuntimeTaskOutcome.Continue>(f.runTask(running))
         assertTrue(prepared.backgroundDeliveryReceipts.isNotEmpty())
         assertTrue(f.requests.isEmpty())
         assertNull(f.coordinator.findCommandTask(conversation.id, command.id)?.completionNotificationDeliveredAt)
@@ -883,7 +901,7 @@ class ConversationEngineDeliveryTest {
         val f = Fixture(realBackground = true)
         val running = f.begin()
         val command = f.queueCommandCompletion("stopped-before-commit")
-        val prepared = f.engine.runRuntimeTask(running, executor) { f.emitted += it }
+        val prepared = f.runTask(running)
         assertTrue(f.coordinator.requestStop(conversation.id))
         assertTrue(f.coordinator.completeActiveTask(conversation.id, running.id, executor, prepared))
         assertNull(f.coordinator.findCommandTask(conversation.id, command.id)?.completionNotificationDeliveredAt)
@@ -903,7 +921,7 @@ class ConversationEngineDeliveryTest {
             if (f.requests.size == 1) f.queueCommandCompletion("during-model")
             answer()
         }
-        val delivery = assertIs<ConversationRuntimeTaskOutcome.Continue>(f.engine.runRuntimeTask(running, executor) { f.emitted += it })
+        val delivery = assertIs<ConversationRuntimeTaskOutcome.Continue>(f.runTask(running))
         assertEquals(1, f.requests.size)
         assertEquals(running.turnId, delivery.nextTask.turnId)
         assertEquals(user, delivery.nextTask.actorUserId)
@@ -922,7 +940,7 @@ class ConversationEngineDeliveryTest {
             f.coordinator.upsertCommandTask(command.copy(completionNotificationDeliveredAt = now))
             answer()
         }
-        val outcome = f.engine.runRuntimeTask(running, executor) { f.emitted += it }
+        val outcome = f.runTask(running)
         assertIs<ConversationRuntimeTaskOutcome.CompleteTurn>(outcome)
         assertTrue(f.coordinator.completeActiveTask(conversation.id, running.id, executor, outcome))
         f.drain()
@@ -945,7 +963,7 @@ class ConversationEngineDeliveryTest {
             val task = running.copy(id = ConversationRuntimeTask.Id("tool-result"), parentTaskId = running.id, idempotencyKey = "tool-result",
                 payload = ConversationRuntimeTask.Payload.ToolResultProcessing(Conversation.Message.Id("root"), result.id, agentId, 1, returnDirect))
             f.advance(running, task)
-            val outcome = f.engine.runRuntimeTask(task, executor) { f.emitted += it }
+            val outcome = f.runTask(task)
             assertTrue(f.coordinator.completeActiveTask(conversation.id, task.id, executor, outcome))
             f.drain()
             assertEquals(1, f.requests.size)
@@ -969,7 +987,7 @@ class ConversationEngineDeliveryTest {
         val task = running.copy(id = ConversationRuntimeTask.Id("tool-result"), parentTaskId = running.id, idempotencyKey = "tool-result",
             payload = ConversationRuntimeTask.Payload.ToolResultProcessing(Conversation.Message.Id("root"), result.id, agentId, 1, false))
         f.advance(running, task)
-        val outcome = f.engine.runRuntimeTask(task, executor) { f.emitted += it }
+        val outcome = f.runTask(task)
         assertTrue(f.coordinator.completeActiveTask(conversation.id, task.id, executor, outcome))
         f.drain()
         val request = f.requests.single()
@@ -1052,13 +1070,21 @@ class ConversationEngineDeliveryTest {
         }
     }
 
-    @Test fun `COW compaction keeps the root and queued steering across continuation`() = runBlocking {
+    @Test fun `COW compaction keeps the root and pending input addressed to the conversation`() = runBlocking {
         val f = Fixture()
         val root = f.messages.single()
         val running = f.begin()
-        f.onCompact = { request ->
+        val target = Conversation.Thread.Id("compacted-thread")
+        val transcript = input("queued-transcript").let { task ->
+            task.copy(payload = ConversationRuntimeTask.Payload.PostMessage(requireNotNull(task.userMessageOrNull())))
+        }
+        assertTrue(f.coordinator.submitMessage(transcript, MessageDelivery.QUEUE))
+        val transcriptHistoryVersions = mutableListOf<Conversation.Thread.Id>()
+        f.onAppend = { message ->
+            if (message.id.value == transcript.id.value) transcriptHistoryVersions += f.currentConversation.currentThread
+        }
+        f.onCompact = {
             assertTrue(f.requests.isEmpty())
-            val target = Conversation.Thread.Id("compacted-thread")
             f.messages += root.copy(id = Conversation.Message.Id("checkpoint"), role = Conversation.Message.Role.ASSISTANT,
                 author = Conversation.Message.Author.Agent(agentId, "Test"),
                 content = listOf(ContentItem.ContextCompactionResult(
@@ -1071,7 +1097,7 @@ class ConversationEngineDeliveryTest {
             f.onCompact = { null }
             f.currentConversation
         }
-        val outcome = assertIs<ConversationRuntimeTaskOutcome.Continue>(f.engine.runRuntimeTask(running, executor) { f.emitted += it })
+        val outcome = assertIs<ConversationRuntimeTaskOutcome.Continue>(f.runTask(running))
         assertTrue(f.requests.isEmpty())
         val continuation = assertIs<ConversationRuntimeTask.Payload.LlmCall>(outcome.nextTask.payload)
         assertTrue(continuation.afterCompaction)
@@ -1085,6 +1111,8 @@ class ConversationEngineDeliveryTest {
         assertEquals(root.id.value, request.options.toolContext[com.gromozeka.domain.tool.TOOL_CONTEXT_TARGET_MESSAGE_ID])
         assertTrue(request.messages.any { it.id.value == "late-steering" })
         assertEquals(root, f.messages.single { it.id == root.id })
+        assertEquals(listOf(target), transcriptHistoryVersions)
+        assertEquals(1, f.emitted.count { it.id.value == transcript.id.value })
         assertEquals(listOf(false, true), f.compactionChecks.map { it.second })
     }
 
@@ -1103,7 +1131,7 @@ class ConversationEngineDeliveryTest {
             f.onApply = { null }
             f.currentConversation
         }
-        val outcome = f.engine.runRuntimeTask(task, executor) { f.emitted += it }
+        val outcome = f.runTask(task)
         assertIs<ConversationRuntimeTaskOutcome.CompleteTurn>(outcome)
         assertEquals(1, f.requests.size)
         assertEquals(1, applications)
@@ -1539,12 +1567,15 @@ class ConversationEngineDeliveryTest {
             assertTrue(coordinator.completeActiveTask(conversation.id, parent.id, executor, ConversationRuntimeTaskOutcome.Continue(next)))
             claim(next)
         }
+        suspend fun runTask(task: ConversationRuntimeTask): ConversationRuntimeTaskOutcome =
+            engine.runRuntimeTask(task, executor) { if (it is Emission.Message) emitted += it.message }
+
         suspend fun drain() {
             repeat(20) {
                 val ready = coordinator.listReadyWorkItems(1).singleOrNull() ?: return
                 val task = coordinator.listPending(conversation.id).first { it.id == ready.taskId }
                 claim(task)
-                val outcome = engine.runRuntimeTask(task, executor) { emitted += it }
+                val outcome = runTask(task)
                 assertTrue(coordinator.completeActiveTask(conversation.id, task.id, executor, outcome))
             }
             error("Runtime did not drain within the bounded number of steps")

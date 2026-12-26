@@ -45,6 +45,7 @@ internal data class ConversationTabHeader(
     val title: String,
     val displayName: String = title,
     val activity: ConversationActivityPresentation,
+    val pinned: Boolean = false,
 )
 
 internal object NavigationControlDefaults {
@@ -71,16 +72,19 @@ internal fun CustomTabRow(
     onTabHover: (Int) -> Unit,
     onTabHoverExit: () -> Unit,
     onRenameConversation: suspend (Conversation.Id, String) -> Unit,
+    pinnedOperatorConversationId: Conversation.Id? = null,
     trailingContent: @Composable RowScope.() -> Unit = {},
 ) {
     val translation = LocalTranslation.current
     val headers = tabs.map { tab ->
         val conversation = conversations[tab.conversationId]
+        val title = conversation?.effectiveDisplayName(translation) ?: translation.text("chat.navigation.conversationFallback")
         ConversationTabHeader(
             conversationId = tab.conversationId,
-            title = conversation?.effectiveDisplayName(translation) ?: translation.text("chat.navigation.conversationFallback"),
+            title = title,
             displayName = conversation?.displayName.orEmpty(),
             activity = activities.getValue(tab.conversationId),
+            pinned = tab.conversationId == pinnedOperatorConversationId,
         )
     }
     var renaming by remember { mutableStateOf<ConversationTabHeader?>(null) }
@@ -297,6 +301,10 @@ internal fun ConversationNavigationTabs(
                                     ) {
                                         ConversationActivitySlot(header, Modifier.size(24.dp))
                                         Spacer(Modifier.width(8.dp))
+                                        if (header.pinned) {
+                                            Icon(Icons.Default.Star, contentDescription = null, modifier = Modifier.size(14.dp).testTag("pinned-operator"))
+                                            Spacer(Modifier.width(4.dp))
+                                        }
                                         Text(header.title, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         // Both slots stay allocated: activity, attention and hover never move the title.
                                         Box(Modifier.size(20.dp), contentAlignment = Alignment.Center) {
@@ -364,7 +372,12 @@ private fun ConversationTabPicker(
                                 fontWeight = if (header == current) FontWeight.SemiBold else FontWeight.Normal)
                         },
                         onClick = { expanded = false; onTabSelect(index) },
-                        leadingIcon = { ConversationActivitySlot(header, Modifier.size(24.dp)) },
+                        leadingIcon = {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                ConversationActivitySlot(header, Modifier.size(24.dp))
+                                if (header.pinned) Icon(Icons.Default.Star, contentDescription = null, modifier = Modifier.size(14.dp))
+                            }
+                        },
                         trailingIcon = {
                             IconButton(
                                 onClick = { expanded = false; onRename(header) },

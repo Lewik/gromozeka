@@ -380,8 +380,9 @@ private fun RuntimeAssignmentsEditor(
 ) {
     val translation = LocalTranslation.current
     var showAdvanced by remember { mutableStateOf(false) }
-    val primary = AiRuntimeAssignment.Purpose.entries.filter { it.requiresExplicitAssignment }
-    val advanced = AiRuntimeAssignment.Purpose.entries.filterNot { it.requiresExplicitAssignment }
+    val (primary, advanced) = AiRuntimeAssignment.Purpose.entries.partition {
+        it.requiresExplicitAssignment || it == AiRuntimeAssignment.Purpose.LIVE_VOICE
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(
@@ -2493,7 +2494,7 @@ private fun AiCatalogDraft.supportsPurpose(
     val spec = modelSpecs.firstOrNull {
         it.provider == connection.kind.provider && it.id == configuration.providerModelId
     } ?: return false
-    return spec.capabilities.containsAll(purpose.requiredCapabilities)
+    return purpose.accepts(connection, spec)
 }
 
 private fun AiModelSpec.Limits.summary(translation: Translation): String = buildList {

@@ -16,6 +16,7 @@ data class AiRuntimeAssignment(
         val displayName: String,
         val description: String,
         private val assignmentOptional: Boolean = false,
+        private val requiredConnectionKind: AiConnection.Kind? = null,
     ) {
         DEFAULT_CHAT(
             requiredCapabilities = setOf(AiModelCapability.TEXT_GENERATION),
@@ -157,6 +158,13 @@ data class AiRuntimeAssignment(
             displayName = "Realtime transcription",
             description = "Streaming speech recognition used by realtime dictation and thread voice.",
         ),
+        LIVE_VOICE(
+            requiredCapabilities = setOf(AiModelCapability.LIVE_VOICE),
+            displayName = "Live voice",
+            description = "Voice and screen sharing with Live over an OpenAI API connection.",
+            assignmentOptional = true,
+            requiredConnectionKind = AiConnection.Kind.OPENAI_API,
+        ),
         TEXT_TRANSLATION(
             requiredCapabilities = setOf(AiModelCapability.TEXT_GENERATION, AiModelCapability.STRUCTURED_OUTPUT),
             displayName = "Text translation",
@@ -204,6 +212,10 @@ data class AiRuntimeAssignment(
 
                 else -> null
             }
+
+        fun accepts(connection: AiConnection, spec: AiModelSpec): Boolean =
+            (requiredConnectionKind == null || connection.kind == requiredConnectionKind) &&
+                spec.capabilities.containsAll(requiredCapabilities)
 
         val requiresExplicitAssignment: Boolean
             get() = !assignmentOptional && fallbackPurpose == null

@@ -59,7 +59,9 @@ import com.gromozeka.domain.service.ActiveGenerationSnapshot
 import com.gromozeka.domain.service.AiRequestActivitySnapshot
 import com.gromozeka.domain.service.ConversationRuntimeControlAction
 import com.gromozeka.domain.service.ConversationHistoryMutationKind
+import com.gromozeka.domain.service.ConversationRuntimeCompletion
 import com.gromozeka.domain.service.ConversationRuntimeTask
+import com.gromozeka.domain.service.ConversationRuntimeTurnId
 import com.gromozeka.domain.service.ConversationRuntimeSnapshot
 import com.gromozeka.domain.service.WorkerCatalogEntry
 import kotlinx.serialization.SerialName
@@ -1614,6 +1616,7 @@ data class MessageUpsertedEvent(
     val historyThreadId: Conversation.Thread.Id? = null,
     val historyPosition: Int? = null,
     val hasMoreContent: Boolean = false,
+    val turnId: ConversationRuntimeTurnId? = null,
 ) : ServerPayload
 
 @Serializable
@@ -1671,6 +1674,36 @@ data class ConversationHistoryChangedEvent(
     val conversationId: Conversation.Id,
     val taskId: ConversationRuntimeTask.Id,
     val kind: ConversationHistoryMutationKind,
+    val cursorSequence: Long? = null,
+) : ServerPayload
+
+@Serializable
+@SerialName("conversation_compaction_wait_changed")
+data class ConversationCompactionWaitChangedEvent(
+    val subscriptionId: String,
+    val conversationId: Conversation.Id,
+    val taskId: ConversationRuntimeTask.Id,
+    val waiting: Boolean,
+) : ServerPayload
+
+@Serializable
+@SerialName("conversation_agent_response_completed")
+data class ConversationAgentResponseCompletedEvent(
+    val subscriptionId: String,
+    val conversationId: Conversation.Id,
+    val turnId: ConversationRuntimeTurnId,
+    val taskId: ConversationRuntimeTask.Id,
+    val cursorSequence: Long? = null,
+) : ServerPayload
+
+@Serializable
+@SerialName("conversation_agent_turn_failed")
+data class ConversationAgentTurnFailedEvent(
+    val subscriptionId: String,
+    val conversationId: Conversation.Id,
+    val turnId: ConversationRuntimeTurnId,
+    val taskId: ConversationRuntimeTask.Id,
+    val reason: ConversationRuntimeCompletion.Reason,
     val cursorSequence: Long? = null,
 ) : ServerPayload
 

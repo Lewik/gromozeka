@@ -389,6 +389,7 @@ internal object RuntimeCatalogConfiguration : Table("runtime_catalog_configurati
     val defaultAgentId = varchar("default_agent_id", 255).references(Agents.id)
     val webToolsJson = text("web_tools_json")
     val revision = long("revision")
+    val liveVoiceDefaultsApplied = bool("live_voice_defaults_applied").default(false)
 
     override val primaryKey = PrimaryKey(id)
 }

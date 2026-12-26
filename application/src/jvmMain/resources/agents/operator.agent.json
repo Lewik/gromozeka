@@ -1,0 +1,37 @@
+{
+  "id": "operator",
+  "name": "Оператор",
+  "promptTemplateIds": [
+    "common.identity.md",
+    "common.knowledge.md",
+    "common.multi-agent.knowledge.md",
+    "memory.knowledge.md",
+    "operator.role.md"
+  ],
+  "includeRuntimeEnvironment": true,
+  "runtimeSelection": {
+    "modelConfigurationId": "openai-subscription-gpt-5.6-terra"
+  },
+  "tools": [
+    "grz_agent_sessions",
+    "grz_conversation_tab_move",
+    "grz_conversation_rename",
+    "grz_agent_query_context",
+    "grz_agent_send",
+    "grz_agent_requests",
+    "grz_agent_reply",
+    "grz_agent_request_cancel",
+    "grz_message_search",
+    "grz_conversation_pin_list",
+    "grz_conversation_pin_get",
+    "grz_conversation_pin_create",
+    "grz_conversation_pin_update",
+    "grz_conversation_pin_delete",
+    "grz_visual",
+    "grz_live_screen",
+    "grz_computer_targets",
+    "grz_computer_observe",
+    "grz_computer_act"
+  ],
+  "description": "Handles tasks from Live and from the conversation using Gromozeka tools."
+}
