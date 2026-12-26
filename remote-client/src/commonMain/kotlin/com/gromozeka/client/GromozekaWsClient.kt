@@ -18,6 +18,7 @@ import com.gromozeka.remote.protocol.ClientPayload
 import com.gromozeka.remote.protocol.ClientPresentationDirective
 import com.gromozeka.remote.protocol.ClientRequest
 import com.gromozeka.remote.protocol.ClientSessionId
+import com.gromozeka.remote.protocol.ConversationAgentTurnFailedEvent
 import com.gromozeka.remote.protocol.ConversationCompactionWaitChangedEvent
 import com.gromozeka.remote.protocol.ConversationExecutionCompletedEvent
 import com.gromozeka.remote.protocol.ConversationExecutionFailedEvent
@@ -341,6 +342,7 @@ internal class GromozekaWsClient(
                         ConversationRuntimeEvent.MessageEmitted(
                             conversationId = event.conversationId,
                             taskId = event.taskId,
+                            turnId = event.turnId,
                             message = event.message,
                             historyThreadId = event.historyThreadId,
                             historyPosition = event.historyPosition,
@@ -373,6 +375,9 @@ internal class GromozekaWsClient(
                             cursorSequence = event.cursorSequence,
                         )
                     )
+                    is ConversationAgentTurnFailedEvent -> emit(ConversationRuntimeEvent.AgentTurnFailed(
+                        event.conversationId, event.turnId, event.taskId, event.reason, event.cursorSequence,
+                    ))
                     is ConversationExecutionFailedEvent -> emit(
                         ConversationRuntimeEvent.ExecutionFailed(
                             conversationId = event.conversationId,
@@ -398,6 +403,7 @@ internal class GromozekaWsClient(
             is MessageUpsertedEvent -> cursorSequence
             is ConversationHistoryChangedEvent -> cursorSequence
             is ConversationExecutionCompletedEvent -> cursorSequence
+            is ConversationAgentTurnFailedEvent -> cursorSequence
             is ConversationExecutionFailedEvent -> cursorSequence
             else -> null
         }
@@ -793,6 +799,7 @@ internal class GromozekaWsClient(
                     is ConversationHistoryChangedEvent -> routeConversationEvent(payload.subscriptionId, payload)
                     is ConversationExecutionCompletedEvent -> routeConversationEvent(payload.subscriptionId, payload)
                     is ConversationReplayCompletedEvent -> routeConversationEvent(payload.subscriptionId, payload)
+                    is ConversationAgentTurnFailedEvent -> routeConversationEvent(payload.subscriptionId, payload)
                     is ConversationExecutionFailedEvent -> routeConversationEvent(payload.subscriptionId, payload)
                     is StateSyncInvalidatedEvent -> routeStateEvent(payload.subscriptionId, payload)
                     is StateSyncObservationFailedEvent -> routeStateEvent(payload.subscriptionId, payload)

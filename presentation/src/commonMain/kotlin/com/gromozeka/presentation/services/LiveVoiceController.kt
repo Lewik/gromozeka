@@ -5,7 +5,9 @@ import com.gromozeka.domain.model.Artifact
 import com.gromozeka.domain.model.Conversation
 import com.gromozeka.domain.model.RuntimeCatalogTemplateDefaults
 import com.gromozeka.domain.service.ConversationHistoryMutationKind
+import com.gromozeka.domain.service.ConversationRuntimeCompletion
 import com.gromozeka.domain.service.ConversationRuntimeEvent
+import com.gromozeka.domain.service.ConversationRuntimeTurnId
 import com.gromozeka.remote.protocol.LiveVoiceTextKind
 import com.gromozeka.remote.protocol.StartLiveVoiceRequest
 import com.gromozeka.remote.protocol.SubmitLiveScreenRequest
@@ -157,18 +159,18 @@ internal class LiveVoiceController(
     private suspend fun exchange(call: Call, media: LiveVoiceMedia, sessionId: String) = coroutineScope {
         val transcript = LiveVoiceTranscript()
         var connected = false
-        val visibleOutput = LiveOperatorOutput(call.conversationId)
+        val operatorFeedback = LiveOperatorFeedback(call.conversationId)
         val operatorSubscribed = CompletableDeferred<Unit>()
         var compactionStatus: String? = null
         val transcriptFlushes = mutableMapOf<LiveVoiceTextKind, Job>()
         val delegations = mutableSetOf<String>()
-        val delegationTasks = mutableMapOf<String, String>()
         var lastDelegation: Job? = null
         var lastCallerFragment = TimeSource.Monotonic.markNow()
-        suspend fun post(kind: LiveVoiceTextKind, text: String, id: String = uuid7(), screen: Artifact.Reference? = null) {
+        suspend fun post(kind: LiveVoiceTextKind, text: String, id: String = uuid7(), screen: Artifact.Reference? = null): Conversation.Message.Id {
             val submission = SubmitLiveVoiceTextRequest(sessionId, id, kind, text, screen)
-            if (kind == LiveVoiceTextKind.DELEGATION) delegationTasks[submission.messageId.value] = id
+            if (kind == LiveVoiceTextKind.DELEGATION) operatorFeedback.registerDelegation(submission.messageId, id)
             service.submit(submission)
+            return submission.messageId
         }
         suspend fun captureScreen(): String? = try {
             media.screenJpegBase64()
@@ -224,9 +226,13 @@ internal class LiveVoiceController(
                     is ConversationRuntimeEvent.HistoryChanged -> if (connected && operatorSubscribed.isCompleted &&
                         event.kind == ConversationHistoryMutationKind.COMPACT
                     ) thinking("Оператор применил компакт контекста.")
-                    is ConversationRuntimeEvent.MessageEmitted -> if (connected && operatorSubscribed.isCompleted) {
-                        visibleOutput.newText(event)?.let { thinking(it, event.taskId?.let { task -> delegationTasks[task.value] }) }
-                    }
+                    is ConversationRuntimeEvent.MessageEmitted, is ConversationRuntimeEvent.AgentTurnFailed ->
+                        if (connected && operatorSubscribed.isCompleted) {
+                            operatorFeedback.onEvent(event)?.let { update ->
+                                if (update.delegationIds.isEmpty()) thinking(update.text)
+                                else update.delegationIds.forEach { thinking(update.text, it) }
+                            }
+                        }
                     else -> Unit
                 }
             }
@@ -316,9 +322,11 @@ internal class LiveVoiceController(
                                         null
                                     }
                                     if (call.stop.isCompleted) return@launch
-                                    post(LiveVoiceTextKind.DELEGATION, utterance, id, screen)
-                                    thinking(if (sharing && screen == null) "Оператор получил поручение без снимка: свежий кадр недоступен."
-                                    else "Оператор получил поручение.", id)
+                                    val messageId = post(LiveVoiceTextKind.DELEGATION, utterance, id, screen)
+                                    if (operatorFeedback.awaitsDelivery(messageId)) {
+                                        thinking(if (sharing && screen == null) "Поручение принято без снимка: свежий кадр недоступен."
+                                        else "Поручение принято в очередь Оператора.", id)
+                                    }
                                 }
                             }
                         }
@@ -426,14 +434,62 @@ internal class LiveVoiceTranscript {
     }
 }
 
-internal class LiveOperatorOutput(private val conversationId: Conversation.Id) {
+internal class LiveOperatorFeedback(private val conversationId: Conversation.Id) {
+    data class Update(val text: String, val delegationIds: List<String>)
+
+    private data class Delegation(val id: String, var appliedTurnId: ConversationRuntimeTurnId? = null)
+
+    private val delegations = mutableMapOf<Conversation.Message.Id, Delegation>()
     private val sent = mutableMapOf<Conversation.Message.Id, String>()
 
-    fun newText(event: ConversationRuntimeEvent.MessageEmitted): String? {
-        val message = event.message
-        if (event.conversationId != conversationId ||
-            (message.author as? Conversation.Message.Author.Agent)?.agentDefinitionId != RuntimeCatalogTemplateDefaults.operatorAgentId
-        ) return null
+    fun registerDelegation(messageId: Conversation.Message.Id, delegationId: String) {
+        check(messageId !in delegations) { "Live delegation has already been registered" }
+        delegations[messageId] = Delegation(delegationId)
+    }
+
+    fun awaitsDelivery(messageId: Conversation.Message.Id): Boolean =
+        delegations[messageId]?.let { it.appliedTurnId == null } == true
+
+    fun onEvent(event: ConversationRuntimeEvent): Update? {
+        if (event.conversationId != conversationId) return null
+        return when (event) {
+            is ConversationRuntimeEvent.MessageEmitted -> onMessage(event)
+            is ConversationRuntimeEvent.AgentTurnFailed -> onFailure(event)
+            else -> null
+        }
+    }
+
+    private fun onMessage(event: ConversationRuntimeEvent.MessageEmitted): Update? {
+        delegations[event.message.id]?.let { delegation ->
+            if (event.turnId != null) delegation.appliedTurnId = event.turnId
+            return null
+        }
+        val text = newOperatorText(event.message) ?: return null
+        val targets = event.turnId?.let { turnId ->
+            delegations.values.filter { it.appliedTurnId == turnId }.map { it.id }
+        }.orEmpty()
+        return Update(text, targets)
+    }
+
+    private fun onFailure(event: ConversationRuntimeEvent.AgentTurnFailed): Update? {
+        val affected = delegations.filter { (messageId, delegation) ->
+            delegation.appliedTurnId?.let { it == event.turnId } ?: (messageId.value == event.taskId.value)
+        }
+        if (affected.isEmpty()) return null
+        affected.keys.forEach { delegations.remove(it) }
+        val text = when (event.reason) {
+            ConversationRuntimeCompletion.Reason.MODEL_ERROR -> "Запрос к модели Оператора завершился ошибкой."
+            ConversationRuntimeCompletion.Reason.MODEL_RESPONSE_INCOMPLETE -> "Модель Оператора не вернула полный ответ."
+            ConversationRuntimeCompletion.Reason.MODEL_REFUSED -> "Модель Оператора отказалась выполнять запрос."
+            ConversationRuntimeCompletion.Reason.DELIVERY_FAILED -> "Оператору не удалось запустить шаг работы."
+            ConversationRuntimeCompletion.Reason.EXECUTION_OUTCOME_UNKNOWN -> "Исход шага Оператора неизвестен. Не считай действие выполненным и не повторяй его без проверки."
+            else -> "Оператор не смог завершить ход."
+        }
+        return Update(text, affected.values.map { it.id })
+    }
+
+    private fun newOperatorText(message: Conversation.Message): String? {
+        if ((message.author as? Conversation.Message.Author.Agent)?.agentDefinitionId != RuntimeCatalogTemplateDefaults.operatorAgentId) return null
         val text = message.content.filterIsInstance<Conversation.Message.ContentItem.AssistantMessage>()
             .map { it.structured.fullText }.filter(String::isNotBlank).joinToString("\n")
         if (text.isBlank()) return null

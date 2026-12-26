@@ -23,6 +23,7 @@ import com.gromozeka.domain.service.ConversationDomainService
 import com.gromozeka.domain.service.ConversationHistoryMutation
 import com.gromozeka.domain.service.ConversationHistoryMutationKind
 import com.gromozeka.domain.service.ConversationRuntimeControlAction
+import com.gromozeka.domain.service.ConversationRuntimeCompletion
 import com.gromozeka.domain.service.ConversationRuntimeCoordinator
 import com.gromozeka.domain.service.ConversationRuntimeEvent
 import com.gromozeka.domain.service.ConversationRuntimeExecutorDescriptor
@@ -65,6 +66,7 @@ import org.springframework.beans.factory.ObjectProvider
 import org.mockito.Mockito
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertIs
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
@@ -77,6 +79,57 @@ private val acceptingArtifactReferenceValidator = ArtifactReferenceValidator { _
 class ConversationRuntimeDispatcherTest {
     private val conversationId = Conversation.Id("conversation-runtime-dispatcher-test")
     private val agentDefinitionId = AgentDefinition.Id("agent-1")
+
+    @Test
+    fun `a handled model error is journaled for the actual turn without an assistant reply`() = runBlocking<Unit> {
+        val coordinator = InMemoryConversationRuntimeCoordinator()
+        val eventBus = InMemoryConversationRuntimeEventBus()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val message = userMessage("voice-request")
+        val root = runtimeAgentInvocationTask(message)
+        val llm = runtimeLlmTask(root, message.id, iteration = 1)
+        val runner = object : ConversationRuntimeTaskRunner {
+            override suspend fun runRuntimeTask(
+                task: ConversationRuntimeTask,
+                executor: ConversationRuntimeExecutorIdentity,
+                emitMessage: suspend (Conversation.Message) -> Unit,
+            ): ConversationRuntimeTaskOutcome = when (task.id) {
+                root.id -> {
+                    emitMessage(message)
+                    ConversationRuntimeTaskOutcome.Continue(llm)
+                }
+                llm.id -> ConversationRuntimeTaskOutcome.Failed(ConversationRuntimeCompletion.Reason.MODEL_ERROR)
+                else -> error("Unexpected task: $task")
+            }
+        }
+        val executor = runtimeExecutor(coordinator, eventBus, runner, serverExecutorDescriptor("server-runtime", setOf(
+            ConversationRuntimeCapability.CONVERSATION_TURN,
+            ConversationRuntimeCapability.AI_REQUEST_RESPONSE,
+            ConversationRuntimeCapability.MEMORY_PIPELINE,
+        )), scope)
+        val subscription = eventBus.subscribe(conversationId)
+        try {
+            executor.start()
+            assertTrue(coordinator.submitMessage(root, MessageDelivery.STEER))
+            val failure = withTimeout(TEST_EVENT_TIMEOUT_MS) {
+                subscription.events.first { it is ConversationRuntimeEvent.AgentTurnFailed }
+            } as ConversationRuntimeEvent.AgentTurnFailed
+            assertEquals(conversationId, failure.conversationId)
+            assertEquals(root.turnId, failure.turnId)
+            assertEquals(llm.id, failure.taskId)
+            assertEquals(ConversationRuntimeCompletion.Reason.MODEL_ERROR, failure.reason)
+
+            val journal = coordinator.listEventLogEntries(conversationId, afterSequence = null, limit = 20)
+            val inserted = journal.map { it.event }.filterIsInstance<ConversationRuntimeEvent.MessageEmitted>().single()
+            assertEquals(message.id, inserted.message.id)
+            assertEquals(failure.turnId, inserted.turnId)
+            assertIs<ConversationRuntimeEvent.AgentTurnFailed>(journal.single { it.sequence == failure.cursorSequence }.event)
+        } finally {
+            subscription.close()
+            executor.stop()
+            scope.cancel()
+        }
+    }
 
     @Test
     fun `stop reconciles an ambiguous task start before recovering its incident`() = runBlocking {

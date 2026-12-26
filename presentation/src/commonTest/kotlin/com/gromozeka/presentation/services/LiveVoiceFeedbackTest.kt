@@ -2,10 +2,16 @@ package com.gromozeka.presentation.services
 
 import com.gromozeka.domain.model.Conversation
 import com.gromozeka.domain.model.RuntimeCatalogTemplateDefaults
+import com.gromozeka.domain.model.User
+import com.gromozeka.domain.service.ConversationRuntimeCompletion
 import com.gromozeka.domain.service.ConversationRuntimeEvent
+import com.gromozeka.domain.service.ConversationRuntimeTask
+import com.gromozeka.domain.service.ConversationRuntimeTurnId
 import com.gromozeka.remote.protocol.LiveVoiceTextKind
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Instant
@@ -27,7 +33,7 @@ class LiveVoiceFeedbackTest {
         val initial = Conversation.Thread.Id("initial")
         val compacted = Conversation.Thread.Id("compacted")
         val edited = Conversation.Thread.Id("edited")
-        val output = LiveOperatorOutput(conversation)
+        val feedback = LiveOperatorFeedback(conversation)
         fun event(
             text: String,
             history: Conversation.Thread.Id = initial,
@@ -48,13 +54,78 @@ class LiveVoiceFeedbackTest {
             historyThreadId = history,
             hasMoreContent = true,
         )
-        assertNull(output.newText(event("Not our conversation", source = otherConversation)))
-        assertNull(output.newText(event("Voice echo", author = Conversation.Message.Author.Runtime("Связной"))))
-        assertEquals("Оператор написал:\nChecking", output.newText(event("Checking")))
-        assertNull(output.newText(event("Checking", compacted)))
-        assertEquals("Оператор продолжил:\n the result", output.newText(event("Checking the result", compacted)))
-        assertNull(output.newText(event("Checking the result", edited)))
-        assertEquals("Оператор написал:\nDone", output.newText(event("Done", edited, messageId = "final")))
+        assertNull(feedback.onEvent(event("Not our conversation", source = otherConversation)))
+        assertNull(feedback.onEvent(event("Voice echo", author = Conversation.Message.Author.Runtime("Связной"))))
+        assertEquals("Оператор написал:\nChecking", feedback.onEvent(event("Checking"))?.text)
+        assertNull(feedback.onEvent(event("Checking", compacted)))
+        assertEquals("Оператор продолжил:\n the result", feedback.onEvent(event("Checking the result", compacted))?.text)
+        assertNull(feedback.onEvent(event("Checking the result", edited)))
+        assertEquals("Оператор написал:\nDone", feedback.onEvent(event("Done", edited, messageId = "final"))?.text)
+    }
+
+    @Test
+    fun `a new turn routes its child model reply to the submitted delegation`() {
+        val conversation = Conversation.Id("operator")
+        val turn = ConversationRuntimeTurnId("submitted-message")
+        val feedback = LiveOperatorFeedback(conversation)
+        feedback.registerDelegation(Conversation.Message.Id("submitted-message"), "live-1")
+
+        assertNull(feedback.onEvent(turnMessage(conversation, turn, "submitted-message", "submitted-message", fromOperator = false)))
+        val reply = assertNotNull(feedback.onEvent(turnMessage(conversation, turn, "submitted-message:llm:1", "reply")))
+        assertEquals(listOf("live-1"), reply.delegationIds)
+        assertEquals("Оператор написал:\nDone", reply.text)
+    }
+
+    @Test
+    fun `steer gets replies from the receiving turn only after it actually joins that turn`() {
+        val conversation = Conversation.Id("operator")
+        val turn = ConversationRuntimeTurnId("already-running")
+        val feedback = LiveOperatorFeedback(conversation)
+        feedback.registerDelegation(Conversation.Message.Id("steer-message"), "live-steer")
+        feedback.registerDelegation(Conversation.Message.Id("waiting-message"), "live-waiting")
+
+        val before = assertNotNull(feedback.onEvent(turnMessage(conversation, turn, "already-running:llm:1", "old-reply")))
+        assertTrue(before.delegationIds.isEmpty())
+        assertNull(feedback.onEvent(turnMessage(conversation, turn, "already-running:tool:1", "steer-message", fromOperator = false)))
+        val after = assertNotNull(feedback.onEvent(turnMessage(conversation, turn, "already-running:llm:2", "new-reply")))
+        assertEquals(listOf("live-steer"), after.delegationIds)
+    }
+
+    @Test
+    fun `a model failure without any Operator text goes only to delegations in that turn once`() {
+        val conversation = Conversation.Id("operator")
+        val turn = ConversationRuntimeTurnId("already-running")
+        val feedback = LiveOperatorFeedback(conversation)
+        feedback.registerDelegation(Conversation.Message.Id("steer-message"), "live-steer")
+        feedback.registerDelegation(Conversation.Message.Id("waiting-message"), "live-waiting")
+        feedback.onEvent(turnMessage(conversation, turn, "already-running:tool:1", "steer-message", fromOperator = false))
+        val failure = ConversationRuntimeEvent.AgentTurnFailed(
+            conversation, turn, ConversationRuntimeTask.Id("already-running:llm:2"), ConversationRuntimeCompletion.Reason.MODEL_ERROR,
+        )
+
+        assertNull(feedback.onEvent(failure.copy(conversationId = Conversation.Id("other"))))
+        assertEquals(
+            LiveOperatorFeedback.Update("Запрос к модели Оператора завершился ошибкой.", listOf("live-steer")),
+            feedback.onEvent(failure),
+        )
+        assertNull(feedback.onEvent(failure))
+    }
+
+    @Test
+    fun `a failure before a delegation enters history must identify its submission task`() {
+        val conversation = Conversation.Id("operator")
+        val feedback = LiveOperatorFeedback(conversation)
+        val messageId = Conversation.Message.Id("unstarted-message")
+        feedback.registerDelegation(messageId, "live-unstarted")
+        assertTrue(feedback.awaitsDelivery(messageId))
+        val failed = ConversationRuntimeEvent.AgentTurnFailed(
+            conversation, ConversationRuntimeTurnId("unstarted-message"), ConversationRuntimeTask.Id("unstarted-message"),
+            ConversationRuntimeCompletion.Reason.DELIVERY_FAILED,
+        )
+
+        assertNull(feedback.onEvent(failed.copy(taskId = ConversationRuntimeTask.Id("another-task"))))
+        assertEquals(listOf("live-unstarted"), feedback.onEvent(failed)?.delegationIds)
+        assertFalse(feedback.awaitsDelivery(messageId))
     }
 
     @Test
@@ -96,6 +167,28 @@ class LiveVoiceFeedbackTest {
         assertEquals("Покажи календарь.", earlier?.text)
         assertEquals("Открой отчёт.", transcript.takeCallerForDelegation(2_100))
     }
+
+    private fun turnMessage(
+        conversationId: Conversation.Id,
+        turnId: ConversationRuntimeTurnId,
+        taskId: String,
+        messageId: String,
+        fromOperator: Boolean = true,
+    ) = ConversationRuntimeEvent.MessageEmitted(
+        conversationId = conversationId,
+        taskId = ConversationRuntimeTask.Id(taskId),
+        turnId = turnId,
+        message = Conversation.Message(
+            id = Conversation.Message.Id(messageId),
+            conversationId = conversationId,
+            role = if (fromOperator) Conversation.Message.Role.ASSISTANT else Conversation.Message.Role.USER,
+            author = if (fromOperator) Conversation.Message.Author.Agent(RuntimeCatalogTemplateDefaults.operatorAgentId, "Оператор")
+            else Conversation.Message.Author.User(User.Id("user"), "User"),
+            content = if (fromOperator) listOf(Conversation.Message.ContentItem.AssistantMessage(Conversation.Message.StructuredText("Done")))
+            else listOf(Conversation.Message.ContentItem.UserMessage("A request")),
+            createdAt = Instant.parse("2026-12-25T00:00:00Z"),
+        ),
+    )
 
     @Test
     fun `a delegation consumes one staged caller transcript without replaying earlier instructions`() {

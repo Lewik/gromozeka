@@ -917,6 +917,15 @@ sealed interface ConversationRuntimeEvent {
     ) : ConversationRuntimeEvent
 
     @Serializable
+    data class AgentTurnFailed(
+        override val conversationId: Conversation.Id,
+        val turnId: ConversationRuntimeTurnId,
+        val taskId: ConversationRuntimeTask.Id,
+        val reason: ConversationRuntimeCompletion.Reason,
+        override val cursorSequence: Long? = null,
+    ) : ConversationRuntimeEvent
+
+    @Serializable
     data class ExecutionCompleted(
         override val conversationId: Conversation.Id,
         val shouldNotifyUser: Boolean = true,
@@ -960,6 +969,7 @@ fun ConversationRuntimeEvent.forDurableJournal(): ConversationRuntimeEvent = whe
     is ConversationRuntimeEvent.ReplayCompleted,
     is ConversationRuntimeEvent.HistoryChanged,
     is ConversationRuntimeEvent.CompactionWaitChanged,
+    is ConversationRuntimeEvent.AgentTurnFailed,
     is ConversationRuntimeEvent.ExecutionCompleted,
     is ConversationRuntimeEvent.ExecutionFailed,
     -> this

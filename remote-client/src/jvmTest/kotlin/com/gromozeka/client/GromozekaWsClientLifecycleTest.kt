@@ -1,7 +1,11 @@
 package com.gromozeka.client
 
+import com.gromozeka.domain.service.ConversationRuntimeCompletion
 import com.gromozeka.domain.service.ConversationRuntimeEvent
+import com.gromozeka.domain.service.ConversationRuntimeTask
+import com.gromozeka.domain.service.ConversationRuntimeTurnId
 import com.gromozeka.remote.protocol.ClientInstanceId
+import com.gromozeka.remote.protocol.ConversationAgentTurnFailedEvent
 import com.gromozeka.remote.protocol.GromozekaServerEnvelope
 import com.gromozeka.remote.protocol.MessageUpsertedEvent
 import com.gromozeka.remote.protocol.ObserveConversationCommand
@@ -26,11 +30,14 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.take
+import kotlinx.coroutines.flow.toList
 import kotlin.time.Clock
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withTimeout
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertIs
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 import kotlin.test.assertFalse
@@ -128,6 +135,8 @@ class GromozekaWsClientLifecycleTest {
     fun `chat and Live observers on one conversation each receive the same cursor`() = testApplication {
         val conversation = Conversation.Id("operator")
         val thread = Conversation.Thread.Id("operator-thread")
+        val turn = ConversationRuntimeTurnId("operator-turn")
+        val step = ConversationRuntimeTask.Id("operator-turn:llm:1")
         val message = Conversation.Message(
             id = Conversation.Message.Id("operator-result"),
             conversationId = conversation,
@@ -151,8 +160,11 @@ class GromozekaWsClientLifecycleTest {
                             chatConsumed.await()
                         }
                         send(RemoteProtocolCodec.encodeServerText(GromozekaServerEnvelope("result-$observers", MessageUpsertedEvent(
-                            subscriptionId = observe.subscriptionId, conversationId = conversation, taskId = null,
-                            message = message, cursorSequence = 1, historyThreadId = thread,
+                            subscriptionId = observe.subscriptionId, conversationId = conversation, taskId = step,
+                            message = message, cursorSequence = 1, historyThreadId = thread, turnId = turn,
+                        ))))
+                        if (observers == 2) send(RemoteProtocolCodec.encodeServerText(GromozekaServerEnvelope("failure", ConversationAgentTurnFailedEvent(
+                            observe.subscriptionId, conversation, turn, step, ConversationRuntimeCompletion.Reason.MODEL_ERROR, cursorSequence = 2,
                         ))))
                     }
                 }
@@ -175,9 +187,18 @@ class GromozekaWsClientLifecycleTest {
                     }
                 }
                 assertEquals(message, chat.await().message)
-                val live = async { client.observeConversation(conversation, 0).filterIsInstance<ConversationRuntimeEvent.MessageEmitted>().first() }
+                val live = async {
+                    client.observeConversation(conversation, 0).take(2).toList()
+                }
                 secondObserved.await()
-                assertEquals(message, live.await().message)
+                val (reply, failure) = live.await()
+                val emitted = assertIs<ConversationRuntimeEvent.MessageEmitted>(reply)
+                assertEquals(message, emitted.message)
+                assertEquals(turn, emitted.turnId)
+                assertEquals(step, emitted.taskId)
+                assertEquals(ConversationRuntimeEvent.AgentTurnFailed(
+                    conversation, turn, step, ConversationRuntimeCompletion.Reason.MODEL_ERROR, cursorSequence = 2,
+                ), failure)
             }
         } finally { client.close(); owner.cancelAndJoin() }
     }

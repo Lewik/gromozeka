@@ -1022,6 +1022,7 @@ class GromozekaRemoteServer(
                                     subscriptionId = command.subscriptionId,
                                     conversationId = event.conversationId,
                                     taskId = event.taskId,
+                                    turnId = event.turnId,
                                     message = view.second.message,
                                     historyThreadId = view.first,
                                     historyPosition = view.second.position,
@@ -1071,6 +1072,11 @@ class GromozekaRemoteServer(
                             ),
                             encoding,
                         )
+                        is ConversationRuntimeEvent.AgentTurnFailed -> if (
+                            liveVoiceApplicationService.hasActiveCall(currentUser.id, event.conversationId)
+                        ) sender.send(command.subscriptionId, ConversationAgentTurnFailedEvent(
+                            command.subscriptionId, event.conversationId, event.turnId, event.taskId, event.reason, event.cursorSequence,
+                        ), encoding)
                         is ConversationRuntimeEvent.ExecutionFailed -> {
                             sender.send(
                                 command.subscriptionId,
