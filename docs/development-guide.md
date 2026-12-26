@@ -1742,6 +1742,10 @@ managed command scripts use their bound project. The server checks project
 `READ` for lookups and `WRITE` for mutations. Publication identity comes from
 trusted runtime context, not tool arguments.
 
+Deleting a project does not delete its semantic memory bank. The bank stays in
+PostgreSQL, but project memory tools can no longer access it. A new project with
+the same name does not inherit the bank.
+
 These tools do not run an AI pipeline and do not depend on automatic remember
 or recall. Reads return the bank `revision`; pass it to another read to reuse
 that snapshot. Reads can instead take `known_at`, an instant with an explicit

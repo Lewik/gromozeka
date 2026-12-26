@@ -14,7 +14,12 @@ import com.gromozeka.domain.model.Conversation.Message.ContentItem
 import com.gromozeka.domain.model.Project
 import com.gromozeka.domain.model.Settings
 import com.gromozeka.domain.model.User
+import com.gromozeka.domain.model.memory.MemoryNamespace
+import com.gromozeka.domain.model.memory.semantic.AssertionRepository
+import com.gromozeka.domain.model.memory.semantic.Entity
+import com.gromozeka.domain.model.memory.semantic.MemorySnapshot
 import com.gromozeka.domain.model.safeToolOutputText
+import com.gromozeka.domain.repository.ProjectRepository
 import com.gromozeka.domain.service.AuthenticationService
 import com.gromozeka.domain.service.ConversationDomainService
 import com.gromozeka.domain.service.FirstUserBootstrapToken
@@ -484,6 +489,30 @@ class PostgresSemanticMemoryMcpTest {
         assertEquals(JsonPrimitive("Atlas Lab"), historical.record("entity", "canonical_name"))
     }
 
+    @Test
+    fun `deleting a project retains its memory bank but removes tool access`() = withGateway { api, context, _ ->
+        val atlas = api.createEntity("Atlas")
+        val postgres = api.createEntity("PostgreSQL")
+        val quote = "Atlas uses PostgreSQL."
+        val recorded = api.recordSource(atlas, postgres, quote)
+        val evidence = recorded.getValue("evidence").jsonObject
+        val snapshot = MemorySnapshot(MemoryNamespace.forProject(api.project), recorded.getValue("revision").jsonPrimitive.long)
+
+        val deletion = api.call("grz_project_delete", buildJsonObject {
+            put("projectId", api.project.value)
+        }.toString(), includeProjectContext = false)
+        assertFalse(deletion.getValue("isError").jsonPrimitive.boolean, deletion.toString())
+        val deleted = deletion.getValue("structuredContent").jsonObject.getValue("result").jsonObject
+        assertEquals(JsonPrimitive(true), deleted["deleted"])
+        assertNull(context.getBean(ProjectRepository::class.java).findById(api.project))
+
+        val denied = api.call(MEMORY_ASSERTION_LIST_TOOL_NAME, api.listInput(atlas))
+        assertTrue(denied.getValue("isError").jsonPrimitive.boolean, denied.toString())
+        val retained = context.getBean(AssertionRepository::class.java).list(snapshot, Entity.Id(atlas.content), limit = 2).single()
+        assertEquals(evidence.record("assertion", "id").content, retained.assertion.id.value)
+        assertEquals(quote, retained.source.content)
+    }
+
     private fun withGateway(block: suspend (Caller, ConfigurableApplicationContext, User.Id) -> Unit) = runBlocking<Unit> {
         val url = requireNotNull(System.getenv("GROMOZEKA_POSTGRES_URL"))
         val username = requireNotNull(System.getenv("GROMOZEKA_POSTGRES_USER"))
@@ -516,7 +545,7 @@ class PostgresSemanticMemoryMcpTest {
     }
 
     private class Caller(val http: SpringHttpTestFixture, val token: String, val project: Project.Id) {
-        suspend fun call(name: String, input: String): JsonObject {
+        suspend fun call(name: String, input: String, includeProjectContext: Boolean = true): JsonObject {
             val response = http.perform(post("/mcp").secureTestRequest(token).contentType("application/json")
                 .header("Accept", "application/json, text/event-stream").header("MCP-Protocol-Version", "2025-06-18")
                 .content(buildJsonObject {
@@ -525,7 +554,7 @@ class PostgresSemanticMemoryMcpTest {
                         put("name", name)
                         putJsonObject("arguments") {
                             Json.parseToJsonElement(input).jsonObject.forEach { (key, value) -> put(key, value) }
-                            putJsonObject("_grz") { put("project_id", project.value) }
+                            if (includeProjectContext) putJsonObject("_grz") { put("project_id", project.value) }
                         }
                     }
                 }.toString()))
