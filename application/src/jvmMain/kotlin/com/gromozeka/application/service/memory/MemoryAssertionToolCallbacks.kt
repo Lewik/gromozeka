@@ -26,7 +26,7 @@ const val MEMORY_ASSERTION_LIST_TOOL_NAME = "memory_assertion_list"
 class MemoryAssertionRecordToolCallback(private val assertions: AssertionApplicationService) : SemanticMemoryToolCallback() {
     override val definition = AiToolDefinition(
         name = MEMORY_ASSERTION_RECORD_TOOL_NAME,
-        description = "Record that a Source presents the content of a Frame. Supply original text or a Source ID, an exact quote or UTF-16 offsets, and a Frame ID or a definition and role values. Role values can be Entity IDs, text literals, or integer literals; include at least one Entity. New records are published together in one project bank revision. No model call; the server verifies the excerpt, not the truth or external locator.",
+        description = "Record that a Source presents the content of a Frame. Supply original text or a Source ID, an exact quote or UTF-16 offsets, and a Frame ID or a definition and role values. Role values can be Entity IDs, text literals, or integer literals; include at least one Entity. New records are published together in one project bank revision. A duplicate returns its record_type and existing_id without any write. No model call; the server verifies the excerpt, not the truth or external locator.",
         inputSchema = semanticMemoryToolSchema(listOf("source", "anchor", "frame")) { assertionRecordingFields() },
     )
 
@@ -43,7 +43,7 @@ class MemoryAssertionRecordToolCallback(private val assertions: AssertionApplica
 class MemoryAssertionChangeToolCallback(private val assertions: AssertionApplicationService) : SemanticMemoryToolCallback() {
     override val definition = AiToolDefinition(
         name = MEMORY_ASSERTION_CHANGE_TOOL_NAME,
-        description = "Revise or retract one active Assertion by ID in the selected project. Revise creates a replacement from source, anchor, and frame. Retract has no replacement; it can cite an exact Source excerpt. The change takes effect in a new bank revision and does not alter earlier snapshots or other Assertions. No model call.",
+        description = "Revise or retract one active Assertion by ID in the selected project. Revise creates a replacement from source, anchor, and frame. Retract has no replacement; it can cite an exact Source excerpt. The change takes effect in a new bank revision and does not alter earlier snapshots or other Assertions. A duplicate leaves the target active and returns the existing ID. No model call.",
         inputSchema = semanticMemoryToolSchema(listOf("assertion_id", "action")) {
             put("assertion_id", semanticMemoryStringSchema(MEMORY_RECORD_ID_MAX_LENGTH, "ID of the Assertion to change, not its Frame."))
             putJsonObject("action") {

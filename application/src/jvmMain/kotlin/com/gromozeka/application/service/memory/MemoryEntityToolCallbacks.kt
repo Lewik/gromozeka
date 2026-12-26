@@ -19,7 +19,7 @@ const val MEMORY_ENTITY_RENAME_TOOL_NAME = "memory_entity_rename"
 class MemoryEntityCreateToolCallback(private val entities: EntityApplicationService) : SemanticMemoryToolCallback() {
     override val definition = AiToolDefinition(
         name = MEMORY_ENTITY_CREATE_TOOL_NAME,
-        description = "Create an Entity in the selected project's semantic memory and publish its first name version. Search first to reuse the same referent. Names are lookup metadata, not facts. No model call.",
+        description = "Create an Entity in the selected project's semantic memory and publish its first name version. Search first to reuse the same referent. An occupied canonical name returns duplicate with the existing Entity ID. Names are lookup metadata, not facts. No model call.",
         inputSchema = semanticMemoryToolSchema(listOf("canonical_name")) {
             put("canonical_name", canonicalNameSchema)
             putJsonObject("aliases") {
@@ -46,7 +46,7 @@ class MemoryEntityCreateToolCallback(private val entities: EntityApplicationServ
 class MemoryEntityRenameToolCallback(private val entities: EntityApplicationService) : SemanticMemoryToolCallback() {
     override val definition = AiToolDefinition(
         name = MEMORY_ENTITY_RENAME_TOOL_NAME,
-        description = "Rename an Entity in the current revision of the selected project, preserving its ID and name history. The old canonical name is not added as an alias. If the new name was an alias, it becomes the canonical name. An unchanged name does not publish a revision.",
+        description = "Rename an Entity in the current revision of the selected project, preserving its ID and name history. The old canonical name is not added as an alias. If the new name was an alias, it becomes the canonical name. An unchanged name does not publish a revision. A name taken by another Entity returns duplicate and leaves both names unchanged.",
         inputSchema = semanticMemoryToolSchema(listOf("entity_id", "canonical_name")) {
             put("entity_id", semanticMemoryEntityIdSchema)
             put("canonical_name", canonicalNameSchema)

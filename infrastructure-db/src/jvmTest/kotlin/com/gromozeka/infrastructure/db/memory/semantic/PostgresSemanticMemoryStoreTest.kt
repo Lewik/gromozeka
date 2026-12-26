@@ -92,6 +92,7 @@ class PostgresSemanticMemoryStoreTest {
         assertEquals(canonical, store.search(snapshot, "ЛАБОРАТОРИЯ", 1).single().entity)
         assertEquals(literal, store.search(snapshot, "%_", 10).single().entity)
         assertNull(store.find(MemorySnapshot(otherProject, 1), canonical.entity.id))
+        store.rename(project, canonical.entity.id, "Исследовательская группа", actor)
         val promotion = store.rename(project, alias.entity.id, "Лаборатория", actor)
         assertEquals(setOf("Вега Lab"), promotion.entity.aliases)
         assertEquals(EntitySearchHit.Match.EXACT_ALIAS, store.search(snapshot, "лаборатория", 10).first { it.entity == alias }.match)
@@ -210,6 +211,35 @@ class PostgresSemanticMemoryStoreTest {
             assertNull(store.find(MemorySnapshot(project, write.snapshot.revision - 1), write.entity.entity.id))
             assertEquals(write.entity, store.find(write.snapshot, write.entity.entity.id))
         }
+    }
+
+    @Test
+    fun `concurrent recording of one exact Source range and Frame publishes only one Assertion`() = database { store ->
+        val postgres = Entity.Id("entity:postgres")
+        store.create(project, atlas, "Atlas", emptySet(), actor)
+        store.create(project, postgres, "PostgreSQL", emptySet(), actor)
+        val laterQuote = "PostgreSQL is required by Atlas."
+        val original = store.record(project, recording(postgres).copy(source = AssertionRepository.SourceInput.New(
+            "Atlas uses PostgreSQL. $laterQuote", null, null,
+        )), actor)
+        val sameExcerpt = AssertionRepository.Recording(
+            AssertionRepository.SourceInput.Existing(original.evidence.source.id),
+            AssertionRepository.AnchorInput.Quote(laterQuote),
+            AssertionRepository.FrameInput.Existing(original.evidence.frame.id),
+        )
+        val writes = coroutineScope {
+            List(6) { async { runCatching { store.record(project, sameExcerpt, actor) } } }.awaitAll()
+        }
+        val recorded = writes.single { it.isSuccess }.getOrThrow()
+        assertEquals(original.snapshot.revision + 1, recorded.snapshot.revision)
+        for (failure in writes.mapNotNull { it.exceptionOrNull() }) {
+            val duplicate = assertIs<DuplicateMemoryRecordException>(failure)
+            assertEquals(DuplicateMemoryRecordException.RecordType.ASSERTION, duplicate.recordType)
+            assertEquals(recorded.evidence.assertion.id.value, duplicate.existingId)
+            assertEquals(recorded.snapshot, duplicate.snapshot)
+        }
+        assertEquals(recorded.snapshot.revision, store.findRevision(project, MemorySnapshot.Selection())?.number)
+        assertEquals(listOf(recorded.evidence, original.evidence), store.list(recorded.snapshot, atlas, 10))
     }
 
     @Test
@@ -441,9 +471,15 @@ class PostgresSemanticMemoryStoreTest {
             store.change(project, retract.copy(evidence = AssertionRepository.ExcerptInput(input.source,
                 AssertionRepository.AnchorInput.Range(1, 2))), actor)
         }
+        val correction = "Atlas runs on PostgreSQL for now."
+        val replacement = AssertionRepository.Recording(
+            AssertionRepository.SourceInput.New(correction, null, null),
+            AssertionRepository.AnchorInput.Quote(correction),
+            AssertionRepository.FrameInput.Existing(original.evidence.frame.id),
+        )
         val failing = PostgresSemanticMemoryStore(source.beforeCommit { error("Synthetic late change failure") }, Clock.System)
         val failure = assertFailsWith<IllegalStateException> {
-            failing.change(project, AssertionRepository.ChangeRequest.Revise(id, input), actor)
+            failing.change(project, AssertionRepository.ChangeRequest.Revise(id, replacement), actor)
         }
         assertEquals("Synthetic late change failure", failure.message)
         assertEquals(other.snapshot.revision, store.findRevision(otherProject, MemorySnapshot.Selection())?.number)

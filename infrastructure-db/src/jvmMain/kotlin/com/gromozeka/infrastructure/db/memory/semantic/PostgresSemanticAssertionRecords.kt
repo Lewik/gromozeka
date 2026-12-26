@@ -3,6 +3,8 @@ package com.gromozeka.infrastructure.db.memory.semantic
 import com.gromozeka.domain.model.memory.MemoryNamespace
 import com.gromozeka.domain.model.memory.semantic.Assertion
 import com.gromozeka.domain.model.memory.semantic.AssertionRepository
+import com.gromozeka.domain.model.memory.semantic.DuplicateMemoryRecordException
+import com.gromozeka.domain.model.memory.semantic.DuplicateMemoryRecordException.RecordType
 import com.gromozeka.domain.model.memory.semantic.Entity
 import com.gromozeka.domain.model.memory.semantic.Frame
 import com.gromozeka.domain.model.memory.semantic.FrameDefinition
@@ -65,6 +67,42 @@ internal class PostgresSemanticAssertionRecords(private val connection: Connecti
         }
         anchor.excerpt(source)
         return PreparedExcerpt(source, anchor)
+    }
+
+    fun rejectDuplicateEvidence(head: MemorySnapshot, evidence: Assertion.Evidence) {
+        val (assertion, frame, definition, source) = evidence
+        rejectDuplicateSource(head, source)
+        when {
+            definition.createdInRevision > head.revision -> matchingDefinitionId(head, definition)?.let {
+                throw DuplicateMemoryRecordException(head, RecordType.FRAME_DEFINITION, it.value)
+            }
+            frame.createdInRevision > head.revision -> matchingFrameId(head, frame)?.let {
+                throw DuplicateMemoryRecordException(head, RecordType.FRAME, it.value)
+            }
+            source.createdInRevision <= head.revision -> activeAssertionId(head, assertion)?.let {
+                throw DuplicateMemoryRecordException(head, RecordType.ASSERTION, it)
+            }
+        }
+    }
+
+    fun rejectDuplicateSource(head: MemorySnapshot, source: Source) {
+        if (source.createdInRevision <= head.revision) return
+        val existingId = selectIds("""
+            SELECT source_id FROM semantic_memory_sources
+            WHERE namespace = ? AND created_in_revision <= ? AND content COLLATE "C" = ?
+                AND locator_kind COLLATE "C" IS NOT DISTINCT FROM ?
+                AND locator_external_id COLLATE "C" IS NOT DISTINCT FROM ?
+                AND observed_at IS NOT DISTINCT FROM ?
+            ORDER BY created_in_revision, source_id LIMIT 1
+        """) {
+            setString(1, head.namespace.value)
+            setLong(2, head.revision)
+            setString(3, source.content)
+            setString(4, source.locator?.kind)
+            setString(5, source.locator?.externalId)
+            setTimestamp(6, source.observedAt?.floorToSqlTimestamp())
+        }.singleOrNull()
+        if (existingId != null) throw DuplicateMemoryRecordException(head, RecordType.SOURCE, existingId)
     }
 
     fun insert(evidence: Assertion.Evidence) {
@@ -274,6 +312,65 @@ internal class PostgresSemanticAssertionRecords(private val connection: Connecti
                     grouped
                 }
             }
+        }
+
+    private fun matchingDefinitionId(head: MemorySnapshot, definition: FrameDefinition): FrameDefinition.Id? {
+        val candidates = selectIds("""
+            SELECT definition_id FROM semantic_memory_frame_definitions
+            WHERE namespace = ? AND created_in_revision <= ? AND name COLLATE "C" = ? AND description COLLATE "C" = ?
+            ORDER BY created_in_revision, definition_id
+        """) {
+            setString(1, head.namespace.value)
+            setLong(2, head.revision)
+            setString(3, definition.name)
+            setString(4, definition.description)
+        }.mapTo(linkedSetOf(), FrameDefinition::Id)
+        if (candidates.isEmpty()) return null
+        val definitions = loadDefinitions(head, candidates)
+        return candidates.firstOrNull { definitions.getValue(it).roles == definition.roles }
+    }
+
+    private fun matchingFrameId(head: MemorySnapshot, frame: Frame): Frame.Id? {
+        val candidates = selectIds("""
+            SELECT f.frame_id FROM semantic_memory_frames f
+            WHERE f.namespace = ? AND f.created_in_revision <= ? AND f.definition_id = ? AND EXISTS (
+                SELECT 1 FROM semantic_memory_frame_role_values v
+                WHERE v.namespace = f.namespace AND v.frame_id = f.frame_id AND v.entity_id = ?
+            )
+            ORDER BY f.created_in_revision, f.frame_id
+        """) {
+            setString(1, head.namespace.value)
+            setLong(2, head.revision)
+            setString(3, frame.definitionId.value)
+            setString(4, frame.referencedEntityIds.first().value)
+        }.mapTo(linkedSetOf(), Frame::Id)
+        if (candidates.isEmpty()) return null
+        val roles = loadRoleValues(head.namespace, candidates)
+        return candidates.firstOrNull { roles.getValue(it) == frame.roleValues }
+    }
+
+    private fun activeAssertionId(head: MemorySnapshot, assertion: Assertion): String? = selectIds("""
+        SELECT a.assertion_id FROM semantic_memory_assertions a
+        WHERE a.namespace = ? AND a.created_in_revision <= ? AND a.frame_id = ?
+            AND a.source_id = ? AND a.start_offset = ? AND a.end_offset = ? AND NOT EXISTS (
+                SELECT 1 FROM semantic_memory_assertion_changes c
+                WHERE c.namespace = a.namespace AND c.target_assertion_id = a.assertion_id AND c.created_in_revision <= ?
+            )
+        ORDER BY a.created_in_revision, a.assertion_id LIMIT 1
+    """) {
+        setString(1, head.namespace.value)
+        setLong(2, head.revision)
+        setString(3, assertion.frameId.value)
+        setString(4, assertion.sourceAnchor.sourceId.value)
+        setInt(5, assertion.sourceAnchor.startOffset)
+        setInt(6, assertion.sourceAnchor.endOffset)
+        setLong(7, head.revision)
+    }.singleOrNull()
+
+    private fun selectIds(sql: String, bind: PreparedStatement.() -> Unit): List<String> =
+        connection.prepareStatement(sql.trimIndent()).use { statement ->
+            statement.bind()
+            statement.executeQuery().use { rows -> buildList { while (rows.next()) add(rows.getString(1)) } }
         }
 
     private fun insertSource(source: Source) = insert("""

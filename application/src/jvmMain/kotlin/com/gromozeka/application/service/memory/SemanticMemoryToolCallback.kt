@@ -2,6 +2,7 @@ package com.gromozeka.application.service.memory
 
 import com.gromozeka.application.service.ConversationArtifactApplicationService.Companion.MAX_TOOL_PREVIEW_CHARACTERS
 import com.gromozeka.application.service.memory.semantic.SemanticMemoryCaller
+import com.gromozeka.domain.model.memory.semantic.DuplicateMemoryRecordException
 import com.gromozeka.domain.model.memory.semantic.Entity
 import com.gromozeka.domain.model.AgentDefinition
 import com.gromozeka.domain.model.Project
@@ -48,7 +49,18 @@ abstract class SemanticMemoryToolCallback : AiToolCallback {
                 agentDefinitionId = trustedContext.getString(TOOL_CONTEXT_AGENT_DEFINITION_ID)?.let(AgentDefinition::Id),
             ),
         )
-        return AiToolCallResult(structuredContent = invoke(toolInput, caller))
+        val result = try {
+            invoke(toolInput, caller)
+        } catch (duplicate: DuplicateMemoryRecordException) {
+            if (duplicate.suppressedExceptions.isNotEmpty()) throw duplicate
+            buildJsonObject {
+                put("status", "duplicate")
+                put("record_type", duplicate.recordType.name.lowercase())
+                put("existing_id", duplicate.existingId)
+                put("revision", duplicate.snapshot.revision)
+            }
+        }
+        return AiToolCallResult(structuredContent = result)
     }
 
     protected abstract suspend fun invoke(toolInput: String, caller: SemanticMemoryCaller): JsonObject

@@ -1757,8 +1757,10 @@ the new version atomically. The old canonical name is not added as an alias. If
 an existing alias becomes the canonical name, it is no longer listed as an
 alias. Renaming to the current name does not publish a revision.
 
-An Entity can have up to ten aliases, not counting its canonical name.
-`memory_entity_search` matches both names and aliases but only returns each
+A current canonical name lookup key belongs to only one Entity in a bank.
+Aliases can overlap across Entities. An Entity can have up to ten aliases,
+not counting its canonical name. `memory_entity_search` matches both names
+and aliases but only returns each
 match's ID, canonical name, and match kind. Use `memory_entity_get` at the same
 revision to read all aliases. If `truncated_by_size` is true in a search result,
 the result contains only the highest-ranked matches that fit. Refine the query
@@ -1789,6 +1791,19 @@ role values in the same form.
 The service publishes all new records in one bank revision. Two sources may
 present the same Frame through separate Assertions; neither record is a
 judgment that the content is true.
+
+The bank checks for duplicates before publishing. An occupied canonical Entity
+name, or an exact match for a new Source, FrameDefinition, or Frame, returns
+`status: "duplicate"`, `record_type`, `existing_id`, and the current `revision`.
+No part of the write is applied. For a new Source, the text, locator, and stored
+observation time must all match. For a new FrameDefinition, the name,
+description, and role descriptions must match. For a new Frame, the definition
+ID and all typed role values in their original order must match. Use the
+existing ID when you intend to reference one of these records.
+
+Recording or revising also rejects an active Assertion with the same Source ID,
+exact range, and Frame ID. A rejected revision does not close its target.
+An inactive Assertion does not block a later recording of that passage.
 
 `memory_assertion_list` finds Assertions that reference an Entity in any role
 on the selected revision. It returns each Frame, its definition, the Source

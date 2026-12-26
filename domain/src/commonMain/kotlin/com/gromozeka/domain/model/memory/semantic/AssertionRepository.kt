@@ -4,7 +4,7 @@ import com.gromozeka.domain.model.memory.MemoryNamespace
 import kotlin.time.Instant
 
 interface AssertionRepository {
-    /** Resolve at the current bank head, validate the prepared evidence, then publish it in one revision. */
+    /** Resolve and validate against the bank head, then publish in one revision or reject [DuplicateMemoryRecordException]. */
     suspend fun record(
         namespace: MemoryNamespace,
         recording: Recording,
@@ -12,7 +12,10 @@ interface AssertionRepository {
         validateEvidence: (Assertion.Evidence) -> Unit = {},
     ): WriteResult
 
-    /** Replace or retract an active Assertion. A repeated retraction returns its original change. */
+    /**
+     * Replace or retract an active Assertion. A repeated retraction returns its original change.
+     * [DuplicateMemoryRecordException] leaves the target active.
+     */
     suspend fun change(
         namespace: MemoryNamespace,
         request: ChangeRequest,

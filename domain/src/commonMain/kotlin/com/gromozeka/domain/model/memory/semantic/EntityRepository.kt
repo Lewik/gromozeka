@@ -3,6 +3,7 @@ package com.gromozeka.domain.model.memory.semantic
 import com.gromozeka.domain.model.memory.MemoryNamespace
 
 interface EntityRepository {
+    /** @throws DuplicateMemoryRecordException if the canonical name is occupied in this bank. */
     suspend fun create(
         namespace: MemoryNamespace,
         id: Entity.Id,
@@ -11,6 +12,7 @@ interface EntityRepository {
         actor: MemoryRevision.Actor,
     ): WriteResult
 
+    /** @throws DuplicateMemoryRecordException if another Entity uses the new canonical name. */
     suspend fun rename(
         namespace: MemoryNamespace,
         id: Entity.Id,

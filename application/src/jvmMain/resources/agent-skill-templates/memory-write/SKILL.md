@@ -12,4 +12,5 @@ Use on request or as part of an agreed wrap-up. Do not write automatically on ea
    - New fact or independent evidence: `memory_assertion_record`. Disagreement alone does not replace an earlier record.
    - Correction of the same statement: `memory_assertion_change` with `action: revise`, the old Assertion ID, and a replacement with its evidence.
    - Withdrawal without replacement: `memory_assertion_change` with `action: retract` and the target Assertion ID. Attach a quote if the source withdrew its statement; do not invent one for a requested removal from the current view.
-4. Report what you saved, changed, or skipped. If the target is unclear, ask. Do not use Undo for ordinary memory updates.
+4. A `duplicate` result means nothing was written. Check `record_type` and `existing_id`. Use the existing Source, Frame definition, or Frame ID if it is the one you meant. For an Entity, reuse its ID only if it is the same object; otherwise choose a distinct canonical name. Do not repeat a duplicate Assertion or treat a rejected correction as applied.
+5. Report what you saved, changed, or skipped. If the target is unclear, ask. Do not use Undo for ordinary memory updates.

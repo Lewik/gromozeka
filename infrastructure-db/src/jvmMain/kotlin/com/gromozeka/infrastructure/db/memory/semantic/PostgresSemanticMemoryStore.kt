@@ -3,6 +3,7 @@ package com.gromozeka.infrastructure.db.memory.semantic
 import com.gromozeka.domain.model.memory.MemoryNamespace
 import com.gromozeka.domain.model.memory.semantic.Assertion
 import com.gromozeka.domain.model.memory.semantic.AssertionRepository
+import com.gromozeka.domain.model.memory.semantic.DuplicateMemoryRecordException
 import com.gromozeka.domain.model.memory.semantic.Entity
 import com.gromozeka.domain.model.memory.semantic.EntityRepository
 import com.gromozeka.domain.model.memory.semantic.EntitySearchHit
@@ -38,11 +39,13 @@ class PostgresSemanticMemoryStore internal constructor(
         canonicalName: String,
         aliases: Set<String>,
         actor: MemoryRevision.Actor,
-    ): EntityRepository.WriteResult = write(namespace) {
+    ): EntityRepository.WriteResult = write(namespace) { head ->
+        val current = MemorySnapshot(namespace, head?.number ?: 0)
         val revisions = PostgresSemanticRevisions(this, namespace)
         val revision = revisions.next(clock.now(), actor)
         val number = revision.number
         val version = Entity.Version(namespace, id, canonicalName, aliases, fromRevision = number)
+        rejectDuplicateEntityName(current, canonicalName.entityNameKey())
         revisions.publish(revision)
         prepareStatement("""
             INSERT INTO semantic_memory_entities (namespace, entity_id, created_in_revision) VALUES (?, ?, ?)
@@ -73,6 +76,7 @@ class PostgresSemanticMemoryStore internal constructor(
         val newNameKey = canonicalName.entityNameKey()
         val aliases = current.aliases.filterNot { it.entityNameKey() == newNameKey }.toSet()
         val version = Entity.Version(namespace, id, canonicalName, aliases, fromRevision = number)
+        rejectDuplicateEntityName(snapshot, newNameKey, except = id)
 
         revisions.publish(revision)
         prepareStatement("""
@@ -102,6 +106,7 @@ class PostgresSemanticMemoryStore internal constructor(
         val records = PostgresSemanticAssertionRecords(this)
         val evidence = records.prepare(current, snapshot.revision, recording)
         validateEvidence(evidence)
+        records.rejectDuplicateEvidence(current, evidence)
         revisions.publish(revision)
         records.insert(evidence)
         AssertionRepository.WriteResult(snapshot, evidence)
@@ -125,10 +130,15 @@ class PostgresSemanticMemoryStore internal constructor(
         val publication = revisions.next(clock.now(), actor)
         val revision = publication.number
         val replacement = (request as? AssertionRepository.ChangeRequest.Revise)?.let {
-            records.prepare(current, revision, it.replacement).also(validateEvidence)
+            records.prepare(current, revision, it.replacement).also { evidence ->
+                validateEvidence(evidence)
+                records.rejectDuplicateEvidence(current, evidence)
+            }
         }
         val excerpt = (request as? AssertionRepository.ChangeRequest.Retract)?.evidence?.let {
-            records.prepareExcerpt(current, revision, it)
+            records.prepareExcerpt(current, revision, it).also { excerpt ->
+                records.rejectDuplicateSource(current, excerpt.source)
+            }
         }
         val change = Assertion.Change(
             namespace, request.targetAssertionId, revision,
@@ -221,6 +231,24 @@ class PostgresSemanticMemoryStore internal constructor(
                 }
             }
         }
+
+    private fun Connection.rejectDuplicateEntityName(snapshot: MemorySnapshot, nameKey: String, except: Entity.Id? = null) {
+        val existingId = prepareStatement("""
+            SELECT entity_id
+            FROM semantic_memory_entity_versions
+            WHERE namespace = ? AND to_revision IS NULL AND canonical_name_key COLLATE "C" = ?
+                AND entity_id IS DISTINCT FROM ?
+            ORDER BY from_revision, entity_id LIMIT 1
+        """.trimIndent()).use { statement ->
+            statement.setString(1, snapshot.namespace.value)
+            statement.setString(2, nameKey)
+            statement.setString(3, except?.value)
+            statement.executeQuery().use { rows -> if (rows.next()) rows.getString(1) else null }
+        }
+        if (existingId != null) {
+            throw DuplicateMemoryRecordException(snapshot, DuplicateMemoryRecordException.RecordType.ENTITY, existingId)
+        }
+    }
 
     private fun Connection.insertVersion(version: Entity.Version) {
         prepareStatement("""
