@@ -55,3 +55,10 @@ kotlin {
         }
     }
 }
+
+tasks.named<Test>("jvmTest") {
+    inputs.property(
+        "postgresRuntimeTestEnabled",
+        providers.environmentVariable("GROMOZEKA_POSTGRES_RUNTIME_TEST").map { it == "true" }.orElse(false),
+    )
+}

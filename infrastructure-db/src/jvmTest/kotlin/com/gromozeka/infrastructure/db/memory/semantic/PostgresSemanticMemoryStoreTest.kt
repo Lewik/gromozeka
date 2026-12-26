@@ -19,6 +19,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import org.junit.Assume.assumeTrue
 import org.postgresql.ds.PGSimpleDataSource
 
 class PostgresSemanticMemoryStoreTest {
@@ -31,6 +32,14 @@ class PostgresSemanticMemoryStoreTest {
     private val actor = MemoryRevision.Actor(User.Id("operator"))
     private val agent = actor.copy(agentDefinitionId = AgentDefinition.Id("memory-editor"))
     private val atlas = Entity.Id("entity:atlas")
+
+    @BeforeTest
+    fun requirePostgresOptIn() {
+        assumeTrue(
+            "Set GROMOZEKA_POSTGRES_RUNTIME_TEST=true to run PostgreSQL integration tests",
+            System.getenv("GROMOZEKA_POSTGRES_RUNTIME_TEST") == "true",
+        )
+    }
 
     @Test
     fun `rename changes visible names and not identity across a gap in bank revisions`() = database { store ->
@@ -599,7 +608,6 @@ class PostgresSemanticMemoryStoreTest {
     }
 
     private fun withDatabase(includeRoleLiterals: Boolean = true, block: suspend (PGSimpleDataSource) -> Unit) = runBlocking<Unit> {
-        if (System.getenv("GROMOZEKA_POSTGRES_RUNTIME_TEST") != "true") return@runBlocking
         val schema = "semantic_memory_${UUID.randomUUID().toString().replace("-", "")}"
         val admin = dataSource()
         admin.connection.use { connection -> connection.createStatement().use { it.execute("CREATE SCHEMA $schema") } }
