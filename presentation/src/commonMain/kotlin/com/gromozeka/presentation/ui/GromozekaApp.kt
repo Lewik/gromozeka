@@ -423,12 +423,16 @@ fun GromozekaAppContent(
         coroutineScope.launch { appComponents.remoteClientSettingsService.saveSettings(settings) }
     }
     val currentUiSettings = currentSettings.userDeviceSettings.uiSettings
-    val windowTabSwitcher = LocalConversationTabSwitcher.current
-    val tabSwitcher = remember(appComponents, clientPlatform, windowTabSwitcher) {
+    val windowShortcuts = LocalDesktopWindowShortcuts.current
+    val desktopShortcuts = remember(appComponents, clientPlatform, windowShortcuts) {
         if (clientPlatform == ClientPlatform.DESKTOP) {
-            windowTabSwitcher ?: desktopConversationTabModifier?.let(::ConversationTabSwitcher)
+            windowShortcuts ?: DesktopWindowShortcuts(desktopConversationTabModifier)
         } else null
     }
+    val tabSwitcher = desktopShortcuts?.tabSwitcher
+    val embeddedSwitcherPreview = if (windowShortcuts == null) {
+        desktopShortcuts?.let { it::onTabSwitcherPreviewKey }
+    } else null
     var confirmingTabSwitch by remember(tabSwitcher) { mutableStateOf(false) }
     val tabSwitcherEnabled = initialized && isLoadingComplete && !recordingShortcut && pttState == PttState.IDLE
     val shortcuts = currentSettings.userProfile.keyboardShortcuts
@@ -448,22 +452,41 @@ fun GromozekaAppContent(
         }
     }
     val tabSwitcherKeyHandler by rememberUpdatedState<(KeyEvent) -> Boolean> { event ->
-        val handled = tabSwitcher?.handleKey(
+        tabSwitcher?.handleKey(
             event.key, event.type, event.keyboardShortcutModifiers(), appComponents.appViewModel.tabState.value,
-            tabSwitcherEnabled && !confirmingTabSwitch && windowInfo.isWindowFocused, reservedTabChords, selectConversation,
+            tabSwitcherEnabled && !confirmingTabSwitch && windowInfo.isWindowFocused, reservedTabChords,
+            select = selectConversation,
         ) == true
-        if (handled && event.type == KeyEventType.KeyDown) appComponents.clientPresentationService.reportUserInteraction()
-        handled
     }
-    DisposableEffect(windowTabSwitcher) {
-        windowTabSwitcher?.windowPreview = { event -> tabSwitcherKeyHandler(event) }
-        onDispose {
-            windowTabSwitcher?.windowPreview = null
-            windowTabSwitcher?.reset()
-        }
+    val focusedShortcuts = rememberFocusedKeyboardShortcuts(
+        settings = shortcuts,
+        globalShortcutsAreLocal = clientPlatform.isBrowser,
+        enabled = !recordingShortcut,
+        pttGestureDetector = keyboardPttController,
+        onActivate = { action ->
+            when (action) {
+                KeyboardShortcutAction.FIX_CLIPBOARD_TEXT -> coroutineScope.launch {
+                    appComponents.quickTextActionRunner.run(QuickTextAction.FIX_TEXT_ID)
+                }
+                KeyboardShortcutAction.TRANSLATE_CLIPBOARD_TEXT -> coroutineScope.launch {
+                    appComponents.quickTextActionRunner.run(QuickTextAction.TRANSLATE_INTERFACE_LANGUAGE_ID)
+                }
+                KeyboardShortcutAction.NEW_CONVERSATION -> createNewSessionInCurrentProject()
+                else -> Unit
+            }
+        },
+    )
+    val currentFocusedShortcuts by rememberUpdatedState(focusedShortcuts)
+    DisposableEffect(desktopShortcuts) {
+        desktopShortcuts?.attach(
+            focused = { currentFocusedShortcuts },
+            switcher = { event -> tabSwitcherKeyHandler(event) },
+            reportUserInteraction = appComponents.clientPresentationService::reportUserInteraction,
+        )
+        onDispose { desktopShortcuts?.detach() }
     }
-    LaunchedEffect(tabSwitcher, isWindowFocused, tabSwitcherEnabled, reservedTabChords) {
-        if (!isWindowFocused) tabSwitcher?.reset() else tabSwitcher?.cancel()
+    LaunchedEffect(desktopShortcuts, isWindowFocused, tabSwitcherEnabled, reservedTabChords) {
+        if (!isWindowFocused) desktopShortcuts?.reset() else tabSwitcher?.cancel()
     }
     LaunchedEffect(tabSwitcher, appTabsState) {
         if (tabSwitcher?.selection(appTabsState) == null) tabSwitcher?.cancel()
@@ -492,9 +515,11 @@ fun GromozekaAppContent(
             modifier = Modifier
                 .fillMaxSize()
                 .background(MaterialTheme.colorScheme.background)
-                .then(if (tabSwitcher != null && windowTabSwitcher == null) {
-                    Modifier.onPreviewKeyEvent { tabSwitcherKeyHandler(it) }
-                } else Modifier)
+                .then(desktopShortcuts?.let { desktop ->
+                    Modifier.onPreviewKeyEvent { event ->
+                        embeddedSwitcherPreview?.invoke(event) == true || desktop.onMainPreviewKey(event)
+                    }
+                } ?: Modifier)
                 .then(desktopFocusRequester?.let { requester ->
                     Modifier.focusRequester(requester).onFocusChanged { contentHasFocus = it.hasFocus }
                 } ?: Modifier)
@@ -508,31 +533,15 @@ fun GromozekaAppContent(
                         appComponents.clientPresentationService.reportUserInteraction()
                     }
                 }
-                .focusedKeyboardShortcuts(
-                    settings = currentSettings.userProfile.keyboardShortcuts,
-                    globalShortcutsAreLocal = clientPlatform.isBrowser,
-                    enabled = !recordingShortcut,
-                    pttGestureDetector = keyboardPttController,
-                    onActivate = { action ->
-                        when (action) {
-                            KeyboardShortcutAction.FIX_CLIPBOARD_TEXT -> coroutineScope.launch {
-                                appComponents.quickTextActionRunner.run(QuickTextAction.FIX_TEXT_ID)
-                            }
-                            KeyboardShortcutAction.TRANSLATE_CLIPBOARD_TEXT -> coroutineScope.launch {
-                                appComponents.quickTextActionRunner.run(QuickTextAction.TRANSLATE_INTERFACE_LANGUAGE_ID)
-                            }
-                            KeyboardShortcutAction.NEW_CONVERSATION -> createNewSessionInCurrentProject()
-                            else -> Unit
+                .then(if (desktopShortcuts == null) {
+                    Modifier.onPreviewKeyEvent(focusedShortcuts::onPreviewKey).onPreviewKeyEvent { event ->
+                        if (event.type == KeyEventType.KeyDown) {
+                            appComponents.clientPresentationService.reportUserInteraction()
                         }
-                    },
-                )
-                .testTag(UiTestTag.AppRoot.value)
-                .onPreviewKeyEvent { event ->
-                    if (event.type == KeyEventType.KeyDown) {
-                        appComponents.clientPresentationService.reportUserInteraction()
+                        false
                     }
-                    false
-                }
+                } else Modifier)
+                .testTag(UiTestTag.AppRoot.value)
         ) {
             when {
                 !initialized -> {
@@ -1142,7 +1151,7 @@ fun GromozekaAppContent(
                         tabSwitcher.choose(id, appComponents.appViewModel.tabState.value, selectConversation)
                     },
                     onCancel = tabSwitcher::cancel,
-                    onPreviewKey = tabSwitcherKeyHandler,
+                    onPreviewKey = embeddedSwitcherPreview,
                 )
             }
         }
