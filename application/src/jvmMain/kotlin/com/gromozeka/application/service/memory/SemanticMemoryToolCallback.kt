@@ -23,14 +23,11 @@ import com.gromozeka.domain.tool.withContextRequirements
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.*
 
-internal val semanticMemoryAssertionToolNames = setOf(
-    MEMORY_ASSERTION_RECORD_TOOL_NAME, MEMORY_ASSERTION_CHANGE_TOOL_NAME, MEMORY_ASSERTION_LIST_TOOL_NAME,
-)
-
 val semanticMemoryToolNames = setOf(
     MEMORY_ENTITY_CREATE_TOOL_NAME, MEMORY_ENTITY_GET_TOOL_NAME, MEMORY_ENTITY_SEARCH_TOOL_NAME, MEMORY_ENTITY_RENAME_TOOL_NAME,
+    MEMORY_ASSERTION_RECORD_TOOL_NAME, MEMORY_ASSERTION_CHANGE_TOOL_NAME, MEMORY_ASSERTION_LIST_TOOL_NAME,
     MEMORY_REVISION_UNDO_TOOL_NAME,
-) + semanticMemoryAssertionToolNames
+)
 
 abstract class SemanticMemoryToolCallback : AiToolCallback {
     final override val metadata = ServerToolMetadata.withContextRequirements(AiToolContextField.USER, AiToolContextField.PROJECT)

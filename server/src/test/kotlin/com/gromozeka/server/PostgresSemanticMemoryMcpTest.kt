@@ -19,6 +19,7 @@ import com.gromozeka.domain.model.memory.semantic.AssertionRepository
 import com.gromozeka.domain.model.memory.semantic.Entity
 import com.gromozeka.domain.model.memory.semantic.MemorySnapshot
 import com.gromozeka.domain.model.safeToolOutputText
+import com.gromozeka.domain.repository.NamedSecretRepository
 import com.gromozeka.domain.repository.ProjectRepository
 import com.gromozeka.domain.service.AuthenticationService
 import com.gromozeka.domain.service.ConversationDomainService
@@ -31,7 +32,11 @@ import kotlin.test.*
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.*
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable
+import org.mockito.Mockito
+import org.springframework.boot.test.context.TestConfiguration
 import org.springframework.context.ConfigurableApplicationContext
+import org.springframework.context.annotation.Bean
+import org.springframework.context.annotation.Primary
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post
 
 @EnabledIfEnvironmentVariable(named = "GROMOZEKA_POSTGRES_RUNTIME_TEST", matches = "true")
@@ -313,6 +318,33 @@ class PostgresSemanticMemoryMcpTest {
     }
 
     @Test
+    fun `MCP treats Entity names aliases and search terms as literal data`() =
+        withGateway(additionalSources = listOf(UnusedNamedSecretStore::class.java)) { api, context, _ ->
+            val name = "secret://entity-name-fixture"
+            val alias = "secret://entity-alias-fixture"
+            val renamed = "secret://entity-renamed-fixture"
+            val miss = api.success(MEMORY_ENTITY_SEARCH_TOOL_NAME, """{"query":"$name"}""")
+            assertEquals(JsonPrimitive(name), miss["query"])
+            assertEquals(JsonArray(emptyList()), miss["matches"])
+
+            val created = api.success(MEMORY_ENTITY_CREATE_TOOL_NAME, """{"canonical_name":"$name","aliases":["$alias"]}""")
+            val id = created.record("entity", "id")
+            val lookup = """{"entity_id":$id}"""
+            val stored = api.success(MEMORY_ENTITY_GET_TOOL_NAME, lookup)
+            assertEquals(JsonPrimitive(name), stored.record("entity", "canonical_name"))
+            assertEquals(JsonArray(listOf(JsonPrimitive(alias))), stored.getValue("entity").jsonObject["aliases"])
+
+            api.success(MEMORY_ENTITY_RENAME_TOOL_NAME, """{"entity_id":$id,"canonical_name":"$renamed"}""")
+            val updated = api.success(MEMORY_ENTITY_GET_TOOL_NAME, lookup)
+            assertEquals(JsonPrimitive(renamed), updated.record("entity", "canonical_name"))
+            val match = api.success(MEMORY_ENTITY_SEARCH_TOOL_NAME, """{"query":"$alias"}""")
+                .getValue("matches").jsonArray.single().jsonObject
+            assertEquals(id, match.record("entity", "id"))
+            assertEquals(JsonPrimitive("exact_alias"), match["match"])
+            Mockito.verifyNoInteractions(context.getBean(NamedSecretRepository::class.java))
+        }
+
+    @Test
     fun `MCP finds an Entity by alias without returning aliases in search`() = withGateway { api, _, _ ->
         val aliases = (1..10).map { index ->
             val label = "Atlas alias $index"
@@ -589,13 +621,24 @@ class PostgresSemanticMemoryMcpTest {
         assertEquals(quote, retained.quote)
     }
 
-    private fun withGateway(block: suspend (Caller, ConfigurableApplicationContext, User.Id) -> Unit) = runBlocking<Unit> {
+    @TestConfiguration(proxyBeanMethods = false)
+    class UnusedNamedSecretStore {
+        @Bean
+        @Primary
+        fun unusedNamedSecretRepository(): NamedSecretRepository = Mockito.mock(NamedSecretRepository::class.java)
+    }
+
+    private fun withGateway(
+        additionalSources: List<Class<*>> = emptyList(),
+        block: suspend (Caller, ConfigurableApplicationContext, User.Id) -> Unit,
+    ) = runBlocking<Unit> {
         val url = requireNotNull(System.getenv("GROMOZEKA_POSTGRES_URL"))
         val username = requireNotNull(System.getenv("GROMOZEKA_POSTGRES_USER"))
         val password = requireNotNull(System.getenv("GROMOZEKA_POSTGRES_PASSWORD"))
         val schema = "semantic_mcp_${UUID.randomUUID().toString().replace("-", "")}"
         try {
-            ServerTestHarness(settings = Settings(), subscriptionSession = null, aiCatalogTransform = { it }, systemProperties = mapOf(
+            ServerTestHarness(settings = Settings(), subscriptionSession = null, aiCatalogTransform = { it },
+                additionalSources = additionalSources, systemProperties = mapOf(
                 "gromozeka.postgres.jdbc-url" to url, "gromozeka.postgres.username" to username,
                 "gromozeka.postgres.password" to password, "gromozeka.postgres.schema" to schema,
                 "gromozeka.llm.cassette.mode" to "replay-only",

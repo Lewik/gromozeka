@@ -1,6 +1,6 @@
 package com.gromozeka.application.service
 
-import com.gromozeka.application.service.memory.MEMORY_ASSERTION_RECORD_TOOL_NAME
+import com.gromozeka.application.service.memory.semanticMemoryToolNames
 import com.gromozeka.domain.model.Conversation.Message.ContentItem.ToolCall
 import com.gromozeka.domain.model.User
 import kotlinx.coroutines.runBlocking
@@ -20,16 +20,21 @@ import kotlinx.serialization.json.jsonPrimitive
 class SecretArgumentSubstitutorTest {
 
     @Test
-    fun `Assertion evidence is not a named secret input`() = runBlocking<Unit> {
-        val input = """{"source":{"content":"secret://literal-example"},"anchor":{"quote":"secret://literal-example"}}"""
+    fun `manual memory tools neither resolve nor substitute named secret references`() = runBlocking<Unit> {
+        val input = """{"text":"secret://literal-example","nested":["secret://literal-example"]}"""
+        val arguments = Json.parseToJsonElement(input).jsonObject
+        val calls = semanticMemoryToolNames.map { name -> ToolCall(ToolCall.Id(name), ToolCall.Data(name, arguments)) }
         val service = Mockito.mock(NamedSecretApplicationService::class.java)
-        val call = ToolCall(ToolCall.Id("record"), ToolCall.Data(MEMORY_ASSERTION_RECORD_TOOL_NAME, Json.parseToJsonElement(input).jsonObject))
-        assertTrue(ToolSecretResolutionService(service).resolve(User.Id("writer"), listOf(call)).isEmpty())
+        assertTrue(ToolSecretResolutionService(service).resolve(User.Id("writer"), calls).isEmpty())
         Mockito.verifyNoInteractions(service)
-        val prepared = SecretArgumentSubstitutor().prepare(MEMORY_ASSERTION_RECORD_TOOL_NAME, input,
-            mapOf("literal-example" to "synthetic-private-value"))
-        assertEquals(PreparedToolArguments(input), prepared)
+
+        val substitutor = SecretArgumentSubstitutor()
+        for (name in semanticMemoryToolNames) {
+            val prepared = substitutor.prepare(name, input, mapOf("literal-example" to "synthetic-value"))
+            assertEquals(PreparedToolArguments(input), prepared, name)
+        }
     }
+
     @Test
     fun `Python source and argv remain literal while named secrets go only to environment`() {
         val input = """{"code":"reference = 'secret://github-pat'","arguments":["secret://github-pat"],"secret_env":{"TOKEN":"secret://github-pat"}}"""

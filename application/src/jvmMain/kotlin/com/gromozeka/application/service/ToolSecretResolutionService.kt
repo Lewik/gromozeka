@@ -1,6 +1,6 @@
 package com.gromozeka.application.service
 
-import com.gromozeka.application.service.memory.semanticMemoryAssertionToolNames
+import com.gromozeka.application.service.memory.semanticMemoryToolNames
 import com.gromozeka.domain.model.Conversation
 import com.gromozeka.domain.model.NamedSecret
 import com.gromozeka.domain.model.User
@@ -146,9 +146,9 @@ class SecretArgumentSubstitutor {
 }
 
 // The private Visual handler resolves its own environment, independently of the public state.
-// Assertion arguments include literal evidence, not secret inputs.
+// Manual memory arguments are project data, not secret inputs.
 private fun keepsLiteralArguments(toolName: String): Boolean =
-    toolName == "grz_visual" || toolName in semanticMemoryAssertionToolNames
+    toolName == "grz_visual" || toolName in semanticMemoryToolNames
 
 private fun JsonObject.command(): String = (get("command") as? JsonPrimitive)?.takeIf { it.isString }?.content
     ?: error("command must be a string")
