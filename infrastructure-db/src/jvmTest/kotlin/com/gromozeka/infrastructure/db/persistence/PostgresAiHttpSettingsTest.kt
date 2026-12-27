@@ -39,6 +39,7 @@ class PostgresAiHttpSettingsTest {
                     sql.execute(requireNotNull(PostgresAiHttpSettingsTest::class.java.getResource("/db/migration/postgres/V83__ai_concurrency_groups.sql")).readText())
                     sql.execute(requireNotNull(PostgresAiHttpSettingsTest::class.java.getResource("/db/migration/postgres/V84__model_configuration_tpm.sql")).readText())
                     sql.execute("INSERT INTO runtime_catalog_configuration VALUES ('primary', 'synthetic-agent', '{}', 7)")
+                    sql.execute(requireNotNull(PostgresAiHttpSettingsTest::class.java.getResource("/db/migration/postgres/V115__live_voice_catalog_defaults.sql")).readText())
                 } }
                 Database.connect(source)
                 val json = Json { encodeDefaults = true }
