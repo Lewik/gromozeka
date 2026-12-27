@@ -85,29 +85,12 @@ class AgentSkillApplicationService(
         }
         val materializationPlan = materializationPlanAnalyzer.analyze(parsed, actorUserId)
         val now = Clock.System.now()
-        val skill = AgentSkill(
-            id = existing?.id ?: AgentSkill.Id("project:${projectId.value}:skill:${uuid7()}"),
-            projectId = projectId,
-            name = parsed.name,
-            description = parsed.description,
-            instructions = parsed.instructions,
-            license = parsed.license,
-            compatibility = parsed.compatibility,
-            metadata = parsed.metadata,
-            allowedTools = parsed.allowedTools,
-            materializationPlan = materializationPlan,
-            contentHash = parsed.contentHash,
-            createdAt = existing?.createdAt ?: now,
-            updatedAt = now,
-        )
-        require(skill.id.value.length <= MAX_PERSISTED_ID_LENGTH) {
-            "Generated Agent Skill id is too long: ${skill.id.value}"
+        val id = existing?.id ?: AgentSkill.Id("project:${projectId.value}:skill:${uuid7()}")
+        require(id.value.length <= MAX_PERSISTED_ID_LENGTH) {
+            "Generated Agent Skill id is too long: ${id.value}"
         }
         return skillRepository.savePackage(
-            AgentSkillPackage(
-                skill = skill,
-                files = parsed.files,
-            )
+            parsed.toPackage(id, projectId, materializationPlan, createdAt = existing?.createdAt ?: now, updatedAt = now)
         ).skill.also {
             stateChanges.publish(DeclarativeStateKey.projectAgentSkills(projectId))
         }

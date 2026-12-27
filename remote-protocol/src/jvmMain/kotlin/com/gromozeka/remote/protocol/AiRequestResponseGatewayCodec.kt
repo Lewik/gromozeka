@@ -43,6 +43,8 @@ import com.gromozeka.domain.tool.AiToolDescriptor
 import com.gromozeka.domain.tool.AiToolMetadata
 import com.gromozeka.domain.tool.ToolExecutionContext
 import java.util.Base64
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
@@ -450,10 +452,13 @@ private data class AiAssistantMessageWire(
     val metadata: JsonObject,
 )
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 private data class AiEmbeddingRequestWire(
     val selection: AiRuntimeSelection,
     val inputs: List<String>,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val useCache: Boolean = true,
 )
 
 @Serializable
@@ -617,10 +622,10 @@ private fun AiRuntimeResponseWire.toRuntime(): AiRuntimeResponse =
     )
 
 private fun AiEmbeddingRequest.toWire(): AiEmbeddingRequestWire =
-    AiEmbeddingRequestWire(selection, inputs)
+    AiEmbeddingRequestWire(selection, inputs, useCache)
 
 private fun AiEmbeddingRequestWire.toRuntime(): AiEmbeddingRequest =
-    AiEmbeddingRequest(selection, inputs)
+    AiEmbeddingRequest(selection, inputs, useCache)
 
 private fun AiEmbeddingResponse.toWire(): AiEmbeddingResponseWire =
     AiEmbeddingResponseWire(

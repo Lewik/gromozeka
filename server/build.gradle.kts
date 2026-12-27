@@ -174,6 +174,10 @@ tasks.withType<Test> {
     dependsOn(rootProject.tasks.named("preparePythonRuntime"))
     systemProperty("gromozeka.project.root", rootProject.projectDir.absolutePath)
     useJUnitPlatform()
+    inputs.property(
+        "postgresRuntimeTestEnabled",
+        providers.environmentVariable("GROMOZEKA_POSTGRES_RUNTIME_TEST").map { it == "true" }.orElse(false),
+    )
 
     if (providers.environmentVariable("GROMOZEKA_ANDROID_LIFECYCLE_TEST").orNull == "true") {
         outputs.upToDateWhen { false }

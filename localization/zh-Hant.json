@@ -379,6 +379,8 @@
     "ai.runtime.purpose.agent_skill_analysis.label": "代理程式技能分析",
     "ai.runtime.purpose.default_chat.description": "新建代理程式及一般聊天的預設模型；代理程式可另行指定。",
     "ai.runtime.purpose.default_chat.label": "預設聊天",
+    "ai.runtime.purpose.manual_memory_embeddings.description": "所選連線會接收已儲存的引文和查詢，以產生嵌入向量。未選取模型時，語意搜尋維持關閉。",
+    "ai.runtime.purpose.manual_memory_embeddings.label": "手動記憶 / 陳述搜尋",
     "ai.runtime.purpose.memory_embeddings.description": "用於向量索引與語意記憶檢索的嵌入模型。",
     "ai.runtime.purpose.memory_embeddings.label": "記憶嵌入向量",
     "ai.runtime.purpose.memory_maintenance.description": "執行整合、修復、實體維護及保留原則工作。",

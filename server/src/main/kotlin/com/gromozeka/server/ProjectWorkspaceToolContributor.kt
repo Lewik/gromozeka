@@ -110,7 +110,7 @@ internal class ProjectWorkspaceToolContributor(
         },
         toolFactory.create(CONTROL_TOOL_SOURCE,
             name = "grz_project_delete",
-            description = "Delete a project and its project-owned data. This is destructive.",
+            description = "Permanently delete a project and its other project-owned data. The project's semantic memory bank stays in the database, but project memory tools can no longer access it.",
             inputSchema = idSchema("projectId", "Project id."),
             readOnly = false,
             destructive = true,

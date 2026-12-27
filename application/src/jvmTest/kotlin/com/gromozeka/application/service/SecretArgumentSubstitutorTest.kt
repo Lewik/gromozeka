@@ -1,5 +1,10 @@
 package com.gromozeka.application.service
 
+import com.gromozeka.application.service.memory.semanticMemoryToolNames
+import com.gromozeka.domain.model.Conversation.Message.ContentItem.ToolCall
+import com.gromozeka.domain.model.User
+import kotlinx.coroutines.runBlocking
+import org.mockito.Mockito
 import com.gromozeka.domain.tool.filesystem.GRZ_EXECUTE_COMMAND_TOOL_NAME
 import kotlin.test.Test
 import kotlin.test.assertContains
@@ -13,6 +18,23 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
 class SecretArgumentSubstitutorTest {
+
+    @Test
+    fun `manual memory tools neither resolve nor substitute named secret references`() = runBlocking<Unit> {
+        val input = """{"text":"secret://literal-example","nested":["secret://literal-example"]}"""
+        val arguments = Json.parseToJsonElement(input).jsonObject
+        val calls = semanticMemoryToolNames.map { name -> ToolCall(ToolCall.Id(name), ToolCall.Data(name, arguments)) }
+        val service = Mockito.mock(NamedSecretApplicationService::class.java)
+        assertTrue(ToolSecretResolutionService(service).resolve(User.Id("writer"), calls).isEmpty())
+        Mockito.verifyNoInteractions(service)
+
+        val substitutor = SecretArgumentSubstitutor()
+        for (name in semanticMemoryToolNames) {
+            val prepared = substitutor.prepare(name, input, mapOf("literal-example" to "synthetic-value"))
+            assertEquals(PreparedToolArguments(input), prepared, name)
+        }
+    }
+
     @Test
     fun `Python source and argv remain literal while named secrets go only to environment`() {
         val input = """{"code":"reference = 'secret://github-pat'","arguments":["secret://github-pat"],"secret_env":{"TOKEN":"secret://github-pat"}}"""

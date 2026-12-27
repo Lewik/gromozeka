@@ -1,5 +1,6 @@
 package com.gromozeka.server
 
+import com.gromozeka.application.service.ProjectAgentSkillTemplates
 import com.gromozeka.application.service.RuntimeCatalogBootstrapService
 import com.gromozeka.application.service.RuntimeCatalogTemplateApplicationService
 import com.gromozeka.domain.model.Prompt
@@ -7,6 +8,9 @@ import com.gromozeka.domain.model.RuntimeCatalogTemplateDefaults
 import com.gromozeka.domain.model.ai.AiRuntimeAssignment
 import com.gromozeka.domain.tool.AgentPreloadedTools
 import com.gromozeka.infrastructure.db.persistence.ExposedAgentRepository
+import com.gromozeka.infrastructure.db.persistence.ExposedAgentSkillRepository
+import com.gromozeka.infrastructure.db.persistence.ExposedProjectProvisioningRepository
+import com.gromozeka.infrastructure.db.persistence.ExposedProjectRepository
 import com.gromozeka.infrastructure.db.persistence.ExposedPromptRepository
 import com.gromozeka.infrastructure.db.persistence.ExposedRuntimeCatalogRepository
 import com.zaxxer.hikari.HikariConfig
@@ -103,7 +107,13 @@ class PostgresLiveVoiceCatalogUpgradeTest {
         val agents = ExposedAgentRepository(Json)
         val prompts = ExposedPromptRepository()
         val catalogs = ExposedRuntimeCatalogRepository(Json)
-        val bootstrap = RuntimeCatalogBootstrapService(templates, catalogs)
+        val bootstrap = RuntimeCatalogBootstrapService(
+            templates = templates,
+            bootstrapRepository = catalogs,
+            projects = ExposedProjectRepository(),
+            skillTemplates = ProjectAgentSkillTemplates(),
+            provisioning = ExposedProjectProvisioningRepository(ExposedAgentSkillRepository(Json)),
+        )
 
         suspend fun initializeBeforeUpgrade(sql: JdbcTemplate) {
             seed.prompts.filterNot { it.id == operatorRoleId || it.id == liveRoleId }.forEach { prompts.save(it) }

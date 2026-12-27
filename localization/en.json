@@ -383,6 +383,8 @@
     "ai.runtime.purpose.agent_skill_analysis.label": "Agent Skill analysis",
     "ai.runtime.purpose.default_chat.description": "Default model for newly created agents and normal chat unless an agent overrides it.",
     "ai.runtime.purpose.default_chat.label": "Default chat",
+    "ai.runtime.purpose.manual_memory_embeddings.description": "The selected connection receives saved quotes and queries to create embeddings. Leave this unconfigured to keep semantic search off.",
+    "ai.runtime.purpose.manual_memory_embeddings.label": "Manual memory / Assertion search",
     "ai.runtime.purpose.memory_embeddings.description": "Embedding model used for vector indexes and semantic memory retrieval.",
     "ai.runtime.purpose.memory_embeddings.label": "Memory embeddings",
     "ai.runtime.purpose.memory_maintenance.description": "Consolidation, repair, entity maintenance, and retention jobs.",

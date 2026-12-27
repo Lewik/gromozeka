@@ -267,6 +267,13 @@ internal object AgentSkills : Table("agent_skills") {
     override val primaryKey = PrimaryKey(id)
 }
 
+internal object ProjectAgentSkillTemplateSeeds : Table("project_agent_skill_template_seeds") {
+    val projectId = varchar("project_id", 255).references(Projects.id, onDelete = ReferenceOption.CASCADE)
+    val templateName = varchar("template_name", 64)
+
+    override val primaryKey = PrimaryKey(projectId, templateName)
+}
+
 internal object AgentSkillFiles : Table("agent_skill_files") {
     val skillId = varchar("skill_id", 255).references(AgentSkills.id, onDelete = ReferenceOption.CASCADE)
     val path = varchar("path", 1000)

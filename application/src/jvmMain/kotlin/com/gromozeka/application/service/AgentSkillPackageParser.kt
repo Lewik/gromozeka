@@ -1,7 +1,10 @@
 package com.gromozeka.application.service
 
+import com.gromozeka.domain.model.AgentSkill
 import com.gromozeka.domain.model.AgentSkillFile
+import com.gromozeka.domain.model.AgentSkillPackage
 import com.gromozeka.domain.model.AgentSkillPackageSource
+import com.gromozeka.domain.model.Project
 import com.gromozeka.shared.utils.sha256
 import org.yaml.snakeyaml.LoaderOptions
 import org.yaml.snakeyaml.Yaml
@@ -11,6 +14,7 @@ import java.io.DataOutputStream
 import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
 import java.nio.charset.StandardCharsets
+import kotlin.time.Instant
 
 class AgentSkillPackageParser {
     private val yaml = Yaml(
@@ -204,4 +208,29 @@ data class ParsedAgentSkillPackage(
     val allowedTools: String?,
     val contentHash: String,
     val files: List<AgentSkillFile>,
+)
+
+internal fun ParsedAgentSkillPackage.toPackage(
+    id: AgentSkill.Id,
+    projectId: Project.Id,
+    materializationPlan: AgentSkill.MaterializationPlan,
+    createdAt: Instant,
+    updatedAt: Instant,
+): AgentSkillPackage = AgentSkillPackage(
+    skill = AgentSkill(
+        id = id,
+        projectId = projectId,
+        name = name,
+        description = description,
+        instructions = instructions,
+        license = license,
+        compatibility = compatibility,
+        metadata = metadata,
+        allowedTools = allowedTools,
+        materializationPlan = materializationPlan,
+        contentHash = contentHash,
+        createdAt = createdAt,
+        updatedAt = updatedAt,
+    ),
+    files = files,
 )

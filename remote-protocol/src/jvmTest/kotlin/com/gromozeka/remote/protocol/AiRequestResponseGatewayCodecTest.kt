@@ -622,6 +622,7 @@ class AiRequestResponseGatewayCodecTest {
         val embeddingRequest = AiEmbeddingRequest(
             selection = selection,
             inputs = listOf("one", "two"),
+            useCache = false,
         )
         val embeddingResponse = AiEmbeddingResponse(
             modelId = "embedding-model",

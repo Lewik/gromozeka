@@ -127,6 +127,7 @@ private val AiRuntimeAssignment.Purpose.aiTranslationKey: String
         AiRuntimeAssignment.Purpose.REALTIME_TRANSCRIPTION -> "ai.runtime.purpose.realtime_transcription"
         AiRuntimeAssignment.Purpose.LIVE_VOICE -> "ai.runtime.purpose.live_voice"
         AiRuntimeAssignment.Purpose.TEXT_TRANSLATION -> "ai.runtime.purpose.text_translation"
+        AiRuntimeAssignment.Purpose.MANUAL_MEMORY_EMBEDDINGS -> "ai.runtime.purpose.manual_memory_embeddings"
         AiRuntimeAssignment.Purpose.MEMORY_EMBEDDINGS -> "ai.runtime.purpose.memory_embeddings"
         AiRuntimeAssignment.Purpose.MEMORY_MAINTENANCE -> "ai.runtime.purpose.memory_maintenance"
         AiRuntimeAssignment.Purpose.MEMORY_MAINTENANCE_ENTITY_PLANNER -> "ai.runtime.purpose.memory_maintenance_entity_planner"

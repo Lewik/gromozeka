@@ -41,15 +41,17 @@ class OpenAiSdkEmbeddingProvider(
         val dimensions = runtime.modelConfiguration.resolveEmbeddingDimensions(modelSpec)
         val requestedDimensions = runtime.modelConfiguration.requestedEmbeddingDimensions
 
-        val cachedVectors = mutableMapOf<Int, List<Float>>()
+        val vectorsByIndex = mutableMapOf<Int, List<Float>>()
         val missingInputs = mutableListOf<String>()
         val missingIndices = mutableListOf<Int>()
         request.inputs.forEachIndexed { index, text ->
-            val cached = embeddingCache.find(text, runtime.modelConfiguration.providerModelId, dimensions)
-                ?.toList()
-                ?.takeIf { it.size == dimensions }
+            val cached = if (request.useCache) {
+                embeddingCache.find(text, runtime.modelConfiguration.providerModelId, dimensions)
+                    ?.toList()
+                    ?.takeIf { it.size == dimensions }
+            } else null
             if (cached != null) {
-                cachedVectors[index] = cached
+                vectorsByIndex[index] = cached
             } else {
                 missingInputs += text
                 missingIndices += index
@@ -83,16 +85,18 @@ class OpenAiSdkEmbeddingProvider(
                 require(vector.size == dimensions) {
                     "AI embedding model ${runtime.modelConfiguration.providerModelId} returned ${vector.size} dimensions, expected $dimensions"
                 }
-                cachedVectors[originalIndex] = vector
-                embeddingCache.store(
-                    text = request.inputs[originalIndex],
-                    modelId = runtime.modelConfiguration.providerModelId,
-                    dimensions = dimensions,
-                    embedding = vector.toFloatArray(),
-                )
+                vectorsByIndex[originalIndex] = vector
+                if (request.useCache) {
+                    embeddingCache.store(
+                        text = request.inputs[originalIndex],
+                        modelId = runtime.modelConfiguration.providerModelId,
+                        dimensions = dimensions,
+                        embedding = vector.toFloatArray(),
+                    )
+                }
             }
-            require(cachedVectors.size == request.inputs.size) {
-                "AI embedding response did not return vectors for all inputs: ${cachedVectors.size}/${request.inputs.size}"
+            require(vectorsByIndex.size == request.inputs.size) {
+                "AI embedding response did not return vectors for all inputs: ${vectorsByIndex.size}/${request.inputs.size}"
             }
         }
 
@@ -102,7 +106,7 @@ class OpenAiSdkEmbeddingProvider(
             vectors = request.inputs.indices.map { index ->
                 AiEmbeddingVector(
                     index = index,
-                    values = cachedVectors[index]
+                    values = vectorsByIndex[index]
                         ?: error("AI embedding vector missing for input index $index"),
                 )
             },

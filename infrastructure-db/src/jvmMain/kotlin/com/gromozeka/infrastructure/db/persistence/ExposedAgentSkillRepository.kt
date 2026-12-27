@@ -8,6 +8,7 @@ import com.gromozeka.domain.model.ai.AiModelConfiguration
 import com.gromozeka.domain.repository.AgentSkillRepository
 import com.gromozeka.infrastructure.db.persistence.tables.AgentSkillFiles
 import com.gromozeka.infrastructure.db.persistence.tables.AgentSkills
+import com.gromozeka.infrastructure.db.persistence.tables.ProjectAgentSkillTemplateSeeds
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -15,8 +16,10 @@ import org.jetbrains.exposed.v1.core.ResultRow
 import org.jetbrains.exposed.v1.core.and
 import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.core.inList
+import org.jetbrains.exposed.v1.core.statements.UpdateBuilder
 import org.jetbrains.exposed.v1.jdbc.deleteWhere
 import org.jetbrains.exposed.v1.jdbc.insert
+import org.jetbrains.exposed.v1.jdbc.insertIgnore
 import org.jetbrains.exposed.v1.jdbc.selectAll
 import org.jetbrains.exposed.v1.jdbc.update
 import org.springframework.stereotype.Service
@@ -32,56 +35,70 @@ class ExposedAgentSkillRepository(
             .where { AgentSkills.id eq skill.id.value }
             .singleOrNull()
         if (existing == null) {
-            AgentSkills.insert {
-                it[id] = skill.id.value
-                it[projectId] = skill.projectId.value
-                it[name] = skill.name
-                it[description] = skill.description
-                it[instructions] = skill.instructions
-                it[license] = skill.license
-                it[compatibility] = skill.compatibility
-                it[metadataJson] = json.encodeToString(skill.metadata)
-                it[allowedTools] = skill.allowedTools
-                it[materializationPolicy] = skill.materializationPlan.policy.name
-                it[materializationReason] = skill.materializationPlan.reason
-                it[materializationModelConfigurationId] =
-                    skill.materializationPlan.analyzedByModelConfigurationId?.value
-                it[materializationAnalyzedAt] = skill.materializationPlan.analyzedAt
-                it[contentHash] = skill.contentHash
-                it[createdAt] = skill.createdAt
-                it[updatedAt] = skill.updatedAt
-            }
+            insertSkill(skill)
         } else {
             require(existing[AgentSkills.projectId] == skill.projectId.value) {
                 "Agent skill ${skill.id.value} belongs to another project"
             }
-            AgentSkills.update({ AgentSkills.id eq skill.id.value }) {
-                it[name] = skill.name
-                it[description] = skill.description
-                it[instructions] = skill.instructions
-                it[license] = skill.license
-                it[compatibility] = skill.compatibility
-                it[metadataJson] = json.encodeToString(skill.metadata)
-                it[allowedTools] = skill.allowedTools
-                it[materializationPolicy] = skill.materializationPlan.policy.name
-                it[materializationReason] = skill.materializationPlan.reason
-                it[materializationModelConfigurationId] =
-                    skill.materializationPlan.analyzedByModelConfigurationId?.value
-                it[materializationAnalyzedAt] = skill.materializationPlan.analyzedAt
-                it[contentHash] = skill.contentHash
-                it[updatedAt] = skill.updatedAt
-            }
+            AgentSkills.update({ AgentSkills.id eq skill.id.value }) { it.writeSkillFields(skill) }
         }
 
         AgentSkillFiles.deleteWhere { AgentSkillFiles.skillId eq skill.id.value }
+        insertFiles(skillPackage)
+        skillPackage
+    }
+
+    internal fun seedProjectSkillTemplates(projectId: Project.Id, skillTemplates: List<AgentSkillPackage>) {
+        for (skillPackage in skillTemplates) {
+            val skill = skillPackage.skill
+            check(skill.projectId == projectId) { "An Agent Skill template copy must belong to its project" }
+            val firstSeed = ProjectAgentSkillTemplateSeeds.insertIgnore {
+                it[ProjectAgentSkillTemplateSeeds.projectId] = projectId.value
+                it[templateName] = skill.name
+            }.insertedCount == 1
+            if (!firstSeed) continue
+
+            // Claim the template even on a name collision so deleting the user's package does not reinstall it.
+            if (findSkillByName(projectId, skill.name) == null) {
+                insertSkill(skill)
+                insertFiles(skillPackage)
+            }
+        }
+    }
+
+    private fun insertSkill(skill: AgentSkill) {
+        AgentSkills.insert {
+            it[id] = skill.id.value
+            it[projectId] = skill.projectId.value
+            it[createdAt] = skill.createdAt
+            it.writeSkillFields(skill)
+        }
+    }
+
+    private fun UpdateBuilder<*>.writeSkillFields(skill: AgentSkill) {
+        this[AgentSkills.name] = skill.name
+        this[AgentSkills.description] = skill.description
+        this[AgentSkills.instructions] = skill.instructions
+        this[AgentSkills.license] = skill.license
+        this[AgentSkills.compatibility] = skill.compatibility
+        this[AgentSkills.metadataJson] = json.encodeToString(skill.metadata)
+        this[AgentSkills.allowedTools] = skill.allowedTools
+        this[AgentSkills.materializationPolicy] = skill.materializationPlan.policy.name
+        this[AgentSkills.materializationReason] = skill.materializationPlan.reason
+        this[AgentSkills.materializationModelConfigurationId] = skill.materializationPlan.analyzedByModelConfigurationId?.value
+        this[AgentSkills.materializationAnalyzedAt] = skill.materializationPlan.analyzedAt
+        this[AgentSkills.contentHash] = skill.contentHash
+        this[AgentSkills.updatedAt] = skill.updatedAt
+    }
+
+    private fun insertFiles(skillPackage: AgentSkillPackage) {
         skillPackage.files.forEach { file ->
             AgentSkillFiles.insert {
-                it[skillId] = skill.id.value
+                it[skillId] = skillPackage.skill.id.value
                 it[path] = file.path
                 it[content] = file.content
             }
         }
-        skillPackage
     }
 
     override suspend fun findById(id: AgentSkill.Id): AgentSkill? = dbQuery {
@@ -105,14 +122,12 @@ class ExposedAgentSkillRepository(
     }
 
     override suspend fun findByName(projectId: Project.Id, name: String): AgentSkill? = dbQuery {
-        AgentSkills.selectAll()
-            .where {
-                (AgentSkills.projectId eq projectId.value) and
-                    (AgentSkills.name eq name)
-            }
-            .singleOrNull()
-            ?.toAgentSkill()
+        findSkillByName(projectId, name)?.toAgentSkill()
     }
+
+    private fun findSkillByName(projectId: Project.Id, name: String): ResultRow? = AgentSkills.selectAll()
+        .where { (AgentSkills.projectId eq projectId.value) and (AgentSkills.name eq name) }
+        .singleOrNull()
 
     override suspend fun findByProject(projectId: Project.Id): List<AgentSkill> = dbQuery {
         AgentSkills.selectAll()

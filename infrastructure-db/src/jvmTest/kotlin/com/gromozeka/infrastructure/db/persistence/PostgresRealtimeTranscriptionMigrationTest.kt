@@ -34,7 +34,7 @@ class PostgresRealtimeTranscriptionMigrationTest {
                         sql.execute("CREATE TABLE ai_runtime_assignments(purpose TEXT PRIMARY KEY, model_configuration_id TEXT NOT NULL, payload_json TEXT NOT NULL)")
                         sql.execute("CREATE TABLE runtime_catalog_configuration(id TEXT PRIMARY KEY, revision BIGINT NOT NULL)")
                         sql.execute("INSERT INTO runtime_catalog_configuration VALUES ('primary', 41)")
-                        sql.execute("INSERT INTO ai_runtime_assignments VALUES ('SPEECH_TO_TEXT', 'dictation', '{}'), ('LIVE_TRANSCRIPT_STABILIZER', 'old-stabilizer', '{}'), ('TEXT_TRANSLATION', 'old-translation', '{}')")
+                        sql.execute("INSERT INTO ai_runtime_assignments VALUES ('SPEECH_TO_TEXT', 'dictation', '{}'), ('LIVE_TRANSCRIPT_STABILIZER', 'old-stabilizer', '{}'), ('LIVE_TRANSLATION', 'old-translation', '{}')")
                     }
                     val native = spec("gpt-transcribe", AiProvider.OPENAI)
                     val customRoute = spec("gpt-transcribe", AiProvider.CUSTOM)

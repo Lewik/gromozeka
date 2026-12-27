@@ -3,11 +3,13 @@ package com.gromozeka.server
 import com.gromozeka.domain.tool.AiToolCallResult
 import com.gromozeka.domain.tool.AiToolDefinition
 import com.gromozeka.domain.tool.AiToolResult
-import io.modelcontextprotocol.json.McpJsonDefaults
 import io.modelcontextprotocol.json.McpJsonMapper
 import io.modelcontextprotocol.json.TypeRef
+import io.modelcontextprotocol.json.jackson3.JacksonMcpJsonMapper
 import io.modelcontextprotocol.spec.McpSchema
 import kotlinx.serialization.json.*
+import tools.jackson.databind.DeserializationFeature
+import tools.jackson.databind.json.JsonMapper
 import java.io.IOException
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
@@ -47,8 +49,15 @@ internal fun AiToolCallResult.toMcpResult(mapper: McpJsonMapper): McpSchema.Call
     structuredContent?.let { put("structuredContent", it) }
 }.toString(), McpSchema.CallToolResult::class.java)
 
+// The SDK decodes arguments into untyped maps before tools can validate exact numeric values.
+private val exactMcpJsonMapper = JacksonMcpJsonMapper(
+    JsonMapper.shared().rebuild()
+        .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
+        .build(),
+)
+
 /** Parser/SDK exceptions must not echo request excerpts or internal causes to HTTP clients. */
-internal class SafeMcpJsonMapper(private val delegate: McpJsonMapper = McpJsonDefaults.getMapper()) : McpJsonMapper {
+internal class SafeMcpJsonMapper(private val delegate: McpJsonMapper = exactMcpJsonMapper) : McpJsonMapper {
     override fun <T : Any?> readValue(content: String, type: Class<T>): T = parse { delegate.readValue(content, type) }
     override fun <T : Any?> readValue(content: ByteArray, type: Class<T>): T = parse { delegate.readValue(content, type) }
     override fun <T : Any?> readValue(content: String, type: TypeRef<T>): T = parse { delegate.readValue(content, type) }

@@ -131,6 +131,7 @@ jobs:
         run: >
           ./gradlew :infrastructure-db:jvmTest
           --tests '*PostgresConversationSearchRepositoryTest'
+          --tests '*PostgresSemanticMemoryStoreTest'
           --tests '*PostgresTokenUsageStatisticsRepositoryTest'
           --tests '*MessageSearchTextTest'
           --tests '*PostgresConversationRuntimeCoordinatorTest'
