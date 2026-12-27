@@ -27,6 +27,7 @@ class PostgresSemanticMemoryStoreTest {
     private companion object {
         const val ROLE_LITERALS_MIGRATION = "V120__semantic_memory_frame_role_literals.sql"
         const val FRAME_FINGERPRINTS_MIGRATION = "V122__semantic_memory_frame_content_fingerprints.sql"
+        const val ASSERTION_SEARCH_MIGRATION = "V123__semantic_memory_assertion_search.sql"
     }
 
     private val project = MemoryNamespace("project:atlas")
@@ -783,6 +784,113 @@ class PostgresSemanticMemoryStoreTest {
         }
     }
 
+    @Test
+    fun `Assertion search follows the latest active evidence and never crosses banks`() = database { store ->
+        val model = AssertionSearchRepository.Model("embedding", "local", "test", 3)
+        val close = listOf(1f, 0f, 0f)
+        val distant = listOf(0f, 1f, 0f)
+        val tool = Entity.Id("entity:postgres")
+        for (bank in listOf(project, otherProject)) {
+            store.create(bank, atlas, "Atlas", emptySet(), actor)
+            store.create(bank, tool, "PostgreSQL", emptySet(), actor)
+        }
+        val local = store.record(project, recording(tool), actor)
+        val foreign = store.record(otherProject, recording(tool), actor)
+        val pending = store.searchAssertions(project, model, close)
+        assertEquals(local.snapshot, pending.snapshot)
+        assertTrue(pending.assertions.isEmpty())
+        assertFalse(pending.indexComplete)
+        val batch = assertNotNull(store.nextAssertionSearchBatch(project, model))
+        assertEquals(listOf(AssertionSearchRepository.Excerpt(local.evidence.assertion.id, local.evidence.quote)), batch.excerpts)
+        val otherBatch = assertNotNull(store.nextAssertionSearchBatch(otherProject, model))
+        store.publishAssertionSearchBatch(batch, listOf(distant))
+        store.publishAssertionSearchBatch(otherBatch, listOf(close))
+        assertEquals(listOf(local.evidence), store.searchAssertions(project, model, close).assertions)
+        assertEquals(listOf(foreign.evidence), store.searchAssertions(otherProject, model, close).assertions)
+        assertTrue(store.searchAssertions(project, model, close).indexComplete)
+
+        val revisedQuote = "Atlas runs PostgreSQL for reporting."
+        val revise = store.change(project, AssertionRepository.ChangeRequest.Revise(local.evidence.assertion.id,
+            recording(tool).copy(source = AssertionRepository.SourceInput.New(revisedQuote, locator = null, observedAt = null),
+                anchor = AssertionRepository.AnchorInput.Quote(revisedQuote),
+                frame = AssertionRepository.FrameInput.Existing(local.evidence.frame.id))), actor)
+        val replacement = assertNotNull(revise.change.replacementAssertionId)
+        assertTrue(store.searchAssertions(project, model, close).assertions.isEmpty())
+        assertFalse(store.searchAssertions(project, model, close).indexComplete)
+        val replacing = assertNotNull(store.nextAssertionSearchBatch(project, model))
+        assertEquals(listOf(AssertionSearchRepository.Excerpt(replacement, revisedQuote)), replacing.excerpts)
+        store.publishAssertionSearchBatch(replacing, listOf(close))
+        assertEquals(replacement, store.searchAssertions(project, model, close).assertions.single().assertion.id)
+
+        store.undo(MemorySnapshot(project, revise.change.createdInRevision), actor)
+        val reopening = assertNotNull(store.nextAssertionSearchBatch(project, model))
+        assertEquals(listOf(local.evidence.assertion.id), reopening.excerpts.map { it.assertionId })
+        val retracted = store.change(project, AssertionRepository.ChangeRequest.Retract(local.evidence.assertion.id), actor)
+        store.publishAssertionSearchBatch(reopening, listOf(close))
+        assertEquals(AssertionSearchRepository.Result(MemorySnapshot(project, retracted.change.createdInRevision),
+            emptyList(), true), store.searchAssertions(project, model, close))
+        assertNull(store.nextAssertionSearchBatch(project, model))
+    }
+
+    @Test
+    fun `Assertion search limits batches and excludes results from another model generation`() = database { store ->
+        val oldModel = AssertionSearchRepository.Model("embedding-v1", "local", "test-v1", 3)
+        val newModel = AssertionSearchRepository.Model("embedding-v2", "local", "test-v2", 2)
+        val oldVector = listOf(1f, 0f, 0f)
+        val newVector = listOf(1f, 0f)
+        val tool = Entity.Id("entity:postgres")
+        store.create(project, atlas, "Atlas", emptySet(), actor)
+        store.create(project, tool, "PostgreSQL", emptySet(), actor)
+        val first = store.record(project, recording(tool), actor)
+        repeat(AssertionSearchRepository.INDEX_BATCH_SIZE) { i ->
+            val quote = "Atlas Postgres note $i."
+            store.record(project, recording(tool).copy(source = AssertionRepository.SourceInput.New(quote, locator = null, observedAt = null),
+                anchor = AssertionRepository.AnchorInput.Quote(quote),
+                frame = AssertionRepository.FrameInput.Existing(first.evidence.frame.id)), actor)
+        }
+        val firstBatch = assertNotNull(store.nextAssertionSearchBatch(project, oldModel))
+        assertEquals(AssertionSearchRepository.INDEX_BATCH_SIZE, firstBatch.excerpts.size)
+        store.publishAssertionSearchBatch(firstBatch, List(firstBatch.excerpts.size) { oldVector })
+        val oldResult = store.searchAssertions(project, oldModel, oldVector)
+        assertEquals(AssertionSearchRepository.CANDIDATE_LIMIT, oldResult.assertions.size)
+        assertFalse(oldResult.indexComplete)
+        val obsolete = assertNotNull(store.nextAssertionSearchBatch(project, oldModel))
+        assertEquals(1, obsolete.excerpts.size)
+        val beforeSwitch = store.searchAssertions(project, newModel, newVector)
+        assertTrue(beforeSwitch.assertions.isEmpty())
+        assertFalse(beforeSwitch.indexComplete)
+        val switched = assertNotNull(store.nextAssertionSearchBatch(project, newModel))
+        assertNotEquals(firstBatch.generation, switched.generation)
+        store.publishAssertionSearchBatch(obsolete, listOf(oldVector))
+        assertTrue(store.searchAssertions(project, newModel, newVector).assertions.isEmpty())
+        store.publishAssertionSearchBatch(switched, List(switched.excerpts.size) { newVector })
+        val last = assertNotNull(store.nextAssertionSearchBatch(project, newModel))
+        assertEquals(1, last.excerpts.size)
+        store.publishAssertionSearchBatch(last, listOf(newVector))
+        assertTrue(store.searchAssertions(project, newModel, newVector).indexComplete)
+        assertNull(store.nextAssertionSearchBatch(project, newModel))
+    }
+
+    @Test
+    fun `Assertion search migration queues existing active evidence without loading full Sources`() =
+        withDatabase(includeAssertionSearch = false) { source ->
+            val store = PostgresSemanticMemoryStore(source)
+            val model = AssertionSearchRepository.Model("embedding", "local", "test", 3)
+            val tool = Entity.Id("entity:postgres")
+            store.create(project, atlas, "Atlas", emptySet(), actor)
+            store.create(project, tool, "PostgreSQL", emptySet(), actor)
+            val old = store.record(project, recording(tool), actor)
+            val quote = "Atlas will keep PostgreSQL."
+            val active = store.record(project, recording(tool).copy(
+                source = AssertionRepository.SourceInput.New("Header\n$quote\nFooter", locator = null, observedAt = null),
+                anchor = AssertionRepository.AnchorInput.Quote(quote),
+                frame = AssertionRepository.FrameInput.Existing(old.evidence.frame.id)), actor)
+            store.change(project, AssertionRepository.ChangeRequest.Retract(old.evidence.assertion.id), actor)
+            applyMemoryMigrations(source, ASSERTION_SEARCH_MIGRATION)
+            val batch = assertNotNull(store.nextAssertionSearchBatch(project, model))
+            assertEquals(listOf(AssertionSearchRepository.Excerpt(active.evidence.assertion.id, quote)), batch.excerpts)
+        }
+
     private fun Entity.State.nameHit(match: EntitySearchHit.Match = EntitySearchHit.Match.EXACT_CANONICAL_NAME) =
         EntitySearchHit(entity.id, canonicalName, match)
 
@@ -817,17 +925,25 @@ class PostgresSemanticMemoryStoreTest {
         block(PostgresSemanticMemoryStore(source))
     }
 
-    private fun withDatabase(includeRoleLiterals: Boolean = true, block: suspend (PGSimpleDataSource) -> Unit) = runBlocking<Unit> {
+    private fun withDatabase(
+        includeRoleLiterals: Boolean = true,
+        includeAssertionSearch: Boolean = includeRoleLiterals,
+        block: suspend (PGSimpleDataSource) -> Unit,
+    ) = runBlocking<Unit> {
         val schema = "semantic_memory_${UUID.randomUUID().toString().replace("-", "")}"
         val admin = dataSource()
-        admin.connection.use { connection -> connection.createStatement().use { it.execute("CREATE SCHEMA $schema") } }
+        admin.connection.use { connection -> connection.createStatement().use {
+            it.execute("CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public")
+            it.execute("CREATE SCHEMA $schema")
+        } }
         try {
-            val source = dataSource(schema)
+            val source = dataSource("$schema,public")
             applyMemoryMigrations(source,
                 "V116__semantic_memory_entities.sql", "V117__semantic_memory_assertions.sql",
                 "V118__semantic_memory_assertion_changes.sql", "V119__semantic_memory_revision_undos.sql",
             )
             if (includeRoleLiterals) applyMemoryMigrations(source, ROLE_LITERALS_MIGRATION, FRAME_FINGERPRINTS_MIGRATION)
+            if (includeAssertionSearch) applyMemoryMigrations(source, ASSERTION_SEARCH_MIGRATION)
             block(source)
         } finally {
             admin.connection.use { connection -> connection.createStatement().use { it.execute("DROP SCHEMA $schema CASCADE") } }

@@ -5,6 +5,7 @@ import com.gromozeka.domain.model.Project
 import com.gromozeka.domain.model.safeToolOutputText
 import com.gromozeka.domain.model.memory.semantic.Assertion
 import com.gromozeka.domain.model.memory.semantic.AssertionRepository
+import com.gromozeka.domain.model.memory.semantic.AssertionSearchRepository
 import com.gromozeka.domain.model.memory.semantic.Entity
 import com.gromozeka.domain.model.memory.semantic.Frame
 import com.gromozeka.domain.model.memory.semantic.Source
@@ -58,6 +59,27 @@ internal fun assertionPageJson(
         accepted = candidate
     }
     return checkNotNull(accepted) { "Stored Assertion evidence is too large for one tool result" }
+}
+
+internal fun assertionSearchJson(result: AssertionSearchRepository.Result): JsonObject {
+    fun body(matches: List<JsonObject>, truncated: Boolean) = buildJsonObject {
+        put("revision", result.snapshot.revision)
+        put("index_complete", result.indexComplete)
+        put("matches", JsonArray(matches))
+        put("result_truncated", truncated)
+    }
+    val matches = mutableListOf<JsonObject>()
+    var response = body(emptyList(), false)
+    for ((index, evidence) in result.assertions.withIndex()) {
+        matches += evidence.toToolJson()
+        val candidate = body(matches.toList(), index + 1 < result.assertions.size)
+        if (!candidate.fitsToolPreview()) {
+            check(matches.size > 1) { "Stored Assertion evidence is too large for a search result" }
+            break
+        }
+        response = candidate
+    }
+    return response
 }
 
 private fun Assertion.Evidence.cursorAfter(projectId: Project.Id, entityId: Entity.Id, revision: Long) =

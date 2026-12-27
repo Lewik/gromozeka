@@ -218,7 +218,7 @@ internal class PostgresSemanticAssertionRecords(private val connection: Connecti
         require(after == null || after.revision <= snapshot.revision) { "Assertion cursor is newer than the snapshot" }
         val visibility = if (current) "to_revision IS NULL" else "(to_revision IS NULL OR ? < to_revision)"
         val seek = if (after == null) "" else "AND (from_revision, assertion_id) < (?, ?)"
-        val hits = connection.prepareStatement("""
+        val page = """
             WITH page AS MATERIALIZED (
                 SELECT namespace, assertion_id, from_revision
                 FROM semantic_memory_entity_assertions
@@ -226,12 +226,51 @@ internal class PostgresSemanticAssertionRecords(private val connection: Connecti
                 ORDER BY from_revision DESC, assertion_id DESC
                 LIMIT ?
             )
-            SELECT p.assertion_id, p.from_revision AS assertion_revision, a.source_id, a.start_offset, a.end_offset,
+        """.trimIndent()
+        return loadEvidence(snapshot, page, "p.from_revision DESC, p.assertion_id DESC") { statement ->
+            statement.setString(1, snapshot.namespace.value)
+            statement.setString(2, entityId.value)
+            statement.setLong(3, snapshot.revision)
+            var index = 4
+            if (!current) statement.setLong(index++, snapshot.revision)
+            if (after != null) {
+                statement.setLong(index++, after.revision)
+                statement.setString(index++, after.assertionId.value)
+            }
+            statement.setInt(index, limit)
+        }
+    }
+
+    fun loadById(snapshot: MemorySnapshot, ids: List<Assertion.Id>): List<Assertion.Evidence> {
+        if (ids.isEmpty()) return emptyList()
+        return connection.createArrayOf("text", ids.map { it.value }.toTypedArray()).useSqlArray { array ->
+            val page = """
+                WITH page AS MATERIALIZED (
+                    SELECT ?::text AS namespace, requested.assertion_id, requested.ord
+                    FROM unnest(?::text[]) WITH ORDINALITY AS requested(assertion_id, ord)
+                )
+            """.trimIndent()
+            loadEvidence(snapshot, page, "p.ord") { statement ->
+                statement.setString(1, snapshot.namespace.value)
+                statement.setArray(2, array)
+            }.also { check(it.size == ids.size) { "The search index references a missing Assertion" } }
+        }
+    }
+
+    private fun loadEvidence(
+        snapshot: MemorySnapshot,
+        page: String,
+        orderBy: String,
+        bind: (PreparedStatement) -> Unit,
+    ): List<Assertion.Evidence> {
+        val hits = connection.prepareStatement("""
+            $page
+            SELECT p.assertion_id, a.created_in_revision AS assertion_revision, a.source_id, a.start_offset, a.end_offset,
                    a.frame_id, f.definition_id, f.created_in_revision AS frame_revision,
                    s.locator_kind, s.locator_external_id, s.observed_at, s.source_revision, s.quote
             FROM page p
             JOIN LATERAL (
-                SELECT source_id, start_offset, end_offset, quote_start_char, quote_char_length, frame_id
+                SELECT source_id, start_offset, end_offset, quote_start_char, quote_char_length, frame_id, created_in_revision
                 FROM semantic_memory_assertions a
                 WHERE a.namespace = p.namespace AND a.assertion_id = p.assertion_id
                 LIMIT 1
@@ -249,18 +288,9 @@ internal class PostgresSemanticAssertionRecords(private val connection: Connecti
                 WHERE s.namespace = p.namespace AND s.source_id = a.source_id
                 LIMIT 1
             ) s ON TRUE
-            ORDER BY p.from_revision DESC, p.assertion_id DESC
+            ORDER BY $orderBy
         """.trimIndent()).use { statement ->
-            statement.setString(1, snapshot.namespace.value)
-            statement.setString(2, entityId.value)
-            statement.setLong(3, snapshot.revision)
-            var index = 4
-            if (!current) statement.setLong(index++, snapshot.revision)
-            if (after != null) {
-                statement.setLong(index++, after.revision)
-                statement.setString(index++, after.assertionId.value)
-            }
-            statement.setInt(index, limit)
+            bind(statement)
             statement.executeQuery().use { rows -> buildList {
                 while (rows.next()) {
                     val frame = rows.toFrameHeader(snapshot.namespace)

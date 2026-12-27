@@ -3,6 +3,7 @@ package com.gromozeka.infrastructure.db.memory.semantic
 import com.gromozeka.domain.model.memory.MemoryNamespace
 import com.gromozeka.domain.model.memory.semantic.Assertion
 import com.gromozeka.domain.model.memory.semantic.AssertionRepository
+import com.gromozeka.domain.model.memory.semantic.AssertionSearchRepository
 import com.gromozeka.domain.model.memory.semantic.Entity
 import com.gromozeka.domain.model.memory.semantic.EntityRepository
 import com.gromozeka.domain.model.memory.semantic.MemoryRevision
@@ -25,7 +26,7 @@ import org.springframework.stereotype.Service
 class PostgresSemanticMemoryStore internal constructor(
     private val dataSource: DataSource,
     private val clock: Clock,
-) : EntityRepository, AssertionRepository, MemoryRevisionUndoRepository {
+) : EntityRepository, AssertionRepository, AssertionSearchRepository, MemoryRevisionUndoRepository {
     @Autowired
     constructor(dataSource: DataSource) : this(dataSource, Clock.System)
 
@@ -180,6 +181,29 @@ class PostgresSemanticMemoryStore internal constructor(
         limit: Int,
     ): EntityRepository.SearchResult = readSelectedSnapshot(namespace, selection) { snapshot ->
         PostgresSemanticEntityNames(this).search(snapshot, nameKey, limit, current = selection == MemorySnapshot.Selection())
+    }
+
+    override suspend fun searchAssertions(
+        namespace: MemoryNamespace,
+        model: AssertionSearchRepository.Model,
+        query: List<Float>,
+    ): AssertionSearchRepository.Result = transaction(Connection.TRANSACTION_REPEATABLE_READ, readOnly = true) { connection ->
+        // Keep the selected search generation valid until the matching evidence has been read.
+        connection.createStatement().use { it.execute("LOCK TABLE ONLY semantic_memory_assertion_search_vectors IN ACCESS SHARE MODE") }
+        val latest = MemorySnapshot.Selection()
+        val snapshot = latest.resolve(namespace) { PostgresSemanticRevisions(connection, namespace).find(latest) }
+        PostgresSemanticAssertionSearch(connection, namespace).search(snapshot, model, query)
+    }
+
+    override suspend fun nextAssertionSearchBatch(
+        namespace: MemoryNamespace,
+        model: AssertionSearchRepository.Model,
+    ): AssertionSearchRepository.Batch? = write(namespace) {
+        PostgresSemanticAssertionSearch(this, namespace).nextBatch(model)
+    }
+
+    override suspend fun publishAssertionSearchBatch(batch: AssertionSearchRepository.Batch, vectors: List<List<Float>>) {
+        write(batch.namespace) { PostgresSemanticAssertionSearch(this, batch.namespace).publish(batch, vectors) }
     }
 
     private suspend fun <T> readSelectedSnapshot(

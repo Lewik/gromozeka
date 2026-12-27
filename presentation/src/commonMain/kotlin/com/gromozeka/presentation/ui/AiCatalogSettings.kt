@@ -48,6 +48,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.gromozeka.domain.model.AiProvider
@@ -381,7 +382,9 @@ private fun RuntimeAssignmentsEditor(
     val translation = LocalTranslation.current
     var showAdvanced by remember { mutableStateOf(false) }
     val (primary, advanced) = AiRuntimeAssignment.Purpose.entries.partition {
-        it.requiresExplicitAssignment || it == AiRuntimeAssignment.Purpose.LIVE_VOICE
+        it.requiresExplicitAssignment ||
+            it == AiRuntimeAssignment.Purpose.LIVE_VOICE ||
+            it == AiRuntimeAssignment.Purpose.MANUAL_MEMORY_EMBEDDINGS
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -435,13 +438,16 @@ private fun RuntimeAssignmentRow(
     }
     val selectedAvailable = selectedConfiguration?.let { selected -> options.any { it.id == selected.id } }
         ?: (directAssignment == null && fallbackLabel != null)
-    val selectedLabel = selectedConfiguration?.displayName
+    fun withConnection(configuration: AiModelConfiguration, label: String): String =
+        draft.connections.firstOrNull { it.id == configuration.connectionId }?.let { "$label · ${it.displayName}" } ?: label
+
+    val selectedLabel = selectedConfiguration?.let { withConnection(it, it.displayName) }
         ?.let { if (selectedAvailable) it else translation.text("ai.runtime.unavailable_model", "name" to it) }
         ?: fallbackLabel
         ?: translation.text("ai.runtime.not_configured")
 
     Card(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().testTag("ai-runtime-assignment:${purpose.name}"),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
     ) {
         Column(
@@ -465,7 +471,10 @@ private fun RuntimeAssignmentRow(
                         options = buildList {
                             if (fallbackLabel != null) add(null to fallbackLabel)
                             else if (!purpose.requiresExplicitAssignment) add(null to translation.text("ai.runtime.not_configured"))
-                            options.forEach { add(it.id to "${it.displayName} · ${it.providerModelId}") }
+                            options.forEach { model ->
+                                val label = listOf(model.displayName, model.providerModelId).distinct().joinToString(" · ")
+                                add(model.id to withConnection(model, label))
+                            }
                         },
                         onSelect = { modelId ->
                             val assignments = draft.runtimeAssignments.filterNot { it.purpose == purpose } +

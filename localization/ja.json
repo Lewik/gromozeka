@@ -379,6 +379,8 @@
     "ai.runtime.purpose.agent_skill_analysis.label": "エージェントスキル解析",
     "ai.runtime.purpose.default_chat.description": "エージェントが上書きしない限り、新しく作成したエージェントと通常のチャットに使用する既定のモデルです。",
     "ai.runtime.purpose.default_chat.label": "既定のチャット",
+    "ai.runtime.purpose.manual_memory_embeddings.description": "選択した接続に保存済みの引用と検索クエリが送られ、埋め込みが生成されます。モデルを選ばない場合は意味検索が無効になります。",
+    "ai.runtime.purpose.manual_memory_embeddings.label": "手動メモリ / アサーション検索",
     "ai.runtime.purpose.memory_embeddings.description": "ベクトルインデックスとメモリの意味検索に使用する埋め込みモデルです。",
     "ai.runtime.purpose.memory_embeddings.label": "メモリの埋め込み",
     "ai.runtime.purpose.memory_maintenance.description": "統合、修復、エンティティの保守、保存期間に関する処理を行います。",

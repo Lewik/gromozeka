@@ -4,6 +4,7 @@ import com.gromozeka.application.service.ConversationArtifactApplicationService
 import com.gromozeka.application.service.memory.MEMORY_ASSERTION_CHANGE_TOOL_NAME
 import com.gromozeka.application.service.memory.MEMORY_ASSERTION_LIST_TOOL_NAME
 import com.gromozeka.application.service.memory.MEMORY_ASSERTION_RECORD_TOOL_NAME
+import com.gromozeka.application.service.memory.MEMORY_ASSERTION_SEARCH_TOOL_NAME
 import com.gromozeka.application.service.memory.MEMORY_ENTITY_CREATE_TOOL_NAME
 import com.gromozeka.application.service.memory.MEMORY_ENTITY_GET_TOOL_NAME
 import com.gromozeka.application.service.memory.MEMORY_ENTITY_RENAME_TOOL_NAME
@@ -14,22 +15,34 @@ import com.gromozeka.domain.model.Conversation.Message.ContentItem
 import com.gromozeka.domain.model.Project
 import com.gromozeka.domain.model.Settings
 import com.gromozeka.domain.model.User
+import com.gromozeka.domain.model.ai.AiCatalog
+import com.gromozeka.domain.model.ai.AiConnection
+import com.gromozeka.domain.model.ai.AiRuntimeAssignment
+import com.gromozeka.domain.model.ai.resolveEmbeddingDimensions
 import com.gromozeka.domain.model.memory.MemoryNamespace
 import com.gromozeka.domain.model.memory.semantic.AssertionRepository
+import com.gromozeka.domain.model.memory.semantic.AssertionSearchRepository
 import com.gromozeka.domain.model.memory.semantic.Entity
 import com.gromozeka.domain.model.memory.semantic.MemorySnapshot
 import com.gromozeka.domain.model.safeToolOutputText
 import com.gromozeka.domain.repository.NamedSecretRepository
 import com.gromozeka.domain.repository.ProjectRepository
+import com.gromozeka.domain.service.AiEmbeddingRequest
+import com.gromozeka.domain.service.AiEmbeddingResponse
+import com.gromozeka.domain.service.AiEmbeddingVector
 import com.gromozeka.domain.service.AuthenticationService
+import com.gromozeka.domain.service.DirectAiEmbeddingProvider
 import com.gromozeka.domain.service.ConversationDomainService
 import com.gromozeka.domain.service.FirstUserBootstrapToken
 import com.gromozeka.domain.service.ProjectAccessService
+import com.gromozeka.domain.service.ResolvedAiRuntime
 import com.gromozeka.server.testsupport.app.ServerTestHarness
 import java.sql.DriverManager
 import java.util.UUID
 import kotlin.test.*
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.*
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable
 import org.mockito.Mockito
@@ -621,6 +634,83 @@ class PostgresSemanticMemoryMcpTest {
         assertEquals(quote, retained.quote)
     }
 
+    @Test
+    fun `MCP Assertion search is disabled without a manual memory model assignment`() = withGateway { api, _, _ ->
+        val response = api.rawCall(MEMORY_ASSERTION_SEARCH_TOOL_NAME, """{"query":"parallel writes"}""")
+        assertNull(response["result"])
+        assertNotNull(response["error"]?.jsonObject)
+    }
+
+    @Test
+    fun `MCP Assertion search reads the background index and returns exact evidence on one revision`() = withGateway(
+        additionalSources = listOf(AssertionSearchTestConfiguration::class.java),
+        aiCatalogTransform = ::withManualSearchEmbeddings,
+        cassetteMode = "off",
+    ) { api, context, _ ->
+        val atlas = api.createEntity("Atlas")
+        val postgres = api.createEntity("PostgreSQL")
+        val quote = "Atlas uses PostgreSQL for parallel writes."
+        val recorded = api.recordSource(atlas, postgres, quote)
+        val store = context.getBean(AssertionSearchRepository::class.java)
+        val provider = context.getBean(SearchFixtureEmbeddingProvider::class.java)
+        val namespace = MemoryNamespace.forProject(api.project)
+        withTimeout(20_000) {
+            while (!provider.probeIndex(store, namespace).indexComplete) delay(80)
+        }
+        val result = api.success(MEMORY_ASSERTION_SEARCH_TOOL_NAME, """{"query":"parallel writes"}""")
+        assertEquals(recorded["revision"], result["revision"])
+        assertEquals(JsonPrimitive(true), result["index_complete"])
+        assertEquals(listOf(recorded.getValue("evidence")), result.getValue("matches").jsonArray.toList())
+        assertEquals(listOf(quote, "parallel writes"), provider.inputs.toList())
+        val missingProject = api.rawCall(MEMORY_ASSERTION_SEARCH_TOOL_NAME,
+            """{"query":"parallel writes"}""", includeProjectContext = false)
+        assertTrue(missingProject["error"] != null ||
+            missingProject["result"]?.jsonObject?.get("isError")?.jsonPrimitive?.boolean == true)
+        assertEquals(listOf(quote, "parallel writes"), provider.inputs.toList())
+    }
+
+    private fun withManualSearchEmbeddings(catalog: AiCatalog): AiCatalog {
+        val enabled = ServerTestHarness.openAiSubscriptionCatalog(catalog, "gpt-5.5")
+        val selection = requireNotNull(enabled.runtimeSelectionFor(AiRuntimeAssignment.Purpose.MEMORY_EMBEDDINGS))
+        return enabled.copy(
+            connections = enabled.connections.map { connection ->
+                if (connection is AiConnection.OpenAiApi) connection.copy(baseUrl = "http://127.0.0.1:1") else connection
+            },
+            runtimeAssignments = enabled.runtimeAssignments +
+                AiRuntimeAssignment(AiRuntimeAssignment.Purpose.MANUAL_MEMORY_EMBEDDINGS, selection),
+        )
+    }
+
+    @TestConfiguration(proxyBeanMethods = false)
+    class AssertionSearchTestConfiguration {
+        @Bean
+        @Primary
+        fun searchFixtureEmbeddingProvider(): SearchFixtureEmbeddingProvider = SearchFixtureEmbeddingProvider()
+    }
+
+    class SearchFixtureEmbeddingProvider : DirectAiEmbeddingProvider {
+        val inputs = java.util.concurrent.CopyOnWriteArrayList<String>()
+        private val model = kotlinx.coroutines.CompletableDeferred<AssertionSearchRepository.Model>()
+
+        override suspend fun embed(runtime: ResolvedAiRuntime, request: AiEmbeddingRequest): AiEmbeddingResponse {
+            assertFalse(request.useCache)
+            inputs.addAll(request.inputs)
+            val configuration = runtime.modelConfiguration
+            val dimensions = configuration.resolveEmbeddingDimensions(runtime.modelSpec)
+            model.complete(AssertionSearchRepository.Model(configuration.id.value, runtime.connection.id.value,
+                configuration.providerModelId, dimensions))
+            return AiEmbeddingResponse(configuration.providerModelId, dimensions,
+                request.inputs.mapIndexed { index, _ -> AiEmbeddingVector(index, unitVector(dimensions)) })
+        }
+
+        suspend fun probeIndex(store: AssertionSearchRepository, namespace: MemoryNamespace): AssertionSearchRepository.Result {
+            val current = model.await()
+            return store.searchAssertions(namespace, current, unitVector(current.dimensions))
+        }
+
+        private fun unitVector(dimensions: Int): List<Float> = List(dimensions) { if (it == 0) 1f else 0f }
+    }
+
     @TestConfiguration(proxyBeanMethods = false)
     class UnusedNamedSecretStore {
         @Bean
@@ -630,6 +720,8 @@ class PostgresSemanticMemoryMcpTest {
 
     private fun withGateway(
         additionalSources: List<Class<*>> = emptyList(),
+        aiCatalogTransform: (AiCatalog) -> AiCatalog = { it },
+        cassetteMode: String = "replay-only",
         block: suspend (Caller, ConfigurableApplicationContext, User.Id) -> Unit,
     ) = runBlocking<Unit> {
         val url = requireNotNull(System.getenv("GROMOZEKA_POSTGRES_URL"))
@@ -641,9 +733,13 @@ class PostgresSemanticMemoryMcpTest {
                 additionalSources = additionalSources, systemProperties = mapOf(
                 "gromozeka.postgres.jdbc-url" to url, "gromozeka.postgres.username" to username,
                 "gromozeka.postgres.password" to password, "gromozeka.postgres.schema" to schema,
-                "gromozeka.llm.cassette.mode" to "replay-only",
+                "gromozeka.llm.cassette.mode" to cassetteMode,
             )).use { harness ->
                 val context = harness.context
+                val configuration = context.getBean(com.gromozeka.domain.service.AiConfigurationService::class.java)
+                val baseline = configuration.snapshot
+                val catalog = aiCatalogTransform(baseline.catalog)
+                if (catalog != baseline.catalog) configuration.replaceCatalog(catalog, baseline.revision)
                 val authentication = context.getBean(AuthenticationService::class.java)
                 val session = authentication.createFirstUser(
                     assertNotNull(context.getBean(FirstUserBootstrapToken::class.java).currentToken()),
@@ -664,7 +760,10 @@ class PostgresSemanticMemoryMcpTest {
     }
 
     private class Caller(val http: SpringHttpTestFixture, val token: String, val project: Project.Id) {
-        suspend fun call(name: String, input: String, includeProjectContext: Boolean = true): JsonObject {
+        suspend fun call(name: String, input: String, includeProjectContext: Boolean = true): JsonObject =
+            rawCall(name, input, includeProjectContext).getValue("result").jsonObject
+
+        suspend fun rawCall(name: String, input: String, includeProjectContext: Boolean = true): JsonObject {
             val response = http.perform(post("/mcp").secureTestRequest(token).contentType("application/json")
                 .header("Accept", "application/json, text/event-stream").header("MCP-Protocol-Version", "2025-06-18")
                 .content(buildJsonObject {
@@ -678,7 +777,7 @@ class PostgresSemanticMemoryMcpTest {
                     }
                 }.toString()))
             assertEquals(200, response.status, response.contentAsString)
-            return Json.parseToJsonElement(response.contentAsString).jsonObject.getValue("result").jsonObject
+            return Json.parseToJsonElement(response.contentAsString).jsonObject
         }
 
         suspend fun success(name: String, input: String): JsonObject {

@@ -24,6 +24,7 @@ interface AiEmbeddingCache {
 data class AiEmbeddingRequest(
     val selection: AiRuntimeSelection,
     val inputs: List<String>,
+    val useCache: Boolean = true,
 ) {
     init {
         require(inputs.isNotEmpty()) { "AI embedding request inputs must not be empty" }

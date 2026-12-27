@@ -1729,6 +1729,23 @@ Recording or revising also rejects an active Assertion with the same Source ID,
 exact range, and Frame ID. A rejected revision does not close its target.
 An inactive Assertion does not block a later recording of that passage.
 
+`memory_assertion_search` is a separate entry point for an approximate clue.
+It is disabled until the owner selects a model configuration under **Settings →
+AI → Runtime → Manual memory / Assertion search** and saves the catalog. The
+configuration picks an OpenAI API or OpenAI-compatible connection with an
+embedding model. Select **Not configured** to turn this search off. This is
+separate from the old memory embedding assignment. The chosen provider receives
+the query and saved quote excerpts, not the surrounding Source text.
+
+The background job indexes active quote excerpts in bounded batches, outside
+memory publication transactions. A model change starts a new search index for
+that bank. PostgreSQL ranks at most five candidates from the bank's own HNSW
+partition, then hydrates only those Assertions. Results describe the current
+bank revision and carry `index_complete`; an incomplete index can miss records.
+Search ranks candidates, not facts. Verify the quote and follow Entity IDs at
+the returned revision. Revise, retract, and Undo update active search visibility
+transactionally; historical reads still use the existing snapshot tools.
+
 `memory_assertion_list` finds Assertions that reference an Entity in any role
 on the selected revision. It returns each Assertion once even if more than one
 role references the Entity. The database selects a page by Entity and revision

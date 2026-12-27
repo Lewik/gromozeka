@@ -30,7 +30,7 @@ class GromozekaMcpSemanticMemoryTest {
     fun `only manual semantic memory tools are listed and require a project`() = runBlocking<Unit> {
         val (fixture, _) = fixture()
         val tools = fixture.service.list(fixture.caller)
-        assertEquals(semanticMemoryToolNames, tools.map { it.name }.toSet())
+        assertEquals(semanticMemoryToolNames - MEMORY_ASSERTION_SEARCH_TOOL_NAME, tools.map { it.name }.toSet())
         for (tool in tools) {
             val properties = Json.parseToJsonElement(tool.inputSchema).jsonObject.getValue("properties").jsonObject
             val envelope = properties.getValue("_grz").jsonObject

@@ -16,7 +16,7 @@ data class AiRuntimeAssignment(
         val displayName: String,
         val description: String,
         private val assignmentOptional: Boolean = false,
-        private val requiredConnectionKind: AiConnection.Kind? = null,
+        private val allowedConnectionKinds: Set<AiConnection.Kind> = emptySet(),
     ) {
         DEFAULT_CHAT(
             requiredCapabilities = setOf(AiModelCapability.TEXT_GENERATION),
@@ -153,6 +153,13 @@ data class AiRuntimeAssignment(
             displayName = "Memory embeddings",
             description = "Embedding model used for vector indexes and semantic memory retrieval.",
         ),
+        MANUAL_MEMORY_EMBEDDINGS(
+            requiredCapabilities = setOf(AiModelCapability.EMBEDDINGS),
+            displayName = "Manual memory / Assertion search",
+            description = "Opt in to embedding saved Assertion quotes and search queries for manual memory search.",
+            assignmentOptional = true,
+            allowedConnectionKinds = setOf(AiConnection.Kind.OPENAI_API, AiConnection.Kind.OPENAI_COMPATIBLE),
+        ),
         REALTIME_TRANSCRIPTION(
             requiredCapabilities = setOf(AiModelCapability.REALTIME_TRANSCRIPTION),
             displayName = "Realtime transcription",
@@ -163,7 +170,7 @@ data class AiRuntimeAssignment(
             displayName = "Live voice",
             description = "Voice and screen sharing with Live over an OpenAI API connection.",
             assignmentOptional = true,
-            requiredConnectionKind = AiConnection.Kind.OPENAI_API,
+            allowedConnectionKinds = setOf(AiConnection.Kind.OPENAI_API),
         ),
         TEXT_TRANSLATION(
             requiredCapabilities = setOf(AiModelCapability.TEXT_GENERATION, AiModelCapability.STRUCTURED_OUTPUT),
@@ -214,7 +221,7 @@ data class AiRuntimeAssignment(
             }
 
         fun accepts(connection: AiConnection, spec: AiModelSpec): Boolean =
-            (requiredConnectionKind == null || connection.kind == requiredConnectionKind) &&
+            (allowedConnectionKinds.isEmpty() || connection.kind in allowedConnectionKinds) &&
                 spec.capabilities.containsAll(requiredCapabilities)
 
         val requiresExplicitAssignment: Boolean

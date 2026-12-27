@@ -387,6 +387,8 @@
     "ai.runtime.purpose.agent_skill_analysis.label": "Análisis de habilidades del agente",
     "ai.runtime.purpose.default_chat.description": "Modelo predeterminado para los agentes nuevos y el chat habitual, salvo que un agente tenga otro asignado.",
     "ai.runtime.purpose.default_chat.label": "Chat predeterminado",
+    "ai.runtime.purpose.manual_memory_embeddings.description": "La conexión elegida recibe las citas guardadas y las consultas para crear embeddings. Si no eliges un modelo, la búsqueda semántica queda desactivada.",
+    "ai.runtime.purpose.manual_memory_embeddings.label": "Memoria manual / Búsqueda de afirmaciones",
     "ai.runtime.purpose.memory_embeddings.description": "Modelo de embeddings para índices vectoriales y recuperación semántica de memoria.",
     "ai.runtime.purpose.memory_embeddings.label": "Embeddings de memoria",
     "ai.runtime.purpose.memory_maintenance.description": "Tareas de consolidación, reparación, mantenimiento de entidades y conservación de datos.",
