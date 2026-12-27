@@ -1,17 +1,49 @@
 package com.gromozeka.presentation.ui.viewmodel
 
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.ImageComposeScene
+import androidx.compose.ui.InternalComposeUiApi
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusTarget
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.unit.dp
 import com.gromozeka.domain.model.*
 import com.gromozeka.domain.service.ConversationDomainService
 import com.gromozeka.domain.service.ConversationTabLayoutService
 import com.gromozeka.domain.service.SettingsService
 import com.gromozeka.presentation.services.NoOpAttachmentAcquisitionController
+import com.gromozeka.presentation.services.NoOpPttEventHandler
 import com.gromozeka.presentation.services.NoOpTurnCompletionNotificationSink
 import com.gromozeka.presentation.services.TurnCompletionNotificationService
+import com.gromozeka.presentation.services.UnifiedGestureDetector
 import com.gromozeka.presentation.services.translation.data.Translation
 import com.gromozeka.presentation.ui.ConversationTabSwitcher
+import com.gromozeka.presentation.ui.ConversationTabSwitcherDialog
+import com.gromozeka.presentation.ui.DesktopWindowShortcuts
+import com.gromozeka.presentation.ui.FocusedKeyboardShortcuts
 import com.gromozeka.presentation.ui.conversationTabModifierForOs
+import com.gromozeka.presentation.ui.keyboardShortcutModifiers
+import com.gromozeka.presentation.ui.session.ConversationActivity
+import com.gromozeka.presentation.ui.session.ConversationActivityPresentation
+import com.gromozeka.presentation.ui.session.ConversationIndicatorState
+import com.gromozeka.presentation.ui.session.ConversationPressure
 import java.lang.reflect.Proxy
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -291,6 +323,54 @@ class AppViewModelConversationSyncTest {
     }
 
     @Test
+    fun desktopTabShortcutWorksAfterTheFocusedControlIsRemoved() = runTest {
+        val fixture = Fixture(backgroundScope)
+        fixture.open(fixture.add("one", "project-a"))
+        fixture.open(fixture.add("two", "project-a"))
+        val settings = fixture.app.tabState.value.copy(currentTabIndex = null)
+        DesktopTabShortcutScene(settings, backgroundScope).use { window ->
+            window.draw()
+            assertTrue(window.mainHasFocus)
+            window.key(Key.CtrlLeft, KeyEventType.KeyDown)
+            window.pressTab()
+            val selected = checkNotNull(window.highlighted)
+            assertTrue(window.key(Key.CtrlLeft, KeyEventType.KeyUp, control = false))
+            window.draw()
+            assertEquals(selected, window.current)
+            assertFalse(window.mainHasFocus, "Switching must detach the focused control without blurring the window")
+
+            window.key(Key.CtrlLeft, KeyEventType.KeyDown)
+            window.pressTab()
+            val other = settings.tabs.single { it.conversationId != selected }.conversationId
+            assertEquals(other, window.highlighted)
+        }
+    }
+
+    @Test
+    fun desktopTabShortcutReopensBeforeTheOldDialogLayerCloses() = runTest {
+        val fixture = Fixture(backgroundScope)
+        val previous = fixture.add("one", "project-a").also { fixture.open(it) }
+        fixture.open(fixture.add("two", "project-a"))
+        DesktopTabShortcutScene(fixture.app.tabState.value, backgroundScope).use { window ->
+            window.draw()
+            window.key(Key.CtrlLeft, KeyEventType.KeyDown)
+            window.pressTab()
+            window.draw(frames = 16)
+            assertEquals(2, window.layers)
+            assertTrue(window.key(Key.Escape, KeyEventType.KeyDown))
+            assertTrue(window.key(Key.Escape, KeyEventType.KeyUp))
+            assertNull(window.highlighted)
+            window.draw()
+            assertEquals(2, window.layers, "The closing dialog layer must still be attached")
+
+            window.pressTab()
+            assertEquals(previous.id, window.highlighted)
+            assertTrue(window.key(Key.CtrlLeft, KeyEventType.KeyUp, control = false))
+            assertEquals(previous.id, window.current)
+        }
+    }
+
+    @Test
     fun lateMoveResponseCannotRollBackANewerLayoutOrPublishTheWrongCurrentTab() = runTest {
         val fixture = Fixture(backgroundScope)
         val first = fixture.add("one", "project-a")
@@ -527,6 +607,82 @@ class AppViewModelConversationSyncTest {
         val fullSelection: Boolean,
         val strategy: SquashType,
     )
+
+    @OptIn(ExperimentalComposeUiApi::class, InternalComposeUiApi::class)
+    private class DesktopTabShortcutScene(initialTabs: AppTabsState, scope: CoroutineScope) : AutoCloseable {
+        private var tabs by mutableStateOf(initialTabs)
+        private val shortcuts = DesktopWindowShortcuts(KeyboardShortcutModifier.CONTROL)
+        private val switcher = checkNotNull(shortcuts.tabSwitcher)
+        private val rootFocus = FocusRequester()
+        private val childFocus = FocusRequester()
+        private val scene = ImageComposeScene(width = 640, height = 480)
+        private var frameTime = 0L
+        var mainHasFocus = false
+            private set
+        val layers: Int get() = scene.semanticsOwners.size
+        val highlighted: Conversation.Id? get() = switcher.selection(tabs)?.highlighted
+        val current: Conversation.Id? get() = tabs.currentTab?.conversationId
+
+        init {
+            val focused = FocusedKeyboardShortcuts(
+                KeyboardShortcutSettings(), false, true, UnifiedGestureDetector(NoOpPttEventHandler, scope), {},
+            )
+            val idle = ConversationActivityPresentation(
+                ConversationIndicatorState(ConversationActivity.READY, ConversationPressure.NORMAL, false, false, emptySet()),
+                "Ready", false, null,
+            )
+            val activities = initialTabs.tabs.associate { it.conversationId to idle }
+            shortcuts.attach(focused = { focused }, switcher = { event ->
+                switcher.handleKey(event.key, event.type, event.keyboardShortcutModifiers(), tabs,
+                    enabled = true, reserved = emptySet(), select = ::select)
+            }, reportUserInteraction = {})
+            scene.setContent {
+                MaterialTheme {
+                    Box(Modifier.fillMaxSize().onPreviewKeyEvent(shortcuts::onMainPreviewKey)
+                        .focusRequester(rootFocus).onFocusChanged { mainHasFocus = it.hasFocus }.focusTarget()) {
+                        if (tabs.currentTab == null) {
+                            Box(Modifier.size(48.dp).focusRequester(childFocus).focusable())
+                        }
+                    }
+                    LaunchedEffect(Unit) {
+                        check((if (tabs.currentTab == null) childFocus else rootFocus).requestFocus())
+                    }
+                    switcher.selection(tabs)?.let { selection ->
+                        ConversationTabSwitcherDialog(selection, emptyMap(), activities,
+                            onSelect = { switcher.choose(it, tabs, ::select) }, onCancel = switcher::cancel,
+                            onPreviewKey = null)
+                    }
+                }
+            }
+        }
+
+        private fun select(id: Conversation.Id, previous: Conversation.Id?) {
+            check(current == previous)
+            val index = tabs.tabs.indexOfFirst { it.conversationId == id }
+            check(index >= 0)
+            tabs = tabs.copy(currentTabIndex = index)
+        }
+
+        fun draw(frames: Int = 1) = repeat(frames) { scene.render(++frameTime * 16_000_000).close() }
+
+        fun pressTab() {
+            val consumed = key(Key.Tab, KeyEventType.KeyDown)
+            assertTrue(highlighted != null, "A fresh Ctrl+Tab must open the switcher")
+            assertTrue(consumed)
+            assertTrue(key(Key.Tab, KeyEventType.KeyUp))
+        }
+
+        fun key(key: Key, type: KeyEventType, control: Boolean = true): Boolean {
+            val event = KeyEvent(key, type, isCtrlPressed = control)
+            val afterDispatch = mutableListOf<() -> Unit>()
+            // Model the Window preview, then let the real Compose scene choose the focused layer.
+            val consumed = shortcuts.onWindowPreviewKey(event) { afterDispatch += it } || scene.sendKeyEvent(event)
+            afterDispatch.forEach { it() }
+            return consumed
+        }
+
+        override fun close() = scene.close()
+    }
 
     private class Fixture(scope: CoroutineScope) {
         private val records = mutableMapOf<String, Conversation>()
