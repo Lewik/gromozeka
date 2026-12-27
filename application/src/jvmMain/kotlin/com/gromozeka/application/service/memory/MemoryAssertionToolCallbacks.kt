@@ -336,8 +336,6 @@ private val frameRoleValueSchema = buildJsonObject {
         add(objectSchema("integer", description = "Literal signed 64-bit integer.") {
             putJsonObject("integer") {
                 put("type", "integer")
-                put("minimum", Long.MIN_VALUE)
-                put("maximum", Long.MAX_VALUE)
             }
         })
     }
