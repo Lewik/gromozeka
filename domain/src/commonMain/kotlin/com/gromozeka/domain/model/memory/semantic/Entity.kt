@@ -27,25 +27,6 @@ data class Entity(
         }
     }
 
-    /** Lookup and display metadata, not assertions about the referent. */
-    @Serializable
-    data class Version(
-        val namespace: MemoryNamespace,
-        val entityId: Id,
-        val canonicalName: String,
-        val aliases: Set<String>,
-        val fromRevision: Long,
-        val toRevision: Long? = null,
-    ) {
-        init {
-            require(namespace.value.isNotBlank()) { "Entity version namespace must not be blank" }
-            require(fromRevision > 0 && (toRevision == null || toRevision > fromRevision)) {
-                "Entity version must have a nonempty visibility interval"
-            }
-            requireValidNames(canonicalName, aliases)
-        }
-    }
-
     /** State visible at a selected revision. It does not expose a later replacement. */
     data class State(
         val entity: Entity,

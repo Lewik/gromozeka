@@ -8,7 +8,6 @@ import com.gromozeka.application.service.ParallelToolExecutor
 import com.gromozeka.application.service.memory.*
 import com.gromozeka.application.service.memory.semantic.AssertionApplicationService
 import com.gromozeka.application.service.memory.semantic.EntityApplicationService
-import com.gromozeka.application.service.memory.semantic.MemoryRevisionService
 import com.gromozeka.application.service.memory.semantic.MemoryRevisionUndoService
 import com.gromozeka.domain.model.AuthenticatedUser
 import com.gromozeka.domain.model.ProjectPermission
@@ -258,9 +257,8 @@ class GromozekaMcpSemanticMemoryTest {
         var callbacks = emptyList<AiToolCallback>()
         val fixture = UnifiedMcpTestFixture(object : AiToolProvider { override fun getTools() = callbacks }).initialize()
         val repository = UnifiedMcpTestFixture.mock<EntityRepository>()
-        val revisions = MemoryRevisionService { _, _ -> null }
-        val service = EntityApplicationService(repository, revisions, fixture.projects)
-        val assertionService = AssertionApplicationService(assertions, revisions, fixture.projects)
+        val service = EntityApplicationService(repository, fixture.projects)
+        val assertionService = AssertionApplicationService(assertions, fixture.projects)
         callbacks = listOf(MemoryEntityCreateToolCallback(service), MemoryEntityGetToolCallback(service),
             MemoryEntitySearchToolCallback(service), MemoryEntityRenameToolCallback(service),
             MemoryAssertionRecordToolCallback(assertionService), MemoryAssertionChangeToolCallback(assertionService),

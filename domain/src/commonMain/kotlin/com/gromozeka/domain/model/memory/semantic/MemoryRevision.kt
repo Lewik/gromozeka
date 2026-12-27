@@ -39,11 +39,14 @@ data class MemorySnapshot(val namespace: MemoryNamespace, val revision: Long) {
             require(revision == null || revision >= 0) { "Memory revision must not be negative" }
             require(revision == null || knownAt == null) { "Use either revision or known_at, not both" }
         }
-    }
-}
 
-fun interface MemoryRevisionRepository {
-    suspend fun findRevision(namespace: MemoryNamespace, selection: MemorySnapshot.Selection): MemoryRevision?
+        inline fun resolve(namespace: MemoryNamespace, findRevision: () -> MemoryRevision?): MemorySnapshot {
+            if (revision == 0L) return MemorySnapshot(namespace, 0)
+            val selected = findRevision()
+            require(revision == null || selected != null) { "Memory revision does not exist in this bank" }
+            return MemorySnapshot(namespace, selected?.number ?: 0)
+        }
+    }
 }
 
 fun interface MemoryRevisionUndoRepository {

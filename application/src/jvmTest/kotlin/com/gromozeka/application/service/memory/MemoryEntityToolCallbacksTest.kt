@@ -3,7 +3,6 @@ package com.gromozeka.application.service.memory
 import com.gromozeka.application.service.ConversationArtifactApplicationService.Companion.MAX_TOOL_PREVIEW_CHARACTERS
 import com.gromozeka.application.service.isAvailableForConversation
 import com.gromozeka.application.service.memory.semantic.EntityApplicationService
-import com.gromozeka.application.service.memory.semantic.MemoryRevisionService
 import com.gromozeka.domain.model.AgentDefinition
 import com.gromozeka.domain.model.Project
 import com.gromozeka.domain.model.ProjectPermission
@@ -31,14 +30,14 @@ class MemoryEntityToolCallbacksTest {
     private val requestedRevisions = mutableListOf<MemorySnapshot.Selection>()
     private val projects = Mockito.mock(ProjectAccessService::class.java)
     private val repository = RecordingRepository()
-    private val service = EntityApplicationService(entities = repository, projects = projects,
-        revisions = MemoryRevisionService { bank, selection ->
-            assertEquals(namespace, bank)
-            requestedRevisions += selection
-            version.takeIf { (selection.revision == null || selection.revision == it.number) &&
-                (selection.knownAt == null || it.recordedAt <= checkNotNull(selection.knownAt)) }
-        },
-    )
+    private val service = EntityApplicationService(entities = repository, projects = projects)
+
+    private fun findRevision(bank: MemoryNamespace, selection: MemorySnapshot.Selection): MemoryRevision? {
+        assertEquals(namespace, bank)
+        requestedRevisions += selection
+        return version.takeIf { (selection.revision == null || selection.revision == it.number) &&
+            (selection.knownAt == null || it.recordedAt <= checkNotNull(selection.knownAt)) }
+    }
     private val context = ToolExecutionContext(mapOf(
         TOOL_CONTEXT_USER_ID to user.value,
         TOOL_CONTEXT_PROJECT_ID to project.value,
@@ -76,11 +75,11 @@ class MemoryEntityToolCallbacksTest {
     }
 
     @Test
-    fun `historical get and lexical search return the selected bank revision`() = runBlocking<Unit> {
+    fun `historical get and exact search return the selected bank revision`() = runBlocking<Unit> {
         val get = MemoryEntityGetToolCallback(service).callResult("""{"entity_id":"${id.value}","known_at":"$recordedAt"}""", context).json()
         val search = MemoryEntitySearchToolCallback(service).callResult("""{"query":"  Atlas   Lab ","revision":2}""", context).json()
         assertEquals(listOf(MemorySnapshot.Selection(knownAt = recordedAt), MemorySnapshot.Selection(revision = 2)), requestedRevisions)
-        assertEquals(listOf(MemorySnapshot(namespace, 2) to id.value, MemorySnapshot(namespace, 2) to "Atlas Lab"), repository.reads)
+        assertEquals(listOf(MemorySnapshot(namespace, 2) to id.value, MemorySnapshot(namespace, 2) to "atlas lab"), repository.reads)
         assertEquals(JsonPrimitive(2), get["revision"])
         assertEquals(JsonPrimitive(2), search["revision"])
         assertFalse("to_revision" in get.getValue("entity").jsonObject)
@@ -88,7 +87,7 @@ class MemoryEntityToolCallbacksTest {
         val match = search.getValue("matches").jsonArray.single().jsonObject
         assertEquals(JsonPrimitive("exact_alias"), match["match"])
         assertEquals(buildJsonObject { put("id", id.value); put("canonical_name", "Atlas") }, match["entity"])
-        assertFalse("truncated_by_size" in search)
+        assertEquals(JsonPrimitive(false), search["has_more"])
         Mockito.verify(projects, Mockito.times(2)).requirePermission(user, project, ProjectPermission.READ)
     }
 
@@ -153,13 +152,12 @@ class MemoryEntityToolCallbacksTest {
     }
 
     @Test
-    fun `compact matches fit Runtime after escaping and keep the ranked prefix`() = runBlocking<Unit> {
+    fun `compact exact matches fit Runtime after escaping and keep the first candidates`() = runBlocking<Unit> {
         val hits = (1..100).map { index ->
             val label = "Atlas $index"
             val entityId = Entity.Id("entity:atlas-$index")
             val name = label + "\u0080".repeat(Entity.MAX_ENTITY_NAME_LENGTH - label.length)
-            EntitySearchHit(Entity.State(Entity(namespace, entityId, 1), name, setOf(label), 1, recordedAt),
-                EntitySearchHit.Match.PREFIX)
+            EntitySearchHit(entityId, name, EntitySearchHit.Match.EXACT_ALIAS)
         }
         repository.searchHits = hits
         val result = MemoryEntitySearchToolCallback(service).callResult("""{"query":"Atlas","limit":100}""", context)
@@ -167,12 +165,12 @@ class MemoryEntityToolCallbacksTest {
         val preview = result.renderText().safeToolOutputText()
         assertTrue(preview.length <= MAX_TOOL_PREVIEW_CHARACTERS, "Too large for a complete Runtime preview")
         assertEquals(output, Json.parseToJsonElement(preview))
-        assertEquals(JsonPrimitive(true), output["truncated_by_size"])
+        assertEquals(JsonPrimitive(true), output["has_more"])
         val matches = output.getValue("matches").jsonArray
         assertTrue(matches.size in 1 until hits.size)
         assertEquals(JsonPrimitive(matches.size), output["count"])
         val entities = matches.map { it.jsonObject.getValue("entity").jsonObject }
-        assertEquals(hits.take(matches.size).map { JsonPrimitive(it.entity.entity.id.value) }, entities.map { it["id"] })
+        assertEquals(hits.take(matches.size).map { JsonPrimitive(it.entityId.value) }, entities.map { it["id"] })
         assertTrue(entities.all { it.keys == setOf("id", "canonical_name") })
     }
 
@@ -181,7 +179,7 @@ class MemoryEntityToolCallbacksTest {
     private inner class RecordingRepository : EntityRepository {
         val writes = mutableListOf<Pair<MemoryNamespace, MemoryRevision.Actor>>()
         val reads = mutableListOf<Pair<MemorySnapshot, String>>()
-        var searchHits = listOf(EntitySearchHit(state, EntitySearchHit.Match.EXACT_ALIAS))
+        var searchHits = listOf(EntitySearchHit(id, "Atlas", EntitySearchHit.Match.EXACT_ALIAS))
 
         override suspend fun create(namespace: MemoryNamespace, id: Entity.Id, canonicalName: String, aliases: Set<String>,
             actor: MemoryRevision.Actor): EntityRepository.WriteResult {
@@ -197,14 +195,17 @@ class MemoryEntityToolCallbacksTest {
                 Entity.State(Entity(namespace, id, 1), canonicalName, emptySet(), 3, recordedAt), changed = true)
         }
 
-        override suspend fun find(snapshot: MemorySnapshot, id: Entity.Id): Entity.State? {
+        override suspend fun find(namespace: MemoryNamespace, selection: MemorySnapshot.Selection, id: Entity.Id): EntityRepository.FindResult {
+            val snapshot = selection.resolve(namespace) { findRevision(namespace, selection) }
             reads += snapshot to id.value
-            return state.takeIf { snapshot.revision > 0 }
+            return EntityRepository.FindResult(snapshot, state.takeIf { snapshot.revision > 0 })
         }
 
-        override suspend fun search(snapshot: MemorySnapshot, query: String, limit: Int): List<EntitySearchHit> {
-            reads += snapshot to query
-            return searchHits.take(limit)
+        override suspend fun search(namespace: MemoryNamespace, selection: MemorySnapshot.Selection, nameKey: String,
+            limit: Int): EntityRepository.SearchResult {
+            val snapshot = selection.resolve(namespace) { findRevision(namespace, selection) }
+            reads += snapshot to nameKey
+            return EntityRepository.SearchResult(snapshot, if (snapshot.revision == 0L) emptyList() else searchHits.take(limit))
         }
 
         private val state get() = Entity.State(Entity(namespace, id, 1), "Atlas", setOf("Atlas Lab"), 1, recordedAt)

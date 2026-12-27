@@ -23,13 +23,16 @@ interface AssertionRepository {
         validateEvidence: (Assertion.Evidence) -> Unit = {},
     ): ChangeResult
 
-    /** Active Assertions whose Frames use this Entity, newest first. [after] is exclusive. */
+    /** Active Assertions for this Entity on one selected snapshot, newest first. [after] is exclusive. */
     suspend fun list(
-        snapshot: MemorySnapshot,
+        namespace: MemoryNamespace,
+        selection: MemorySnapshot.Selection,
         entityId: Entity.Id,
         limit: Int,
         after: Position? = null,
-    ): List<Assertion.Evidence>
+    ): ListResult
+
+    data class ListResult(val snapshot: MemorySnapshot, val assertions: List<Assertion.Evidence>)
 
     data class Position(val revision: Long, val assertionId: Assertion.Id) {
         init { require(revision > 0) { "Assertion cursor position needs a published revision" } }

@@ -13,13 +13,18 @@ internal class PostgresSemanticRevisions(private val connection: Connection, pri
         val condition = when {
             selection.revision != null -> "AND r.number = ?"
             selection.knownAt != null -> "AND r.recorded_at <= ? AND (u.undone_at IS NULL OR u.undone_at > ?)"
-            else -> "AND u.revision IS NULL"
+            else -> "AND u.undone_at IS NULL"
         }
         val order = if (selection.knownAt == null) "r.number DESC" else "r.recorded_at DESC, r.number DESC"
         return connection.prepareStatement("""
             SELECT r.number, r.recorded_at, r.actor_user_id, r.agent_definition_id, u.undone_at
             FROM semantic_memory_revisions r
-            LEFT JOIN semantic_memory_revision_undos u ON u.namespace = r.namespace AND u.revision = r.number
+            -- Seek by revision rather than scanning the bank by undone_at. Only an exact match counts.
+            LEFT JOIN LATERAL (
+                SELECT revision, undone_at FROM semantic_memory_revision_undos
+                WHERE namespace = r.namespace AND revision <= r.number
+                ORDER BY revision DESC LIMIT 1
+            ) u ON u.revision = r.number
             WHERE r.namespace = ? $condition
             ORDER BY $order LIMIT 1
         """.trimIndent()).use { statement ->

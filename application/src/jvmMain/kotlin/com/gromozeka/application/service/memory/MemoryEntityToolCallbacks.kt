@@ -3,7 +3,7 @@ package com.gromozeka.application.service.memory
 import com.gromozeka.application.service.memory.semantic.EntityApplicationService
 import com.gromozeka.application.service.memory.semantic.SemanticMemoryCaller
 import com.gromozeka.domain.model.memory.semantic.Entity
-import com.gromozeka.domain.model.memory.semantic.EntitySearchHit
+import com.gromozeka.domain.model.memory.semantic.EntityRepository
 import com.gromozeka.domain.model.memory.semantic.MemorySnapshot
 import com.gromozeka.domain.tool.AiToolAnnotations
 import com.gromozeka.domain.tool.AiToolDefinition
@@ -77,9 +77,9 @@ class MemoryEntityGetToolCallback(private val entities: EntityApplicationService
         val input = entityToolInput(toolInput, "entity_id", "revision", "known_at")
         val result = entities.find(caller, Entity.Id(input.requiredText("entity_id")), input.snapshotSelection())
         return buildJsonObject {
-            put("status", if (result.value == null) "not_found" else "found")
+            put("status", if (result.entity == null) "not_found" else "found")
             put("revision", result.snapshot.revision)
-            result.value?.let { put("entity", it.toToolJson()) }
+            result.entity?.let { put("entity", it.toToolJson()) }
         }
     }
 }
@@ -88,9 +88,9 @@ class MemoryEntityGetToolCallback(private val entities: EntityApplicationService
 class MemoryEntitySearchToolCallback(private val entities: EntityApplicationService) : SemanticMemoryToolCallback() {
     override val definition = AiToolDefinition(
         name = MEMORY_ENTITY_SEARCH_TOOL_NAME,
-        description = "Search Entity names and aliases in one snapshot of the selected project's semantic memory. Results contain IDs, canonical names, and match kinds. Use memory_entity_get at the returned revision for aliases. If truncated_by_size is true, narrow the query. Matches are lexical, not evidence of identical referents. Use revision or known_at, or omit both for the latest snapshot.",
+        description = "Find Entities by an exact canonical name or alias in one snapshot of the selected project. Matching ignores case and repeated whitespace. Returns IDs, canonical names, and match kinds, with canonical matches first. An alias can match more than one Entity. If has_more is true, try a more specific name. Use memory_entity_get at the returned revision for aliases. Use revision or known_at, or omit both for the latest snapshot.",
         inputSchema = semanticMemoryToolSchema(listOf("query"), snapshot = true) {
-            put("query", semanticMemoryStringSchema(Entity.MAX_ENTITY_NAME_LENGTH, "Name or alias search text."))
+            put("query", semanticMemoryStringSchema(Entity.MAX_ENTITY_NAME_LENGTH, "Full canonical name or alias."))
             putJsonObject("limit") {
                 put("type", "integer")
                 put("minimum", 1)
@@ -104,8 +104,9 @@ class MemoryEntitySearchToolCallback(private val entities: EntityApplicationServ
     override suspend fun invoke(toolInput: String, caller: SemanticMemoryCaller): JsonObject {
         val input = entityToolInput(toolInput, "query", "limit", "revision", "known_at")
         val query = input.requiredText("query")
-        val result = entities.search(caller, query, input.searchLimit(), input.snapshotSelection())
-        return result.toSearchToolJson(query)
+        val limit = input.searchLimit()
+        val result = entities.search(caller, query, limit, input.snapshotSelection())
+        return result.toSearchToolJson(query, limit)
     }
 }
 
@@ -145,32 +146,32 @@ private fun JsonObject.searchLimit(): Int = this["limit"]?.let {
 
 private fun JsonElement.unquotedPrimitive(): JsonPrimitive? = (this as? JsonPrimitive)?.takeUnless { it.isString }
 
-private fun EntityApplicationService.Read<List<EntitySearchHit>>.toSearchToolJson(query: String): JsonObject {
+private fun EntityRepository.SearchResult.toSearchToolJson(query: String, limit: Int): JsonObject {
     val revision = snapshot.revision
-    if (value.isEmpty()) return entitySearchJson(query, revision, emptyList(), truncatedBySize = false)
-    val matches = mutableListOf<JsonObject>()
-    var bounded: JsonObject? = null
-    for ((index, hit) in value.withIndex()) {
-        matches.add(buildJsonObject {
+    if (matches.isEmpty()) return entitySearchJson(query, revision, emptyList(), hasMore = false)
+    val page = mutableListOf<JsonObject>()
+    var accepted: JsonObject? = null
+    for ((index, hit) in matches.take(limit).withIndex()) {
+        page.add(buildJsonObject {
             put("match", hit.match.name.lowercase())
             putJsonObject("entity") {
-                put("id", hit.entity.entity.id.value)
-                put("canonical_name", hit.entity.canonicalName)
+                put("id", hit.entityId.value)
+                put("canonical_name", hit.canonicalName)
             }
         })
-        val candidate = entitySearchJson(query, revision, matches.toList(), truncatedBySize = index + 1 < value.size)
+        val candidate = entitySearchJson(query, revision, page.toList(), hasMore = index + 1 < matches.size)
         if (!candidate.fitsToolPreview()) break
-        bounded = candidate
+        accepted = candidate
     }
-    return checkNotNull(bounded) { "A compact Entity match must fit the tool preview" }
+    return checkNotNull(accepted) { "A compact Entity match must fit the tool preview" }
 }
 
-private fun entitySearchJson(query: String, revision: Long, matches: List<JsonObject>, truncatedBySize: Boolean) = buildJsonObject {
+private fun entitySearchJson(query: String, revision: Long, matches: List<JsonObject>, hasMore: Boolean) = buildJsonObject {
     put("query", query)
     put("revision", revision)
     put("count", matches.size)
     put("matches", JsonArray(matches))
-    if (truncatedBySize) put("truncated_by_size", true)
+    put("has_more", hasMore)
 }
 
 private fun Entity.State.toToolJson() = buildJsonObject {

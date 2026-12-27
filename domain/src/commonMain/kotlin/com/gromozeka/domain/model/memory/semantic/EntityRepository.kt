@@ -20,18 +20,17 @@ interface EntityRepository {
         actor: MemoryRevision.Actor,
     ): WriteResult
 
-    suspend fun find(snapshot: MemorySnapshot, id: Entity.Id): Entity.State?
+    /** Select the bank snapshot and read the Entity from that same database view. */
+    suspend fun find(namespace: MemoryNamespace, selection: MemorySnapshot.Selection, id: Entity.Id): FindResult
 
-    suspend fun search(snapshot: MemorySnapshot, query: String, limit: Int): List<EntitySearchHit>
+    /** Match a normalized name key exactly on one bank snapshot. */
+    suspend fun search(namespace: MemoryNamespace, selection: MemorySnapshot.Selection, nameKey: String, limit: Int): SearchResult
 
+    data class FindResult(val snapshot: MemorySnapshot, val entity: Entity.State?)
+    data class SearchResult(val snapshot: MemorySnapshot, val matches: List<EntitySearchHit>)
     data class WriteResult(val snapshot: MemorySnapshot, val entity: Entity.State, val changed: Boolean)
 }
 
-data class EntitySearchHit(val entity: Entity.State, val match: Match) {
-    enum class Match {
-        EXACT_CANONICAL_NAME,
-        EXACT_ALIAS,
-        PREFIX,
-        SUBSTRING,
-    }
+data class EntitySearchHit(val entityId: Entity.Id, val canonicalName: String, val match: Match) {
+    enum class Match { EXACT_CANONICAL_NAME, EXACT_ALIAS }
 }

@@ -37,7 +37,13 @@ data class Assertion(
         }
     }
 
-    data class Evidence(val assertion: Assertion, val frame: Frame, val definition: FrameDefinition, val source: Source) {
+    data class Evidence(
+        val assertion: Assertion,
+        val frame: Frame,
+        val definition: FrameDefinition,
+        val source: Source.Metadata,
+        val quote: String,
+    ) {
         init {
             require(frame.namespace == assertion.namespace && source.namespace == assertion.namespace) { "Assertion crosses memory banks" }
             require(frame.id == assertion.frameId) { "Assertion evidence must use the recorded Frame" }
@@ -45,8 +51,11 @@ data class Assertion(
                 "Assertion evidence cannot come from a future revision"
             }
             frame.requireDefinedRoles(definition)
+            val anchor = assertion.sourceAnchor
+            require(source.id == anchor.sourceId) { "Anchor belongs to a different Source" }
+            require(quote.length == anchor.endOffset - anchor.startOffset && quote.isNotBlank()) {
+                "Source quote must match its UTF-16 range"
+            }
         }
-
-        val quote: String = assertion.sourceAnchor.excerpt(source)
     }
 }

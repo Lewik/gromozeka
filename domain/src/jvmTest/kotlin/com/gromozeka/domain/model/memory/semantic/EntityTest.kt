@@ -11,45 +11,36 @@ class EntityTest {
     private val id = Entity.Id("entity:atlas")
 
     @Test
-    fun `name versions can start on different bank revisions without changing the identity`() {
-        val entity = Entity(namespace, id, createdInRevision = 1)
-        val old = version().copy(toRevision = 3)
-        val current = version(canonicalName = "Atlas Lab").copy(fromRevision = 3)
-
-        assertEquals(entity.id, old.entityId)
-        assertEquals(entity.id, current.entityId)
-        assertEquals(old.toRevision, current.fromRevision)
-    }
-
-    @Test
-    fun `name visibility cannot be empty or reversed`() {
-        assertFailsWith<IllegalArgumentException> { version().copy(fromRevision = 0) }
-        assertFailsWith<IllegalArgumentException> { version().copy(toRevision = 1) }
-        assertFailsWith<IllegalArgumentException> { version().copy(toRevision = 0) }
+    fun `name changes preserve the Entity identity and cannot precede its creation`() {
+        val old = state()
+        val current = old.copy(canonicalName = "Atlas Lab", fromRevision = 3)
+        assertEquals(old.entity, current.entity)
+        assertEquals(3L, current.fromRevision)
+        assertFailsWith<IllegalArgumentException> { old.copy(fromRevision = 0) }
     }
 
     @Test
     fun `rejects aliases that repeat canonical name ignoring case`() {
-        assertFailsWith<IllegalArgumentException> { version(aliases = setOf("ATLAS")) }
+        assertFailsWith<IllegalArgumentException> { state(aliases = setOf("ATLAS")) }
     }
 
     @Test
     fun `rejects duplicate aliases ignoring case`() {
-        assertFailsWith<IllegalArgumentException> { version(aliases = setOf("Atlas Lab", "ATLAS LAB")) }
+        assertFailsWith<IllegalArgumentException> { state(aliases = setOf("Atlas Lab", "ATLAS LAB")) }
     }
 
     @Test
     fun `rejects blank and untrimmed lookup names`() {
-        assertFailsWith<IllegalArgumentException> { version(canonicalName = " ") }
-        assertFailsWith<IllegalArgumentException> { version(canonicalName = " Atlas") }
-        assertFailsWith<IllegalArgumentException> { version(canonicalName = "Atlas  Lab") }
-        assertFailsWith<IllegalArgumentException> { version(aliases = setOf("Lab ")) }
+        assertFailsWith<IllegalArgumentException> { state(canonicalName = " ") }
+        assertFailsWith<IllegalArgumentException> { state(canonicalName = " Atlas") }
+        assertFailsWith<IllegalArgumentException> { state(canonicalName = "Atlas  Lab") }
+        assertFailsWith<IllegalArgumentException> { state(aliases = setOf("Lab ")) }
     }
 
     @Test
     fun `name keys use full default folding without changing the saved label`() {
         val name = "Straße\u00A0ΟΣ\u202F\uD801\uDC00"
-        assertEquals(name, version(canonicalName = name).canonicalName)
+        assertEquals(name, state(canonicalName = name).canonicalName)
         assertEquals("strasse οσ \uD801\uDC28", name.entityNameKey())
         assertEquals("i\u0307pek", "İpek".entityNameKey())
         assertEquals("atlas lab", "\u0085Atlas\u202F\u2009Lab\u3000".entityNameKey())
@@ -62,6 +53,7 @@ class EntityTest {
         assertFailsWith<IllegalArgumentException> { MemorySnapshot.Selection(revision = -1) }
     }
 
-    private fun version(canonicalName: String = "Atlas", aliases: Set<String> = emptySet()) =
-        Entity.Version(namespace, id, canonicalName, aliases, fromRevision = 1)
+    private fun state(canonicalName: String = "Atlas", aliases: Set<String> = emptySet()) =
+        Entity.State(Entity(namespace, id, createdInRevision = 1), canonicalName, aliases, fromRevision = 1,
+            createdAt = Instant.parse("2026-12-24T00:00:00Z"))
 }

@@ -74,6 +74,37 @@ class PostgresSemanticMemoryMcpTest {
     }
 
     @Test
+    fun `list returns exact quotes with UTF-16 offsets for supplementary Unicode characters`() = withGateway { api, _, _ ->
+        val atlas = api.createEntity("Atlas")
+        val firstQuote = "Atlas reports 🧪 results."
+        val secondQuote = "📌 Follow-up: Cafe\u0301 is ready."
+        val content = "📎 Notes: $firstQuote\n" + "🌍 $secondQuote"
+        val first = api.success(MEMORY_ASSERTION_RECORD_TOOL_NAME, """{
+            "source":{"content":${JsonPrimitive(content)}},"anchor":{"quote":${JsonPrimitive(firstQuote)}},
+            "frame":{"definition":{"name":"reports","description":"A component reports a result.","roles":{"component":"The component."}},
+                     "role_values":{"component":[$atlas]}}
+        }""").getValue("evidence").jsonObject
+        val source = first.record("source", "id")
+        val frame = first.record("frame", "id")
+        val start = content.indexOf(secondQuote)
+        val second = api.success(MEMORY_ASSERTION_RECORD_TOOL_NAME, """{
+            "source":{"id":$source},"anchor":{"start_offset":$start,"end_offset":${start + secondQuote.length}},
+            "frame":{"id":$frame}
+        }""").getValue("evidence").jsonObject
+
+        val listed = api.list(atlas)
+        assertEquals(listOf(second, first), listed)
+        for ((evidence, quote) in listOf(first to firstQuote, second to secondQuote)) {
+            assertEquals(JsonPrimitive(quote), evidence["quote"])
+            assertFalse("content" in evidence.getValue("source").jsonObject)
+            val anchor = evidence.getValue("assertion").jsonObject.getValue("source_anchor").jsonObject
+            val offset = content.indexOf(quote)
+            assertEquals(JsonPrimitive(offset), anchor["start_offset"])
+            assertEquals(JsonPrimitive(offset + quote.length), anchor["end_offset"])
+        }
+    }
+
+    @Test
     fun `revision and retraction change one Assertion without changing old snapshots`() = withGateway { api, _, _ ->
         val atlas = api.createEntity("Atlas")
         val postgres = api.createEntity("PostgreSQL")
@@ -172,6 +203,30 @@ class PostgresSemanticMemoryMcpTest {
         assertTrue(api.call(MEMORY_REVISION_UNDO_TOOL_NAME, """{"expected_revision":$revision}""").getValue("isError").jsonPrimitive.boolean)
         assertEquals(later["revision"], api.page(atlas).body["revision"])
         assertEquals(earlier, api.list(atlas, previous))
+    }
+
+    @Test
+    fun `list shows each Assertion once and keeps a fixed cursor across retraction and Undo`() = withGateway { api, _, _ ->
+        val atlas = api.createEntity("Atlas")
+        val first = api.recordSource(atlas, atlas, "Atlas uses its own task runner.").getValue("evidence").jsonObject
+        val frame = first.record("frame", "id")
+        val second = api.recordSource(atlas, atlas, "The guide confirms Atlas runs its own tasks.", frame)
+        val newest = second.getValue("evidence").jsonObject
+        val firstPage = api.success(MEMORY_ASSERTION_LIST_TOOL_NAME, """{"entity_id":$atlas,"limit":1}""")
+        assertEquals(newest, firstPage.getValue("assertions").jsonArray.single().jsonObject)
+        val cursor = firstPage.getValue("next_cursor").jsonObject
+        val retracted = api.success(MEMORY_ASSERTION_CHANGE_TOOL_NAME, """{
+            "assertion_id":${first.record("assertion", "id")},"action":"retract"
+        }""")
+        assertEquals(listOf(newest), api.list(atlas))
+        val pinned = api.page(atlas, cursor).body
+        assertEquals(second["revision"], pinned["revision"])
+        assertEquals(first, pinned.getValue("assertions").jsonArray.single().jsonObject)
+        assertFalse("next_cursor" in pinned)
+
+        api.success(MEMORY_REVISION_UNDO_TOOL_NAME, """{"expected_revision":${retracted.getValue("revision")}}""")
+        assertEquals(listOf(newest, first), api.list(atlas))
+        assertEquals(pinned, api.page(atlas, cursor).body)
     }
 
     @Test
@@ -279,7 +334,7 @@ class PostgresSemanticMemoryMcpTest {
         assertEquals(JsonPrimitive("exact_alias"), hit["match"])
         val match = hit.getValue("entity").jsonObject
         assertEquals(buildJsonObject { put("id", created.record("entity", "id")); put("canonical_name", "Atlas") }, match)
-        assertFalse("truncated_by_size" in search)
+        assertEquals(JsonPrimitive(false), search["has_more"])
 
         val get = api.success(MEMORY_ENTITY_GET_TOOL_NAME, buildJsonObject {
             put("entity_id", match.getValue("id"))
@@ -288,6 +343,25 @@ class PostgresSemanticMemoryMcpTest {
         val returnedAliases = get.getValue("entity").jsonObject.getValue("aliases").jsonArray.map { it.jsonPrimitive.content }
         assertEquals(aliases.sorted(), returnedAliases)
         assertTrue(get.toString().safeToolOutputText().length <= 65_536)
+    }
+
+    @Test
+    fun `MCP matches whole Entity names and reports more exact candidates than fit the limit`() = withGateway { api, _, _ ->
+        api.createEntity("Atlas Service")
+        api.createEntity("Managed Atlas")
+        val noMatch = api.success(MEMORY_ENTITY_SEARCH_TOOL_NAME, """{"query":"atlas"}""")
+        assertEquals(JsonPrimitive(0), noMatch["count"])
+        assertEquals(JsonPrimitive(false), noMatch["has_more"])
+
+        val canonical = api.createEntity("Atlas")
+        val alias = api.success(MEMORY_ENTITY_CREATE_TOOL_NAME, """{"canonical_name":"Orion","aliases":["Atlas"]}""")
+            .record("entity", "id")
+        val first = api.success(MEMORY_ENTITY_SEARCH_TOOL_NAME, """{"query":" ATLAS ","limit":1}""")
+        assertEquals(JsonPrimitive(true), first["has_more"])
+        assertEquals(canonical, first.getValue("matches").jsonArray.single().jsonObject.record("entity", "id"))
+        val both = api.success(MEMORY_ENTITY_SEARCH_TOOL_NAME, """{"query":"Atlas"}""")
+        assertEquals(JsonPrimitive(false), both["has_more"])
+        assertEquals(listOf(canonical, alias), both.getValue("matches").jsonArray.map { it.jsonObject.record("entity", "id") })
     }
 
     @Test
@@ -508,9 +582,11 @@ class PostgresSemanticMemoryMcpTest {
 
         val denied = api.call(MEMORY_ASSERTION_LIST_TOOL_NAME, api.listInput(atlas))
         assertTrue(denied.getValue("isError").jsonPrimitive.boolean, denied.toString())
-        val retained = context.getBean(AssertionRepository::class.java).list(snapshot, Entity.Id(atlas.content), limit = 2).single()
+        val retained = context.getBean(AssertionRepository::class.java).list(snapshot.namespace,
+            MemorySnapshot.Selection(revision = snapshot.revision), Entity.Id(atlas.content), limit = 2).assertions.single()
         assertEquals(evidence.record("assertion", "id").content, retained.assertion.id.value)
-        assertEquals(quote, retained.source.content)
+        assertEquals(evidence.record("source", "id").content, retained.source.id.value)
+        assertEquals(quote, retained.quote)
     }
 
     private fun withGateway(block: suspend (Caller, ConfigurableApplicationContext, User.Id) -> Unit) = runBlocking<Unit> {

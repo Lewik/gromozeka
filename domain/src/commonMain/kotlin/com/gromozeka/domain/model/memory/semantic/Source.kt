@@ -20,6 +20,17 @@ data class Source(
         content.requireMemoryText("Source content", MAX_CONTENT_LENGTH)
     }
 
+    fun metadata(): Metadata = Metadata(namespace, id, locator, observedAt, createdInRevision)
+
+    /** Source identity and provenance without loading the original text. */
+    data class Metadata(
+        val namespace: MemoryNamespace,
+        val id: Id,
+        val locator: Locator?,
+        val observedAt: Instant?,
+        val createdInRevision: Long,
+    )
+
     @Serializable
     @JvmInline
     value class Id(val value: String) {

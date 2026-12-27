@@ -12,7 +12,6 @@ import org.springframework.stereotype.Service
 @Service
 class AssertionApplicationService(
     private val assertions: AssertionRepository,
-    private val revisions: MemoryRevisionService,
     private val projects: ProjectAccessService,
 ) {
     suspend fun record(
@@ -35,7 +34,7 @@ class AssertionApplicationService(
         limit: Int,
         selection: MemorySnapshot.Selection,
         cursor: Cursor?,
-    ): Read {
+    ): AssertionRepository.ListResult {
         val namespace = caller.bank(projects, ProjectPermission.READ)
         require(limit in 1..MAX_LIST_LIMIT) { "Assertion list limit must be between 1 and $MAX_LIST_LIMIT" }
         val selected = if (cursor == null) selection else {
@@ -43,11 +42,8 @@ class AssertionApplicationService(
             require(selection.revision == null && selection.knownAt == null) { "Use cursor without revision or known_at" }
             MemorySnapshot.Selection(revision = cursor.revision)
         }
-        val snapshot = revisions.snapshot(namespace, selected)
-        return Read(snapshot, assertions.list(snapshot, entityId, limit + 1, cursor?.after))
+        return assertions.list(namespace, selected, entityId, limit + 1, cursor?.after)
     }
-
-    data class Read(val snapshot: MemorySnapshot, val assertions: List<Assertion.Evidence>)
 
     data class Cursor(
         val projectId: Project.Id,

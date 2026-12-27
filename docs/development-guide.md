@@ -1763,12 +1763,12 @@ alias. Renaming to the current name does not publish a revision.
 
 A current canonical name lookup key belongs to only one Entity in a bank.
 Aliases can overlap across Entities. An Entity can have up to ten aliases,
-not counting its canonical name. `memory_entity_search` matches both names
-and aliases but only returns each
-match's ID, canonical name, and match kind. Use `memory_entity_get` at the same
-revision to read all aliases. If `truncated_by_size` is true in a search result,
-the result contains only the highest-ranked matches that fit. Refine the query
-for more specific results.
+not counting its canonical name. `memory_entity_search` matches an entire name
+or alias. It does not match prefixes or substrings. It returns each matching
+Entity's ID, canonical name, and match kind, with canonical matches first.
+Use `memory_entity_get` at the same revision to read all aliases. If `has_more`
+is true, not every exact match fit the requested limit or the result size.
+Try a more specific name rather than assuming the first match is unique.
 
 Name matching uses Unicode 17.0 default case folding and collapses Unicode
 whitespace in lookup keys. It does not change stored display names. Invalid
@@ -1810,8 +1810,11 @@ exact range, and Frame ID. A rejected revision does not close its target.
 An inactive Assertion does not block a later recording of that passage.
 
 `memory_assertion_list` finds Assertions that reference an Entity in any role
-on the selected revision. It returns each Frame, its definition, the Source
-locator when supplied, and the exact quote, not the full Source text. Source
+on the selected revision. It returns each Assertion once even if more than one
+role references the Entity. The database selects a page by Entity and revision
+before loading its Frames, definitions, and Source metadata. It reads only the
+exact quote from each Source, not the full text. Anchor offsets in the tool
+result are still UTF-16 code units. Source
 `observed_at` describes the original material and does not control visibility.
 
 A page may have fewer records than `limit` so that its complete JSON fits the

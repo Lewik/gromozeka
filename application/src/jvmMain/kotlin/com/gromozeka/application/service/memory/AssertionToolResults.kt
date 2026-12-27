@@ -44,7 +44,7 @@ internal fun assertionPageJson(
     projectId: Project.Id,
     entityId: Entity.Id,
     limit: Int,
-    result: AssertionApplicationService.Read,
+    result: AssertionRepository.ListResult,
 ): JsonObject {
     val revision = result.snapshot.revision
     if (result.assertions.isEmpty()) return assertionListJson(entityId, revision, emptyList(), null)

@@ -19,3 +19,12 @@ CREATE TABLE semantic_memory_assertion_changes (
             AND start_offset >= 0 AND end_offset > start_offset)
     )
 );
+
+CREATE INDEX idx_semantic_memory_assertion_changes_created_revision
+    ON semantic_memory_assertion_changes (namespace, created_in_revision);
+
+CREATE INDEX idx_semantic_memory_assertion_changes_replacement
+    ON semantic_memory_assertion_changes (namespace, replacement_assertion_id) WHERE replacement_assertion_id IS NOT NULL;
+
+CREATE INDEX idx_semantic_memory_assertion_changes_source
+    ON semantic_memory_assertion_changes (namespace, source_id) WHERE source_id IS NOT NULL;

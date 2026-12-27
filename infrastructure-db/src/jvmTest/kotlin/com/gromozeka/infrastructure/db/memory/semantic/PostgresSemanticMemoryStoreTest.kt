@@ -6,6 +6,7 @@ import com.gromozeka.domain.model.memory.MemoryNamespace
 import com.gromozeka.domain.model.memory.semantic.*
 import com.gromozeka.domain.model.memory.semantic.Frame.RoleValue.EntityReference
 import java.sql.Connection
+import java.sql.PreparedStatement
 import java.sql.SQLException
 import java.util.UUID
 import javax.sql.DataSource
@@ -24,8 +25,8 @@ import org.postgresql.ds.PGSimpleDataSource
 
 class PostgresSemanticMemoryStoreTest {
     private companion object {
-        const val ROLE_LITERALS_MIGRATION = "V119__semantic_memory_frame_role_literals.sql"
-        const val FRAME_FINGERPRINTS_MIGRATION = "V121__semantic_memory_frame_content_fingerprints.sql"
+        const val ROLE_LITERALS_MIGRATION = "V120__semantic_memory_frame_role_literals.sql"
+        const val FRAME_FINGERPRINTS_MIGRATION = "V122__semantic_memory_frame_content_fingerprints.sql"
     }
 
     private val project = MemoryNamespace("project:atlas")
@@ -71,10 +72,14 @@ class PostgresSemanticMemoryStoreTest {
         assertEquals(3L, renamed.entity.fromRevision)
         assertEquals("Orion", renamed.entity.canonicalName)
         assertEquals(setOf("Atlas Team"), renamed.entity.aliases)
-        assertEquals(listOf(first.entity), store.search(beforeRename, "atlas", 10).map { it.entity })
+        assertEquals(listOf(first.entity.nameHit()), store.search(beforeRename, "atlas", 10))
         assertTrue(store.search(beforeRename, "orion", 10).isEmpty())
-        assertEquals(listOf(renamed.entity), store.search(renamed.snapshot, "orion", 10).map { it.entity })
-        assertEquals(EntitySearchHit.Match.PREFIX, store.search(renamed.snapshot, "atlas", 10).single().match)
+        assertEquals(listOf(renamed.entity.nameHit()), store.search(renamed.snapshot, "orion", 10))
+        assertTrue(store.search(renamed.snapshot, "atlas", 10).isEmpty())
+        assertEquals(listOf(renamed.entity.nameHit(EntitySearchHit.Match.EXACT_ALIAS)), store.search(renamed.snapshot, "Atlas Team", 10))
+        val earlier = store.search(project, MemorySnapshot.Selection(knownAt = recorded.recordedAt), "atlas", 10)
+        assertEquals(first.snapshot, earlier.snapshot)
+        assertEquals(listOf(first.entity.nameHit()), earlier.matches)
         val unchanged = store.rename(project, atlas, "Orion", actor)
         assertFalse(unchanged.changed)
         assertEquals(renamed.snapshot, unchanged.snapshot)
@@ -82,33 +87,36 @@ class PostgresSemanticMemoryStoreTest {
     }
 
     @Test
-    fun `ranks literal lexical matches without mixing namespaces or removed names`() = database { store ->
+    fun `matches whole names only and returns all matching Entities in the bank`() = database { store ->
         suspend fun create(key: String, name: String, vararg aliases: String) =
             store.create(project, Entity.Id("entity:$key"), name, aliases.toSet(), actor).entity
         val canonical = create("canonical", "Лаборатория")
         val alias = create("alias", "Вега", "Лаборатория", "Вега Lab")
-        val prefix = create("prefix", "Лаборатория Север")
-        val substring = create("substring", "Новая Лаборатория")
+        val otherAlias = create("other-alias", "Сириус", "Лаборатория")
+        create("prefix", "Лаборатория Север")
+        create("substring", "Новая Лаборатория")
         val literal = create("literal", "Room 100%_A")
         store.create(otherProject, literal.entity.id, "Лаборатория", emptySet(), actor)
-        val snapshot = MemorySnapshot(project, 5)
-
-        assertEquals(listOf(
-            canonical to EntitySearchHit.Match.EXACT_CANONICAL_NAME,
-            alias to EntitySearchHit.Match.EXACT_ALIAS,
-            prefix to EntitySearchHit.Match.PREFIX,
-            substring to EntitySearchHit.Match.SUBSTRING,
-        ), store.search(snapshot, "лаборатория", 10).map { it.entity to it.match })
-        assertEquals(canonical, store.search(snapshot, "ЛАБОРАТОРИЯ", 1).single().entity)
-        assertEquals(literal, store.search(snapshot, "%_", 10).single().entity)
+        val snapshot = MemorySnapshot(project, 6)
+        val expected = listOf(canonical.nameHit(), alias.nameHit(EntitySearchHit.Match.EXACT_ALIAS),
+            otherAlias.nameHit(EntitySearchHit.Match.EXACT_ALIAS))
+        assertEquals(expected, store.search(snapshot, "лаборатория", 10))
+        assertEquals(EntityRepository.SearchResult(snapshot, expected),
+            store.search(project, MemorySnapshot.Selection(), "лаборатория", 10))
+        assertEquals(listOf(expected.first()), store.search(snapshot, "ЛАБОРАТОРИЯ", 1))
+        assertEquals(listOf(literal.nameHit()), store.search(snapshot, "Room 100%_A", 10))
+        assertTrue(store.search(snapshot, "%_", 10).isEmpty())
+        assertTrue(store.search(snapshot, "Лабор", 10).isEmpty())
         assertNull(store.find(MemorySnapshot(otherProject, 1), canonical.entity.id))
+
         store.rename(project, canonical.entity.id, "Исследовательская группа", actor)
         val promotion = store.rename(project, alias.entity.id, "Лаборатория", actor)
         assertEquals(setOf("Вега Lab"), promotion.entity.aliases)
-        assertEquals(EntitySearchHit.Match.EXACT_ALIAS, store.search(snapshot, "лаборатория", 10).first { it.entity == alias }.match)
-        assertEquals(EntitySearchHit.Match.EXACT_CANONICAL_NAME,
-            store.search(promotion.snapshot, "лаборатория", 10).first { it.entity == promotion.entity }.match)
-        assertEquals(listOf(promotion.entity), store.search(promotion.snapshot, "Вега Lab", 10).map { it.entity })
+        assertEquals(expected, store.search(snapshot, "лаборатория", 10))
+        assertEquals(listOf(promotion.entity.nameHit(), otherAlias.nameHit(EntitySearchHit.Match.EXACT_ALIAS)),
+            store.search(promotion.snapshot, "лаборатория", 10))
+        assertEquals(listOf(promotion.entity.nameHit(EntitySearchHit.Match.EXACT_ALIAS)),
+            store.search(promotion.snapshot, "Вега Lab", 10))
     }
 
     @Test
@@ -128,17 +136,16 @@ class PostgresSemanticMemoryStoreTest {
         assertEquals(EntitySearchHit.Match.EXACT_CANONICAL_NAME,
             store.search(renamed.snapshot, "ipek", 10).single().match)
         assertTrue(store.search(renamed.snapshot, "i\u0307pek", 10).isEmpty())
-        assertEquals(first.entity, store.search(first.snapshot, "i\u0307pek", 10).single().entity)
+        assertEquals(first.entity.nameHit(), store.search(first.snapshot, "i\u0307pek", 10).single())
     }
 
     @Test
-    fun `Greek sigma matches at the end of a prefix and inside an Entity name`() = database { store ->
+    fun `whole Entity names match different forms of Greek sigma`() = database { store ->
         val created = store.create(project, atlas, "ΟΣΑ", emptySet(), actor)
-
-        for (prefix in listOf("ΟΣ", "ος", "οσ")) {
-            assertEquals(EntitySearchHit(created.entity, EntitySearchHit.Match.PREFIX),
-                store.search(created.snapshot, prefix, 10).single())
+        for (name in listOf("ΟΣΑ", "οςα", "οσα")) {
+            assertEquals(created.entity.nameHit(), store.search(created.snapshot, name, 10).single())
         }
+        assertTrue(store.search(created.snapshot, "ΟΣ", 10).isEmpty())
     }
 
     @Test
@@ -147,9 +154,9 @@ class PostgresSemanticMemoryStoreTest {
         val alias = "Research\u202FLab"
         val created = store.create(project, atlas, name, setOf(alias), actor)
 
-        assertEquals(EntitySearchHit(created.entity, EntitySearchHit.Match.EXACT_CANONICAL_NAME),
+        assertEquals(created.entity.nameHit(),
             store.search(created.snapshot, "Atlas Lab", 10).single())
-        assertEquals(EntitySearchHit(created.entity, EntitySearchHit.Match.EXACT_ALIAS),
+        assertEquals(created.entity.nameHit(EntitySearchHit.Match.EXACT_ALIAS),
             store.search(created.snapshot, "  research\u2009\u00A0lab  ", 10).single())
         assertEquals(name, store.find(created.snapshot, atlas)?.canonicalName)
         assertEquals(setOf(alias), store.find(created.snapshot, atlas)?.aliases)
@@ -173,7 +180,7 @@ class PostgresSemanticMemoryStoreTest {
         assertEquals(first.entity, store.find(first.snapshot, atlas))
         val supplementary = store.rename(project, atlas, "\uD801\uDC00 Lab", actor)
         assertEquals(2L, supplementary.snapshot.revision)
-        assertEquals(supplementary.entity, store.search(supplementary.snapshot, "\uD801\uDC28 lab", 10).single().entity)
+        assertEquals(supplementary.entity.nameHit(), store.search(supplementary.snapshot, "\uD801\uDC28 lab", 10).single())
     }
 
     @Test
@@ -187,7 +194,7 @@ class PostgresSemanticMemoryStoreTest {
         val renamed = store.rename(project, atlas, "Orion", actor)
         assertEquals(2L, renamed.snapshot.revision)
         assertTrue(store.search(renamed.snapshot, "atlas", 10).isEmpty())
-        assertEquals(listOf(first.entity), store.search(first.snapshot, "atlas", 10).map { it.entity })
+        assertEquals(listOf(first.entity.nameHit()), store.search(first.snapshot, "atlas", 10))
     }
 
     @Test
@@ -198,12 +205,33 @@ class PostgresSemanticMemoryStoreTest {
         val failure = assertFailsWith<SQLException> {
             source.connection.use { connection -> connection.createStatement().use { statement ->
                 statement.executeUpdate("""
-                    UPDATE semantic_memory_entity_versions
-                    SET aliases = array_append(aliases, 'Another name'), alias_keys = array_append(alias_keys, 'another name')
+                    INSERT INTO semantic_memory_entity_names (namespace, entity_id, name_slot, display_name, name_key, from_revision)
+                    VALUES ('project:atlas', 'entity:atlas', 11, 'Another name', 'another name', 1)
                 """.trimIndent())
             } }
         }
         assertEquals("23514", failure.sqlState)
+        assertEquals(created.entity, store.find(created.snapshot, atlas))
+    }
+
+    @Test
+    fun `PostgreSQL rejects empty and reversed Entity name intervals`() = withDatabase { source ->
+        val store = PostgresSemanticMemoryStore(source)
+        store.create(project, Entity.Id("entity:prior"), "Prior", emptySet(), actor)
+        val created = store.create(project, atlas, "Atlas", emptySet(), actor)
+        for (invalidEnd in listOf(1L, 2L)) {
+            val failure = assertFailsWith<SQLException> {
+                source.connection.use { connection -> connection.prepareStatement("""
+                    UPDATE semantic_memory_entity_names SET to_revision = ? WHERE namespace = ? AND entity_id = ?
+                """.trimIndent()).use { statement ->
+                    statement.setLong(1, invalidEnd)
+                    statement.setString(2, project.value)
+                    statement.setString(3, atlas.value)
+                    statement.executeUpdate()
+                } }
+            }
+            assertEquals("23514", failure.sqlState)
+        }
         assertEquals(created.entity, store.find(created.snapshot, atlas))
     }
 
@@ -216,7 +244,9 @@ class PostgresSemanticMemoryStoreTest {
         assertEquals((1L..8).toList(), writes.map { it.snapshot.revision })
         val latest = assertNotNull(store.findRevision(project, MemorySnapshot.Selection()))
         assertEquals(8L, latest.number)
-        assertEquals(writes.map { it.entity }.toSet(), store.search(MemorySnapshot(project, 8), "item", 10).map { it.entity }.toSet())
+        for (write in writes) {
+            assertEquals(write.entity.nameHit(), store.search(MemorySnapshot(project, 8), write.entity.canonicalName, 1).single())
+        }
         writes.forEach { write ->
             assertNull(store.find(MemorySnapshot(project, write.snapshot.revision - 1), write.entity.entity.id))
             assertEquals(write.entity, store.find(write.snapshot, write.entity.entity.id))
@@ -264,6 +294,7 @@ class PostgresSemanticMemoryStoreTest {
             runBlocking {
                 assertEquals(first.snapshot.revision, reader.findRevision(project, byTime)?.number)
                 assertNull(reader.findRevision(project, byNumber))
+                assertEquals(EntityRepository.FindResult(first.snapshot, first.entity), reader.find(project, byTime, atlas))
                 assertEquals(first.entity, reader.find(first.snapshot, atlas))
             }
         }, fixedClock(renameTime))
@@ -273,12 +304,39 @@ class PostgresSemanticMemoryStoreTest {
         val revisionAtTime = assertNotNull(reader.findRevision(project, byTime))
         assertEquals(renameTime, revisionAtTime.recordedAt)
         assertEquals(reader.findRevision(project, byNumber), revisionAtTime)
+        assertEquals(EntityRepository.FindResult(renamed.snapshot, renamed.entity), reader.find(project, byTime, atlas))
         val snapshotAtTime = MemorySnapshot(project, revisionAtTime.number)
         assertEquals(renamed.snapshot, snapshotAtTime)
         assertEquals(renamed.entity, reader.find(snapshotAtTime, atlas))
-        assertEquals(renamed.entity, reader.search(snapshotAtTime, "orion", 10).single().entity)
+        assertEquals(renamed.entity.nameHit(), reader.search(snapshotAtTime, "orion", 10).single())
         assertTrue(reader.search(snapshotAtTime, "atlas", 10).isEmpty())
         assertEquals(first.entity, reader.find(first.snapshot, atlas))
+    }
+
+    @Test
+    fun `Entity get keeps the selected name snapshot when Undo commits before name lookup`() = withDatabase { source ->
+        val writer = PostgresSemanticMemoryStore(source)
+        val first = writer.create(project, atlas, "Atlas", setOf("Orion"), actor)
+        val renamed = writer.rename(project, atlas, "Orion", actor)
+        var undo: MemoryRevision.UndoResult? = null
+        val reader = PostgresSemanticMemoryStore(object : DataSource by source {
+            override fun getConnection(): Connection {
+                val connection = source.connection
+                return object : Connection by connection {
+                    override fun prepareStatement(sql: String): PreparedStatement {
+                        if (sql.startsWith("WITH requested_entity AS MATERIALIZED")) {
+                            undo = runBlocking { writer.undo(renamed.snapshot, actor) }
+                        }
+                        return connection.prepareStatement(sql)
+                    }
+                }
+            }
+        })
+
+        assertEquals(EntityRepository.FindResult(renamed.snapshot, renamed.entity), reader.find(project, MemorySnapshot.Selection(), atlas))
+        assertEquals(first.snapshot, assertNotNull(undo).snapshot)
+        assertEquals(EntityRepository.FindResult(first.snapshot, first.entity), writer.find(project, MemorySnapshot.Selection(), atlas))
+        assertFailsWith<IllegalArgumentException> { writer.find(renamed.snapshot, atlas) }
     }
 
     @Test
@@ -396,7 +454,7 @@ class PostgresSemanticMemoryStoreTest {
         assertFailsWith<IllegalStateException> { failing.record(project, recording(postgres), actor) }
         assertNull(store.findRevision(project, MemorySnapshot.Selection(revision = basis.revision + 1)))
         source.connection.use { connection ->
-            for (table in listOf("sources", "frame_definitions", "frame_definition_roles", "frames", "frame_role_values", "assertions")) {
+            for (table in listOf("sources", "frame_definitions", "frame_definition_roles", "frames", "frame_role_values", "assertions", "entity_assertions")) {
                 connection.createStatement().use { statement ->
                     statement.executeQuery("SELECT count(*) FROM semantic_memory_$table").use { rows ->
                         assertTrue(rows.next())
@@ -518,6 +576,10 @@ class PostgresSemanticMemoryStoreTest {
         assertEquals(renamed.snapshot.revision, undone.undoneRevision)
         assertEquals(original.snapshot, undone.snapshot)
         assertEquals(original.entity, store.find(undone.snapshot, atlas))
+        assertEquals(listOf(original.entity.nameHit()), store.search(undone.snapshot, "Atlas", 10))
+        assertEquals(listOf(original.entity.nameHit(EntitySearchHit.Match.EXACT_ALIAS)),
+            store.search(project, MemorySnapshot.Selection(), "orion", 10).matches)
+        assertFailsWith<IllegalArgumentException> { store.search(renamed.snapshot, "Orion", 10) }
         assertEquals(other.entity, store.find(other.snapshot, atlas))
         assertEquals(original.snapshot.revision, store.findRevision(project, MemorySnapshot.Selection())?.number)
         assertEquals(original.snapshot.revision, store.findRevision(project, MemorySnapshot.Selection(knownAt = firstAt))?.number)
@@ -529,7 +591,7 @@ class PostgresSemanticMemoryStoreTest {
 
         val later = store.rename(project, atlas, "Vega", actor)
         assertEquals(renamed.snapshot.revision + 1, later.snapshot.revision)
-        assertEquals(listOf(later.entity), store.search(later.snapshot, "Vega", 10).map { it.entity })
+        assertEquals(listOf(later.entity.nameHit()), store.search(later.snapshot, "Vega", 10))
         assertEquals(undoneAt, store.findRevision(project, MemorySnapshot.Selection(revision = later.snapshot.revision))?.recordedAt)
         assertFailsWith<IllegalArgumentException> { store.find(renamed.snapshot, atlas) }
     }
@@ -550,7 +612,7 @@ class PostgresSemanticMemoryStoreTest {
         assertEquals(head.snapshot, store.undo(mistake.snapshot, actor).snapshot)
         assertTrue(store.list(head.snapshot, atlas, 10).isEmpty())
         source.connection.use { connection ->
-            for (table in listOf("sources", "frame_definitions", "frame_definition_roles", "frames", "frame_role_values", "assertions")) {
+            for (table in listOf("sources", "frame_definitions", "frame_definition_roles", "frames", "frame_role_values", "assertions", "entity_assertions")) {
                 connection.createStatement().use { statement ->
                     statement.executeQuery("SELECT count(*) FROM semantic_memory_$table").use { rows ->
                         assertTrue(rows.next())
@@ -571,18 +633,33 @@ class PostgresSemanticMemoryStoreTest {
     fun `existing Frames remain readable and can be found as duplicates after migration`() = withDatabase(includeRoleLiterals = false) { source ->
         val store = PostgresSemanticMemoryStore(source)
         store.create(project, atlas, "Atlas", emptySet(), actor)
-        source.connection.use { connection -> connection.createStatement().use { statement ->
-            statement.execute("""
-                INSERT INTO semantic_memory_frame_definitions (namespace, definition_id, name, description, created_in_revision)
-                VALUES ('project:atlas', 'definition:existing', 'uses', 'A system uses a technology.', 1);
-                INSERT INTO semantic_memory_frame_definition_roles (namespace, definition_id, role_id, description)
-                VALUES ('project:atlas', 'definition:existing', 'user', 'The system.');
-                INSERT INTO semantic_memory_frames (namespace, frame_id, definition_id, created_in_revision)
-                VALUES ('project:atlas', 'frame:existing', 'definition:existing', 1);
-                INSERT INTO semantic_memory_frame_role_values (namespace, frame_id, definition_id, role_id, ordinal, entity_id)
-                VALUES ('project:atlas', 'frame:existing', 'definition:existing', 'user', 0, 'entity:atlas');
-            """.trimIndent())
-        } }
+        val definition = FrameDefinition(project, FrameDefinition.Id("definition:existing"), "uses", "A system uses a technology.",
+            mapOf(usersRole to FrameDefinition.Role(usersRole, "The system.")), createdInRevision = 1)
+        source.connection.use { connection ->
+            connection.prepareStatement("""
+                INSERT INTO semantic_memory_frame_definitions (
+                    namespace, definition_id, name, description, created_in_revision, content_fingerprint
+                ) VALUES (?, ?, ?, ?, ?, ?)
+            """.trimIndent()).use { statement ->
+                statement.setString(1, definition.namespace.value)
+                statement.setString(2, definition.id.value)
+                statement.setString(3, definition.name)
+                statement.setString(4, definition.description)
+                statement.setLong(5, definition.createdInRevision)
+                statement.setBytes(6, definition.contentFingerprint())
+                assertEquals(1, statement.executeUpdate())
+            }
+            connection.createStatement().use { statement ->
+                statement.execute("""
+                    INSERT INTO semantic_memory_frame_definition_roles (namespace, definition_id, role_id, description)
+                    VALUES ('project:atlas', 'definition:existing', 'user', 'The system.');
+                    INSERT INTO semantic_memory_frames (namespace, frame_id, definition_id, created_in_revision)
+                    VALUES ('project:atlas', 'frame:existing', 'definition:existing', 1);
+                    INSERT INTO semantic_memory_frame_role_values (namespace, frame_id, definition_id, role_id, ordinal, entity_id)
+                    VALUES ('project:atlas', 'frame:existing', 'definition:existing', 'user', 0, 'entity:atlas');
+                """.trimIndent())
+            }
+        }
         applyMemoryMigrations(source, ROLE_LITERALS_MIGRATION, FRAME_FINGERPRINTS_MIGRATION)
         val originalFrameId = Frame.Id("frame:existing")
         val input = recording(atlas)
@@ -605,6 +682,60 @@ class PostgresSemanticMemoryStoreTest {
     }
 
     @Test
+    fun `Source fingerprint includes origin and stored observation time and checks exact fields`() = withDatabase { source ->
+        val store = PostgresSemanticMemoryStore(source)
+        store.create(project, atlas, "Atlas", emptySet(), actor)
+        val input = recording(atlas)
+        val initial = input.source as AssertionRepository.SourceInput.New
+        val first = store.record(project, input, actor)
+        val meta = first.evidence.source
+        val original = Source(meta.namespace, meta.id, initial.content, meta.locator, meta.observedAt, meta.createdInRevision)
+        val observedAt = assertNotNull(initial.observedAt)
+        assertFalse(original.contentFingerprint().contentEquals(
+            original.copy(observedAt = observedAt + 1_000.nanoseconds).contentFingerprint(),
+        ))
+        val independent = initial.copy(locator = Source.Locator("document", "atlas-notes-mirror"))
+        val next = input.copy(source = independent, frame = AssertionRepository.FrameInput.Existing(first.evidence.frame.id))
+        val second = store.record(project, next, actor)
+        source.simulateFingerprintMatch("semantic_memory_sources", "source_id", original.id.value, second.evidence.source.id.value)
+
+        val duplicate = assertFailsWith<DuplicateMemoryRecordException> {
+            store.record(project, next.copy(source = independent.copy(observedAt = observedAt + 999.nanoseconds)), actor)
+        }
+        assertEquals(DuplicateMemoryRecordException.RecordType.SOURCE, duplicate.recordType)
+        assertEquals(second.evidence.source.id.value, duplicate.existingId)
+        assertEquals(second.snapshot, duplicate.snapshot)
+        assertEquals(second.snapshot.revision, store.findRevision(project, MemorySnapshot.Selection())?.number)
+    }
+
+    @Test
+    fun `FrameDefinition fingerprint ignores role map order and checks descriptions on a fingerprint match`() = withDatabase { source ->
+        val store = PostgresSemanticMemoryStore(source)
+        store.create(project, atlas, "Atlas", emptySet(), actor)
+        val input = recording(atlas)
+        val first = store.record(project, input, actor)
+        val frame = input.frame as AssertionRepository.FrameInput.New
+        val definition = frame.definition as AssertionRepository.DefinitionInput.New
+        val roles = definition.roles.mapValues { (id, role) ->
+            if (id == usersRole) role.copy(description = "The component using the technology.") else role
+        }
+        val next = input.copy(source = AssertionRepository.SourceInput.Existing(first.evidence.source.id),
+            frame = frame.copy(definition = definition.copy(roles = roles)))
+        val second = store.record(project, next, actor)
+        source.simulateFingerprintMatch("semantic_memory_frame_definitions", "definition_id",
+            first.evidence.definition.id.value, second.evidence.definition.id.value)
+
+        val reordered = linkedMapOf(toolRole to roles.getValue(toolRole), usersRole to roles.getValue(usersRole))
+        val duplicate = assertFailsWith<DuplicateMemoryRecordException> {
+            store.record(project, next.copy(frame = frame.copy(definition = definition.copy(roles = reordered))), actor)
+        }
+        assertEquals(DuplicateMemoryRecordException.RecordType.FRAME_DEFINITION, duplicate.recordType)
+        assertEquals(second.evidence.definition.id.value, duplicate.existingId)
+        assertEquals(second.snapshot, duplicate.snapshot)
+        assertEquals(second.snapshot.revision, store.findRevision(project, MemorySnapshot.Selection())?.number)
+    }
+
+    @Test
     fun `Frame fingerprint preserves typed role order and exact comparison skips a collision`() = withDatabase { source ->
         val store = PostgresSemanticMemoryStore(source)
         store.create(project, atlas, "Atlas", emptySet(), actor)
@@ -624,20 +755,7 @@ class PostgresSemanticMemoryStoreTest {
         val second = store.record(project, next, actor)
         assertNotEquals(first.evidence.frame.id, second.evidence.frame.id)
 
-        // Give the older, different Frame the same fingerprint to exercise the exact comparison.
-        source.connection.use { connection ->
-            connection.prepareStatement("""
-                UPDATE semantic_memory_frames earlier SET content_fingerprint = later.content_fingerprint
-                FROM semantic_memory_frames later
-                WHERE earlier.namespace = ? AND later.namespace = earlier.namespace
-                    AND earlier.frame_id = ? AND later.frame_id = ? AND earlier.content_fingerprint <> later.content_fingerprint
-            """.trimIndent()).use { statement ->
-                statement.setString(1, project.value)
-                statement.setString(2, first.evidence.frame.id.value)
-                statement.setString(3, second.evidence.frame.id.value)
-                assertEquals(1, statement.executeUpdate())
-            }
-        }
+        source.simulateFingerprintMatch("semantic_memory_frames", "frame_id", first.evidence.frame.id.value, second.evidence.frame.id.value)
         val mapInDifferentOrder = mapOf(toolRole to reversed, usersRole to listOf(EntityReference(atlas)))
         val duplicate = assertFailsWith<DuplicateMemoryRecordException> {
             store.record(project, next.copy(frame = secondDraft.copy(roleValues = mapInDifferentOrder)), actor)
@@ -647,6 +765,40 @@ class PostgresSemanticMemoryStoreTest {
         assertEquals(second.snapshot, duplicate.snapshot)
         assertEquals(second.snapshot.revision, store.findRevision(project, MemorySnapshot.Selection())?.number)
     }
+
+    // Give the older, different record the same fingerprint to exercise the exact comparison.
+    private fun PGSimpleDataSource.simulateFingerprintMatch(table: String, idColumn: String, earlierId: String, laterId: String) {
+        connection.use { connection ->
+            connection.prepareStatement("""
+                UPDATE $table earlier SET content_fingerprint = later.content_fingerprint
+                FROM $table later
+                WHERE earlier.namespace = ? AND later.namespace = earlier.namespace
+                    AND earlier.$idColumn = ? AND later.$idColumn = ? AND earlier.content_fingerprint <> later.content_fingerprint
+            """.trimIndent()).use { statement ->
+                statement.setString(1, project.value)
+                statement.setString(2, earlierId)
+                statement.setString(3, laterId)
+                assertEquals(1, statement.executeUpdate())
+            }
+        }
+    }
+
+    private fun Entity.State.nameHit(match: EntitySearchHit.Match = EntitySearchHit.Match.EXACT_CANONICAL_NAME) =
+        EntitySearchHit(entity.id, canonicalName, match)
+
+    private suspend fun PostgresSemanticMemoryStore.list(
+        snapshot: MemorySnapshot,
+        entityId: Entity.Id,
+        limit: Int,
+        after: AssertionRepository.Position? = null,
+    ): List<Assertion.Evidence> =
+        list(snapshot.namespace, MemorySnapshot.Selection(revision = snapshot.revision), entityId, limit, after).assertions
+
+    private suspend fun PostgresSemanticMemoryStore.find(snapshot: MemorySnapshot, id: Entity.Id): Entity.State? =
+        find(snapshot.namespace, MemorySnapshot.Selection(revision = snapshot.revision), id).entity
+
+    private suspend fun PostgresSemanticMemoryStore.search(snapshot: MemorySnapshot, query: String, limit: Int): List<EntitySearchHit> =
+        search(snapshot.namespace, MemorySnapshot.Selection(revision = snapshot.revision), query.entityNameKey(), limit).matches
 
     private val usersRole = FrameDefinition.Role.Id("user")
     private val toolRole = FrameDefinition.Role.Id("tool")
@@ -672,8 +824,8 @@ class PostgresSemanticMemoryStoreTest {
         try {
             val source = dataSource(schema)
             applyMemoryMigrations(source,
-                "V115__semantic_memory_entities.sql", "V116__semantic_memory_assertions.sql",
-                "V117__semantic_memory_assertion_changes.sql", "V118__semantic_memory_revision_undos.sql",
+                "V116__semantic_memory_entities.sql", "V117__semantic_memory_assertions.sql",
+                "V118__semantic_memory_assertion_changes.sql", "V119__semantic_memory_revision_undos.sql",
             )
             if (includeRoleLiterals) applyMemoryMigrations(source, ROLE_LITERALS_MIGRATION, FRAME_FINGERPRINTS_MIGRATION)
             block(source)

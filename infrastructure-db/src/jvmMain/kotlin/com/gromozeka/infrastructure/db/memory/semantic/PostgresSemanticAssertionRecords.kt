@@ -21,8 +21,9 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
 internal class PostgresSemanticAssertionRecords(private val connection: Connection) {
-    fun prepare(head: MemorySnapshot, revision: Long, recording: AssertionRepository.Recording): Assertion.Evidence {
-        val (source, anchor) = prepareExcerpt(head, revision, AssertionRepository.ExcerptInput(recording.source, recording.anchor))
+    fun prepare(head: MemorySnapshot, revision: Long, recording: AssertionRepository.Recording): PreparedRecording {
+        val excerpt = prepareExcerpt(head, revision, AssertionRepository.ExcerptInput(recording.source, recording.anchor))
+        val (source, anchor) = excerpt
         val (frame, definition) = when (val input = recording.frame) {
             is AssertionRepository.FrameInput.Existing -> {
                 val existing = requireNotNull(findFrame(head, input.id)) { "Frame not found in this memory bank" }
@@ -44,10 +45,8 @@ internal class PostgresSemanticAssertionRecords(private val connection: Connecti
                 created to schema
             }
         }
-        return Assertion.Evidence(
-            Assertion(head.namespace, Assertion.Id("assertion:${uuid7()}"), frame.id, anchor, revision),
-            frame, definition, source,
-        )
+        val assertion = Assertion(head.namespace, Assertion.Id("assertion:${uuid7()}"), frame.id, anchor, revision)
+        return PreparedRecording(Assertion.Evidence(assertion, frame, definition, source.metadata(), excerpt.quote), source)
     }
 
     fun prepareExcerpt(
@@ -68,12 +67,12 @@ internal class PostgresSemanticAssertionRecords(private val connection: Connecti
             is AssertionRepository.AnchorInput.Quote -> Source.Anchor.forQuote(source, input.text)
             is AssertionRepository.AnchorInput.Range -> Source.Anchor(source.id, input.startOffset, input.endOffset)
         }
-        anchor.excerpt(source)
         return PreparedExcerpt(source, anchor)
     }
 
-    fun rejectDuplicateEvidence(head: MemorySnapshot, evidence: Assertion.Evidence) {
-        val (assertion, frame, definition, source) = evidence
+    fun rejectDuplicateEvidence(head: MemorySnapshot, prepared: PreparedRecording) {
+        val (evidence, source) = prepared
+        val (assertion, frame, definition) = evidence
         rejectDuplicateSource(head, source)
         when {
             definition.createdInRevision > head.revision -> matchingDefinitionId(head, definition)?.let {
@@ -92,40 +91,62 @@ internal class PostgresSemanticAssertionRecords(private val connection: Connecti
         if (source.createdInRevision <= head.revision) return
         val existingId = selectIds("""
             SELECT source_id FROM semantic_memory_sources
-            WHERE namespace = ? AND created_in_revision <= ? AND content COLLATE "C" = ?
+            WHERE namespace = ? AND content_fingerprint = ? AND created_in_revision <= ? AND content COLLATE "C" = ?
                 AND locator_kind COLLATE "C" IS NOT DISTINCT FROM ?
                 AND locator_external_id COLLATE "C" IS NOT DISTINCT FROM ?
                 AND observed_at IS NOT DISTINCT FROM ?
             ORDER BY created_in_revision, source_id LIMIT 1
         """) {
             setString(1, head.namespace.value)
-            setLong(2, head.revision)
-            setString(3, source.content)
-            setString(4, source.locator?.kind)
-            setString(5, source.locator?.externalId)
-            setTimestamp(6, source.observedAt?.floorToSqlTimestamp())
+            setBytes(2, source.contentFingerprint())
+            setLong(3, head.revision)
+            setString(4, source.content)
+            setString(5, source.locator?.kind)
+            setString(6, source.locator?.externalId)
+            setTimestamp(7, source.observedAt?.floorToSqlTimestamp())
         }.singleOrNull()
         if (existingId != null) throw DuplicateMemoryRecordException(head, RecordType.SOURCE, existingId)
     }
 
-    fun insert(evidence: Assertion.Evidence) {
-        val (assertion, frame, definition, source) = evidence
+    fun insert(prepared: PreparedRecording) {
+        val (evidence, source) = prepared
+        val (assertion, frame, definition) = evidence
         val revision = assertion.createdInRevision
         if (source.createdInRevision == revision) insertSource(source)
         if (definition.createdInRevision == revision) insertDefinition(definition)
         if (frame.createdInRevision == revision) insertFrame(frame)
+        val anchor = assertion.sourceAnchor
         insert("""
             INSERT INTO semantic_memory_assertions (
-                namespace, assertion_id, frame_id, source_id, start_offset, end_offset, created_in_revision
-            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                namespace, assertion_id, frame_id, source_id, start_offset, end_offset,
+                quote_start_char, quote_char_length, created_in_revision
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         """) {
             setString(1, assertion.namespace.value)
             setString(2, assertion.id.value)
             setString(3, assertion.frameId.value)
-            setString(4, assertion.sourceAnchor.sourceId.value)
-            setInt(5, assertion.sourceAnchor.startOffset)
-            setInt(6, assertion.sourceAnchor.endOffset)
-            setLong(7, revision)
+            setString(4, anchor.sourceId.value)
+            setInt(5, anchor.startOffset)
+            setInt(6, anchor.endOffset)
+            setInt(7, source.content.codePointCount(0, anchor.startOffset) + 1)
+            setInt(8, evidence.quote.codePointCount(0, evidence.quote.length))
+            setLong(9, revision)
+        }
+        insertEntityLinks(assertion, frame.referencedEntityIds)
+    }
+
+    private fun insertEntityLinks(assertion: Assertion, entityIds: Set<Entity.Id>) {
+        connection.prepareStatement("""
+            INSERT INTO semantic_memory_entity_assertions (namespace, assertion_id, entity_id, from_revision)
+            SELECT ?, ?, entity_id, ? FROM unnest(?::text[]) AS entities(entity_id)
+        """.trimIndent()).use { statement ->
+            statement.setString(1, assertion.namespace.value)
+            statement.setString(2, assertion.id.value)
+            statement.setLong(3, assertion.createdInRevision)
+            connection.createArrayOf("text", entityIds.map { it.value }.toTypedArray()).useSqlArray { ids ->
+                statement.setArray(4, ids)
+                check(statement.executeUpdate() == entityIds.size) { "Every referenced Entity must be linked to the Assertion" }
+            }
         }
     }
 
@@ -170,64 +191,92 @@ internal class PostgresSemanticAssertionRecords(private val connection: Connecti
             setObject(6, change.sourceAnchor?.startOffset, Types.INTEGER)
             setObject(7, change.sourceAnchor?.endOffset, Types.INTEGER)
         }
+        connection.prepareStatement("""
+            UPDATE semantic_memory_entity_assertions SET to_revision = ?
+            WHERE namespace = ? AND assertion_id = ? AND to_revision IS NULL
+        """.trimIndent()).use { statement ->
+            statement.setLong(1, change.createdInRevision)
+            statement.setString(2, change.namespace.value)
+            statement.setString(3, change.targetAssertionId.value)
+            check(statement.executeUpdate() > 0) { "An active Assertion must have Entity links to close" }
+        }
     }
 
-    data class PreparedExcerpt(val source: Source, val anchor: Source.Anchor)
+    data class PreparedRecording(val evidence: Assertion.Evidence, val source: Source)
+
+    data class PreparedExcerpt(val source: Source, val anchor: Source.Anchor) {
+        val quote: String = anchor.excerpt(source)
+    }
 
     fun list(
         snapshot: MemorySnapshot,
         entityId: Entity.Id,
         limit: Int,
         after: AssertionRepository.Position?,
+        current: Boolean,
     ): List<Assertion.Evidence> {
         require(after == null || after.revision <= snapshot.revision) { "Assertion cursor is newer than the snapshot" }
-        val seek = if (after == null) "" else "AND (a.created_in_revision, a.assertion_id) < (?, ?)"
+        val visibility = if (current) "to_revision IS NULL" else "(to_revision IS NULL OR ? < to_revision)"
+        val seek = if (after == null) "" else "AND (from_revision, assertion_id) < (?, ?)"
         val hits = connection.prepareStatement("""
-            SELECT a.assertion_id, a.start_offset, a.end_offset, a.created_in_revision AS assertion_revision,
-                   f.frame_id, f.definition_id, f.created_in_revision AS frame_revision,
-                   s.source_id, s.content, s.locator_kind, s.locator_external_id, s.observed_at,
-                   s.created_in_revision AS source_revision
-            FROM semantic_memory_assertions a
-            JOIN semantic_memory_frames f USING (namespace, frame_id)
-            JOIN semantic_memory_sources s USING (namespace, source_id)
-            WHERE a.namespace = ? AND a.created_in_revision <= ? AND NOT EXISTS (
-                SELECT 1 FROM semantic_memory_assertion_changes c
-                WHERE c.namespace = a.namespace AND c.target_assertion_id = a.assertion_id AND c.created_in_revision <= ?
-            ) AND EXISTS (
-                SELECT 1 FROM semantic_memory_frame_role_values v
-                WHERE v.namespace = a.namespace AND v.frame_id = a.frame_id AND v.entity_id = ?
-            ) $seek
-            ORDER BY a.created_in_revision DESC, a.assertion_id DESC
-            LIMIT ?
+            WITH page AS MATERIALIZED (
+                SELECT namespace, assertion_id, from_revision
+                FROM semantic_memory_entity_assertions
+                WHERE namespace = ? AND entity_id = ? AND from_revision <= ? AND $visibility $seek
+                ORDER BY from_revision DESC, assertion_id DESC
+                LIMIT ?
+            )
+            SELECT p.assertion_id, p.from_revision AS assertion_revision, a.source_id, a.start_offset, a.end_offset,
+                   a.frame_id, f.definition_id, f.created_in_revision AS frame_revision,
+                   s.locator_kind, s.locator_external_id, s.observed_at, s.source_revision, s.quote
+            FROM page p
+            JOIN LATERAL (
+                SELECT source_id, start_offset, end_offset, quote_start_char, quote_char_length, frame_id
+                FROM semantic_memory_assertions a
+                WHERE a.namespace = p.namespace AND a.assertion_id = p.assertion_id
+                LIMIT 1
+            ) a ON TRUE
+            JOIN LATERAL (
+                SELECT definition_id, created_in_revision
+                FROM semantic_memory_frames f
+                WHERE f.namespace = p.namespace AND f.frame_id = a.frame_id
+                LIMIT 1
+            ) f ON TRUE
+            JOIN LATERAL (
+                SELECT s.locator_kind, s.locator_external_id, s.observed_at, s.created_in_revision AS source_revision,
+                       substring(s.content FROM a.quote_start_char FOR a.quote_char_length) AS quote
+                FROM semantic_memory_sources s
+                WHERE s.namespace = p.namespace AND s.source_id = a.source_id
+                LIMIT 1
+            ) s ON TRUE
+            ORDER BY p.from_revision DESC, p.assertion_id DESC
         """.trimIndent()).use { statement ->
             statement.setString(1, snapshot.namespace.value)
-            statement.setLong(2, snapshot.revision)
+            statement.setString(2, entityId.value)
             statement.setLong(3, snapshot.revision)
-            statement.setString(4, entityId.value)
-            if (after == null) {
-                statement.setInt(5, limit)
-            } else {
-                statement.setLong(5, after.revision)
-                statement.setString(6, after.assertionId.value)
-                statement.setInt(7, limit)
+            var index = 4
+            if (!current) statement.setLong(index++, snapshot.revision)
+            if (after != null) {
+                statement.setLong(index++, after.revision)
+                statement.setString(index++, after.assertionId.value)
             }
+            statement.setInt(index, limit)
             statement.executeQuery().use { rows -> buildList {
                 while (rows.next()) {
-                    val source = rows.toSource(snapshot.namespace)
                     val frame = rows.toFrameHeader(snapshot.namespace)
+                    val anchor = Source.Anchor(Source.Id(rows.getString("source_id")), rows.getInt("start_offset"), rows.getInt("end_offset"))
                     val assertion = Assertion(snapshot.namespace, Assertion.Id(rows.getString("assertion_id")), frame.id,
-                        Source.Anchor(source.id, rows.getInt("start_offset"), rows.getInt("end_offset")),
-                        rows.getLong("assertion_revision"))
-                    add(AssertionRow(assertion, frame, source))
+                        anchor, rows.getLong("assertion_revision"))
+                    add(AssertionRow(assertion, frame, rows.toSourceMetadata(snapshot.namespace), rows.getString("quote")))
                 }
             } }
         }
         if (hits.isEmpty()) return emptyList()
         val definitions = loadDefinitions(snapshot, hits.mapTo(hashSetOf()) { it.frame.definitionId })
         val roleValues = loadRoleValues(snapshot.namespace, hits.mapTo(hashSetOf()) { it.frame.id })
-        return hits.map { (assertion, frame, source) ->
+        return hits.map { (assertion, frame, source, quote) ->
             Assertion.Evidence(assertion, frame.withRoleValues(roleValues.getValue(frame.id)),
-                definitions.getValue(frame.definitionId), source)
+                definitions.getValue(frame.definitionId), source, quote)
         }
     }
 
@@ -238,7 +287,12 @@ internal class PostgresSemanticAssertionRecords(private val connection: Connecti
         statement.setString(1, snapshot.namespace.value)
         statement.setString(2, id.value)
         statement.setLong(3, snapshot.revision)
-        statement.executeQuery().use { rows -> if (rows.next()) rows.toSource(snapshot.namespace) else null }
+        statement.executeQuery().use { rows ->
+            if (rows.next()) {
+                val meta = rows.toSourceMetadata(snapshot.namespace)
+                Source(meta.namespace, meta.id, rows.getString("content"), meta.locator, meta.observedAt, meta.createdInRevision)
+            } else null
+        }
     }
 
     private fun findFrame(snapshot: MemorySnapshot, id: Frame.Id): Frame? {
@@ -256,13 +310,18 @@ internal class PostgresSemanticAssertionRecords(private val connection: Connecti
 
     private fun requireEntities(snapshot: MemorySnapshot, ids: Set<Entity.Id>) {
         val found = connection.prepareStatement("""
-            SELECT entity_id FROM semantic_memory_entities
-            WHERE namespace = ? AND created_in_revision <= ? AND entity_id = ANY (?)
+            SELECT e.entity_id
+            FROM unnest(?::text[]) AS ids(entity_id)
+            CROSS JOIN LATERAL (
+                SELECT entity_id FROM semantic_memory_entities e
+                WHERE e.namespace = ? AND e.entity_id = ids.entity_id AND e.created_in_revision <= ?
+                LIMIT 1
+            ) e
         """.trimIndent()).use { statement ->
-            statement.setString(1, snapshot.namespace.value)
-            statement.setLong(2, snapshot.revision)
+            statement.setString(2, snapshot.namespace.value)
+            statement.setLong(3, snapshot.revision)
             connection.createArrayOf("text", ids.map { it.value }.toTypedArray()).useSqlArray { values ->
-                statement.setArray(3, values)
+                statement.setArray(1, values)
                 statement.executeQuery().use { rows -> buildSet { while (rows.next()) add(Entity.Id(rows.getString(1))) } }
             }
         }
@@ -271,17 +330,24 @@ internal class PostgresSemanticAssertionRecords(private val connection: Connecti
 
     private fun loadDefinitions(snapshot: MemorySnapshot, ids: Set<FrameDefinition.Id>): Map<FrameDefinition.Id, FrameDefinition> =
         connection.prepareStatement("""
-            SELECT d.definition_id, d.name, d.description, d.created_in_revision,
-                   jsonb_object_agg(r.role_id, r.description) FILTER (WHERE r.role_id IS NOT NULL) AS role_descriptions
-            FROM semantic_memory_frame_definitions d
-            LEFT JOIN semantic_memory_frame_definition_roles r USING (namespace, definition_id)
-            WHERE d.namespace = ? AND d.created_in_revision <= ? AND d.definition_id = ANY (?)
-            GROUP BY d.namespace, d.definition_id
+            SELECT d.definition_id, d.name, d.description, d.created_in_revision, roles.role_descriptions
+            FROM unnest(?::text[]) AS ids(definition_id)
+            CROSS JOIN LATERAL (
+                SELECT namespace, definition_id, name, description, created_in_revision
+                FROM semantic_memory_frame_definitions d
+                WHERE d.namespace = ? AND d.definition_id = ids.definition_id AND d.created_in_revision <= ?
+                LIMIT 1
+            ) d
+            CROSS JOIN LATERAL (
+                SELECT jsonb_object_agg(r.role_id, r.description) AS role_descriptions
+                FROM semantic_memory_frame_definition_roles r
+                WHERE r.namespace = d.namespace AND r.definition_id = d.definition_id
+            ) roles
         """.trimIndent()).use { statement ->
-            statement.setString(1, snapshot.namespace.value)
-            statement.setLong(2, snapshot.revision)
+            statement.setString(2, snapshot.namespace.value)
+            statement.setLong(3, snapshot.revision)
             connection.createArrayOf("text", ids.map { it.value }.toTypedArray()).useSqlArray { values ->
-                statement.setArray(3, values)
+                statement.setArray(1, values)
                 statement.executeQuery().use { rows -> buildMap {
                     while (rows.next()) {
                         val id = FrameDefinition.Id(rows.getString("definition_id"))
@@ -298,12 +364,20 @@ internal class PostgresSemanticAssertionRecords(private val connection: Connecti
 
     private fun loadRoleValues(namespace: MemoryNamespace, ids: Set<Frame.Id>): Map<Frame.Id, Map<FrameDefinition.Role.Id, List<Frame.RoleValue>>> =
         connection.prepareStatement("""
-            SELECT frame_id, role_id, entity_id, text_value, integer_value FROM semantic_memory_frame_role_values
-            WHERE namespace = ? AND frame_id = ANY (?) ORDER BY frame_id, role_id, ordinal
+            SELECT ids.frame_id, v.role_id, v.entity_id, v.text_value, v.integer_value
+            FROM unnest(?::text[]) AS ids(frame_id)
+            CROSS JOIN LATERAL (
+                SELECT v.role_id, v.ordinal, v.entity_id, v.text_value, v.integer_value
+                FROM semantic_memory_frame_role_values v
+                WHERE v.namespace = ? AND v.frame_id = ids.frame_id
+                ORDER BY v.role_id, v.ordinal
+                LIMIT ${FrameDefinition.MAX_ROLES * Frame.MAX_VALUES_PER_ROLE + 1}
+            ) v
+            ORDER BY ids.frame_id, v.role_id, v.ordinal
         """.trimIndent()).use { statement ->
-            statement.setString(1, namespace.value)
+            statement.setString(2, namespace.value)
             connection.createArrayOf("text", ids.map { it.value }.toTypedArray()).useSqlArray { values ->
-                statement.setArray(2, values)
+                statement.setArray(1, values)
                 statement.executeQuery().use { rows ->
                     val grouped = linkedMapOf<Frame.Id, MutableMap<FrameDefinition.Role.Id, MutableList<Frame.RoleValue>>>()
                     while (rows.next()) {
@@ -320,13 +394,15 @@ internal class PostgresSemanticAssertionRecords(private val connection: Connecti
     private fun matchingDefinitionId(head: MemorySnapshot, definition: FrameDefinition): FrameDefinition.Id? {
         val candidates = selectIds("""
             SELECT definition_id FROM semantic_memory_frame_definitions
-            WHERE namespace = ? AND created_in_revision <= ? AND name COLLATE "C" = ? AND description COLLATE "C" = ?
+            WHERE namespace = ? AND content_fingerprint = ? AND created_in_revision <= ?
+                AND name COLLATE "C" = ? AND description COLLATE "C" = ?
             ORDER BY created_in_revision, definition_id
         """) {
             setString(1, head.namespace.value)
-            setLong(2, head.revision)
-            setString(3, definition.name)
-            setString(4, definition.description)
+            setBytes(2, definition.contentFingerprint())
+            setLong(3, head.revision)
+            setString(4, definition.name)
+            setString(5, definition.description)
         }.mapTo(linkedSetOf(), FrameDefinition::Id)
         if (candidates.isEmpty()) return null
         val definitions = loadDefinitions(head, candidates)
@@ -394,8 +470,8 @@ internal class PostgresSemanticAssertionRecords(private val connection: Connecti
 
     private fun insertSource(source: Source) = insert("""
         INSERT INTO semantic_memory_sources (
-            namespace, source_id, content, locator_kind, locator_external_id, observed_at, created_in_revision
-        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            namespace, source_id, content, locator_kind, locator_external_id, observed_at, created_in_revision, content_fingerprint
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     """) {
         setString(1, source.namespace.value)
         setString(2, source.id.value)
@@ -404,18 +480,21 @@ internal class PostgresSemanticAssertionRecords(private val connection: Connecti
         setString(5, source.locator?.externalId)
         setTimestamp(6, source.observedAt?.floorToSqlTimestamp())
         setLong(7, source.createdInRevision)
+        setBytes(8, source.contentFingerprint())
     }
 
     private fun insertDefinition(definition: FrameDefinition) {
         insert("""
-            INSERT INTO semantic_memory_frame_definitions (namespace, definition_id, name, description, created_in_revision)
-            VALUES (?, ?, ?, ?, ?)
+            INSERT INTO semantic_memory_frame_definitions (
+                namespace, definition_id, name, description, created_in_revision, content_fingerprint
+            ) VALUES (?, ?, ?, ?, ?, ?)
         """) {
             setString(1, definition.namespace.value)
             setString(2, definition.id.value)
             setString(3, definition.name)
             setString(4, definition.description)
             setLong(5, definition.createdInRevision)
+            setBytes(6, definition.contentFingerprint())
         }
         connection.prepareStatement("""
             INSERT INTO semantic_memory_frame_definition_roles (namespace, definition_id, role_id, description) VALUES (?, ?, ?, ?)
@@ -478,8 +557,8 @@ internal class PostgresSemanticAssertionRecords(private val connection: Connecti
         }
     }
 
-    private fun ResultSet.toSource(namespace: MemoryNamespace): Source = Source(
-        namespace, Source.Id(getString("source_id")), getString("content"),
+    private fun ResultSet.toSourceMetadata(namespace: MemoryNamespace): Source.Metadata = Source.Metadata(
+        namespace, Source.Id(getString("source_id")),
         getString("locator_kind")?.let { Source.Locator(it, checkNotNull(getString("locator_external_id"))) },
         getTimestamp("observed_at")?.toKotlinInstant(), getLong("source_revision"),
     )
@@ -496,7 +575,12 @@ internal class PostgresSemanticAssertionRecords(private val connection: Connecti
         namespace, Frame.Id(getString("frame_id")), FrameDefinition.Id(getString("definition_id")), getLong("frame_revision"),
     )
 
-    private data class AssertionRow(val assertion: Assertion, val frame: FrameHeader, val source: Source)
+    private data class AssertionRow(
+        val assertion: Assertion,
+        val frame: FrameHeader,
+        val source: Source.Metadata,
+        val quote: String,
+    )
 
     private data class FrameHeader(
         val namespace: MemoryNamespace, val id: Frame.Id, val definitionId: FrameDefinition.Id, val revision: Long,
