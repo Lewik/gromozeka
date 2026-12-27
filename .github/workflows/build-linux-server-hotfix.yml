@@ -1,0 +1,79 @@
+name: Build Linux x64 Server Hotfix
+
+on:
+  push:
+    branches:
+      - ops/build-linux-server-e48b80731
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  SERVER_SOURCE_SHA: e48b8073146e6f824270f3ce5517e122639bc09a
+  SERVER_BUILD_VERSION: 6.12.2-hotfix.e48b8073
+
+jobs:
+  linux-server:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.SERVER_SOURCE_SHA }}
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@9c971963bec38e04b3d30dcc455b5382be2fdbfb
+
+      - name: Test and build Server JAR
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SERVER_SOURCE_SHA"
+          ./gradlew :application:jvmTest \
+            --tests '*MemoryEntityToolCallbacksTest' \
+            --tests '*MemoryToolSupportTest' \
+            :server:bootJar \
+            "-Pgromozeka.version=$SERVER_BUILD_VERSION" \
+            --console=plain
+
+      # The hotfix only changes JVM Server code. Use the verified 6.12.1 Web client.
+      - name: Restore verified Web client
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52119602234
+          name: server-web-assets
+          path: presentation/build/dist/wasmJs/productionExecutable
+
+      - name: Package and verify Linux x64 Server
+        shell: bash
+        run: |
+          set -euo pipefail
+          package=gromozeka-server-linux-x64
+          archive="release-asset/$package.tar.gz"
+          bash deploy/distribution/package-standalone.sh server linux x64 release-asset
+          tar -tzf "$archive" > "$RUNNER_TEMP/server-entries"
+          grep -Fxq "$package/web/index.html" "$RUNNER_TEMP/server-entries"
+          mkdir "$RUNNER_TEMP/server-check"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/server-check" \
+            "$package/runtime/java" "$package/app/gromozeka-server.jar"
+          "$RUNNER_TEMP/server-check/$package/runtime/java/bin/java" -version
+          cmp server/build/libs/gromozeka-server.jar \
+            "$RUNNER_TEMP/server-check/$package/app/gromozeka-server.jar"
+          cd release-asset
+          sha256sum "$package.tar.gz" > SHA256SUMS
+
+      - name: Upload Server archive and checksum
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: gromozeka-server-linux-x64
+          path: |
+            release-asset/gromozeka-server-linux-x64.tar.gz
+            release-asset/SHA256SUMS
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
