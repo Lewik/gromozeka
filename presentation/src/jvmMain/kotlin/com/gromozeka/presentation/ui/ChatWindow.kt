@@ -25,6 +25,7 @@ import com.gromozeka.domain.model.UserDeviceSettings
 import com.gromozeka.presentation.AppComponents
 import com.gromozeka.presentation.services.WindowsWindowAppearance
 import com.gromozeka.presentation.services.WindowStateService
+import java.awt.EventQueue
 import java.awt.event.WindowAdapter
 import java.awt.event.WindowEvent
 
@@ -44,11 +45,11 @@ fun ApplicationScope.ChatWindow(
     val windowSettings = (currentSettings.userDeviceSettings as? UserDeviceSettings.Desktop)?.windowSettings
         ?: UserDeviceSettings.DesktopWindowSettings()
     val savedWindowState = remember { windowStateService.loadWindowState() }
-    val tabSwitcher = remember(appComponents) { desktopConversationTabModifier?.let(::ConversationTabSwitcher) }
+    val shortcuts = remember(appComponents) { DesktopWindowShortcuts(desktopConversationTabModifier) }
 
     LaunchedEffect(visible) {
         if (!visible) {
-            tabSwitcher?.reset()
+            shortcuts.reset()
             appComponents.turnCompletionNotificationService.reportWindowFocus(false)
         }
     }
@@ -67,7 +68,9 @@ fun ApplicationScope.ChatWindow(
     Window(
         state = windowState,
         visible = visible,
-        onPreviewKeyEvent = { event -> visible && tabSwitcher?.windowPreview?.invoke(event) == true },
+        onPreviewKeyEvent = { event ->
+            visible && shortcuts.onWindowPreviewKey(event) { afterDispatch -> EventQueue.invokeLater { afterDispatch() } }
+        },
         alwaysOnTop = windowSettings.alwaysOnTop,
         onCloseRequest = {
             windowStateService.saveWindowState(
@@ -95,9 +98,9 @@ fun ApplicationScope.ChatWindow(
         },
         icon = painterResource("logos/logo-256x256.png")
     ) {
-        DisposableEffect(window, tabSwitcher) {
+        DisposableEffect(window, shortcuts) {
             val focusListener = object : WindowAdapter() {
-                override fun windowLostFocus(event: WindowEvent) { tabSwitcher?.reset() }
+                override fun windowLostFocus(event: WindowEvent) { shortcuts.reset() }
             }
             window.addWindowFocusListener(focusListener)
             onDispose { window.removeWindowFocusListener(focusListener) }
@@ -116,7 +119,7 @@ fun ApplicationScope.ChatWindow(
             modifier = Modifier
                 .fillMaxSize(),
         ) {
-            CompositionLocalProvider(LocalConversationTabSwitcher provides tabSwitcher) {
+            CompositionLocalProvider(LocalDesktopWindowShortcuts provides shortcuts) {
                 GromozekaApp(appComponents = appComponents, skipLoadingScreen = skipLoadingScreen)
             }
         }

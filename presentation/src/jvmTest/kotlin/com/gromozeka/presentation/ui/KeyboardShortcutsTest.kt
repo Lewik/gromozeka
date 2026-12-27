@@ -8,6 +8,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
 import androidx.compose.ui.text.TextRange
@@ -163,9 +164,10 @@ class KeyboardShortcutsTest {
         var activations = 0
         setContent {
             val scope = rememberCoroutineScope()
+            val detector = androidx.compose.runtime.remember { UnifiedGestureDetector(NoOpPttEventHandler, scope) }
+            val shortcuts = rememberFocusedKeyboardShortcuts(settings, true, enabled.value, detector) { activations++ }
             MaterialTheme {
-                Box(Modifier.focusedKeyboardShortcuts(settings, true, enabled.value,
-                    UnifiedGestureDetector(NoOpPttEventHandler, scope), { activations++ })) {
+                Box(Modifier.onPreviewKeyEvent(shortcuts::onPreviewKey)) {
                     OutlinedTextField(value.value, { value.value = it }, modifier = Modifier.testTag("input"))
                 }
             }
@@ -204,10 +206,12 @@ class KeyboardShortcutsTest {
         setContent {
             val scope = rememberCoroutineScope()
             val detector = androidx.compose.runtime.remember { UnifiedGestureDetector(handler, scope) }
+            val settings = KeyboardShortcutSettings(bindings = KeyboardShortcutSettings.defaultBindings().map {
+                if (it.action == KeyboardShortcutAction.PUSH_TO_TALK) it.copy(enabled = true) else it
+            })
+            val shortcuts = rememberFocusedKeyboardShortcuts(settings, true, true, detector) {}
             MaterialTheme {
-                Box(Modifier.focusedKeyboardShortcuts(KeyboardShortcutSettings(bindings = KeyboardShortcutSettings.defaultBindings().map {
-                    if (it.action == KeyboardShortcutAction.PUSH_TO_TALK) it.copy(enabled = true) else it
-                }), true, true, detector, {})) {
+                Box(Modifier.onPreviewKeyEvent(shortcuts::onPreviewKey)) {
                     OutlinedTextField("draft", {}, modifier = Modifier.testTag("input"))
                 }
             }

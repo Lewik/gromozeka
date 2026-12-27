@@ -59,7 +59,6 @@ internal class ConversationTabSwitcher(private val modifier: KeyboardShortcutMod
 
     private var selecting by mutableStateOf<Selection?>(null)
     private val capturedKeys = mutableSetOf<Key>()
-    var windowPreview: ((KeyEvent) -> Boolean)? = null
     var composerIsComposing: (() -> Boolean)? = null
 
     private val modifierKeys = when (modifier) {
@@ -153,7 +152,7 @@ internal fun ConversationTabSwitcherDialog(
     activities: Map<Conversation.Id, ConversationActivityPresentation>,
     onSelect: (Conversation.Id) -> Unit,
     onCancel: () -> Unit,
-    onPreviewKey: (KeyEvent) -> Boolean,
+    onPreviewKey: ((KeyEvent) -> Boolean)?,
 ) {
     val translation = LocalTranslation.current
     Dialog(
@@ -164,7 +163,8 @@ internal fun ConversationTabSwitcherDialog(
         LaunchedEffect(focus) { focus.requestFocus() }
         Surface(
             Modifier.padding(24.dp).widthIn(max = 560.dp).fillMaxWidth()
-                .onPreviewKeyEvent(onPreviewKey).focusRequester(focus).focusable()
+                .then(onPreviewKey?.let { Modifier.onPreviewKeyEvent(it) } ?: Modifier)
+                .focusRequester(focus).focusable()
                 .testTag("conversation-tab-switcher"),
             shape = MaterialTheme.shapes.large,
             tonalElevation = 6.dp,
