@@ -724,9 +724,9 @@ class AiRuntimeCassetteProxyTest {
             ),
             modelSpecs = modelSpecs,
             modelConfigurations = modelConfigurations,
-            runtimeAssignments = AiRuntimeAssignment.Purpose.entries.map { purpose ->
-                AiRuntimeAssignment(purpose, selection)
-            },
+            runtimeAssignments = AiRuntimeAssignment.Purpose.entries
+                .filter { it.requiresExplicitAssignment }
+                .map { AiRuntimeAssignment(it, selection) },
             defaultAgentId = AgentDefinition.Id("test-agent"),
         )
     }

@@ -8,6 +8,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import com.gromozeka.domain.model.Conversation
 import com.gromozeka.domain.model.ConversationInitiator
+import com.gromozeka.domain.model.RuntimeCatalogTemplateDefaults
 import com.gromozeka.domain.model.SecretRef
 import com.gromozeka.domain.model.ai.AiCatalogSecretMutation
 import com.gromozeka.domain.model.ai.AiCatalogSecretSlot
@@ -47,7 +48,9 @@ class ConversationCreationE2eTest {
                 val (conversation, agents) = runBlocking {
                     val catalog = components.aiConfigurationService.catalog
                     val defaultAgent = checkNotNull(components.agentService.findById(catalog.defaultAgentId))
+                    val operator = checkNotNull(components.agentService.findById(RuntimeCatalogTemplateDefaults.operatorAgentId))
                     val configurationId = defaultAgent.runtimeSelection.modelConfigurationId
+                    val fixtureConfigurationIds = setOf(configurationId, operator.runtimeSelection.modelConfigurationId)
                     val inactiveConfiguration = catalog.modelConfigurations.single { it.id == configurationId }
                         .copy(id = AiModelConfiguration.Id("auto-fixture-unavailable"))
                     check(catalog.connectionFor(inactiveConfiguration)?.enabled == false)
@@ -66,13 +69,16 @@ class ConversationCreationE2eTest {
                                 textGeneration = AiModelSpec.Limits.TextGeneration(128_000, 1_000),
                             ),
                         ),
-                        modelConfigurations = catalog.modelConfigurations.filterNot { it.id == configurationId } + inactiveConfiguration + AiModelConfiguration(
-                            id = configurationId,
-                            connectionId = connection.id,
-                            providerModelId = "auto-fixture",
-                            displayName = "Automatic response fixture",
-                            assistantResponseFormat = AiModelConfiguration.AssistantResponseFormat.TEXT,
-                        ),
+                        modelConfigurations = catalog.modelConfigurations.filterNot { it.id in fixtureConfigurationIds } +
+                            inactiveConfiguration + fixtureConfigurationIds.map { id ->
+                                AiModelConfiguration(
+                                    id = id,
+                                    connectionId = connection.id,
+                                    providerModelId = "auto-fixture",
+                                    displayName = "Automatic response fixture",
+                                    assistantResponseFormat = AiModelConfiguration.AssistantResponseFormat.TEXT,
+                                )
+                            },
                         runtimeAssignments = catalog.runtimeAssignments.map { assignment ->
                             if (assignment.purpose == AiRuntimeAssignment.Purpose.DEFAULT_CHAT ||
                                 assignment.purpose == AiRuntimeAssignment.Purpose.TOOL_CATALOG_SUMMARY) {
