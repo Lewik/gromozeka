@@ -3,6 +3,7 @@ package com.gromozeka.application.service
 import com.gromozeka.domain.model.Conversation
 import com.gromozeka.domain.service.AiConfigurationService
 import com.gromozeka.domain.service.ConversationExecutionState
+import com.gromozeka.domain.service.ConversationRuntimeCompletion
 import com.gromozeka.domain.service.ConversationRuntimeCoordinator
 import com.gromozeka.domain.service.ConversationRuntimeEvent
 import com.gromozeka.domain.service.ConversationRuntimeEventBus
@@ -12,6 +13,7 @@ import com.gromozeka.domain.service.ConversationRuntimeSchedulingSignal
 import com.gromozeka.domain.service.ConversationRuntimeStateSyncService
 import com.gromozeka.domain.service.ConversationRuntimeTask
 import com.gromozeka.domain.service.ConversationRuntimeTaskGuard
+import com.gromozeka.domain.service.ConversationRuntimeTaskIncident
 import com.gromozeka.domain.service.ConversationRuntimeTaskOutcome
 import com.gromozeka.domain.service.ConversationRuntimeWorkItem
 import com.gromozeka.domain.service.WorkspaceDomainService
@@ -298,15 +300,18 @@ class ConversationRuntimeExecutor(
             cancelInterruptedExecution(task.conversationId)
             currentCoroutineContext().ensureActive()
             for (guard in taskGuardProvider?.orderedStream()?.use { it.toList() }.orEmpty()) guard.validate(task)
-            val outcome = taskRunnerProvider.getObject().runRuntimeTask(task, executor) { message ->
-                publishRuntimeEvent(
-                    ConversationRuntimeEvent.MessageEmitted(
-                        conversationId = task.conversationId,
-                        taskId = task.id,
-                        message = message,
-                        turnId = task.turnId,
+            val outcome = taskRunnerProvider.getObject().runRuntimeTask(task, executor) { emission ->
+                when (emission) {
+                    is ConversationRuntimeTaskRunner.Emission.Message -> publishRuntimeEvent(
+                        ConversationRuntimeEvent.MessageEmitted(
+                            conversationId = task.conversationId,
+                            taskId = task.id,
+                            message = emission.message,
+                            turnId = task.turnId,
+                        )
                     )
-                )
+                    ConversationRuntimeTaskRunner.Emission.ResponseCompleted -> publishAgentResponseCompleted(task)
+                }
             }
             val completedInsertions = runtimeCoordinator.schedulingSnapshot(task.conversationId).activeInsertions
                 .filter { it.payload is ConversationRuntimeTask.Payload.BackgroundActivityCompletion }
@@ -316,6 +321,13 @@ class ConversationRuntimeExecutor(
                     "Conversation runtime task ownership was lost before completion: " +
                         "conversation=${task.conversationId.value} task=${task.id.value} executor=$executor"
                 )
+            }
+            when (outcome) {
+                ConversationRuntimeTaskOutcome.CompleteTurn,
+                ConversationRuntimeTaskOutcome.CompleteWithoutNotification,
+                -> if (task.isAgentWork()) publishAgentResponseCompleted(task)
+                is ConversationRuntimeTaskOutcome.Failed -> publishAgentTurnFailure(task, outcome.reason)
+                else -> Unit
             }
             notifyBackgroundDeliveryFinished(task)
             completedInsertions.forEach { notifyBackgroundDeliveryFinished(it) }
@@ -438,13 +450,7 @@ class ConversationRuntimeExecutor(
         }
         incidents.forEach { incident ->
             publishRuntimeSnapshot(incident.task.conversationId)
-            publishRuntimeEvent(
-                ConversationRuntimeEvent.ExecutionFailed(
-                    conversationId = incident.task.conversationId,
-                    message = incident.message,
-                    failureType = incident.kind.name,
-                )
-            )
+            publishIncidentFailure(incident)
         }
         if (incidents.isNotEmpty()) {
             log.warn {
@@ -470,13 +476,7 @@ class ConversationRuntimeExecutor(
         ) ?: return
         backgroundActivityLifecycleProvider?.getIfAvailable()?.deliveryFinished(incident.task.conversationId)
         publishRuntimeSnapshot(item.conversationId)
-        publishRuntimeEvent(
-            ConversationRuntimeEvent.ExecutionFailed(
-                conversationId = item.conversationId,
-                message = incident.message,
-                failureType = incident.kind.name,
-            )
-        )
+        publishIncidentFailure(incident)
     }
 
     private suspend fun recordClaimedTaskFailure(
@@ -567,11 +567,31 @@ class ConversationRuntimeExecutor(
         if (incident == null) return
         backgroundActivityLifecycleProvider?.getIfAvailable()?.deliveryFinished(incident.task.conversationId)
         publishRuntimeSnapshot(key.conversationId)
+        publishIncidentFailure(incident)
+    }
+
+    private suspend fun publishIncidentFailure(incident: ConversationRuntimeTaskIncident) {
+        val reason = when (incident.kind) {
+            ConversationRuntimeTaskIncident.Kind.DELIVERY_FAILED -> ConversationRuntimeCompletion.Reason.DELIVERY_FAILED
+            ConversationRuntimeTaskIncident.Kind.OUTCOME_UNKNOWN -> ConversationRuntimeCompletion.Reason.EXECUTION_OUTCOME_UNKNOWN
+        }
+        publishAgentTurnFailure(incident.task, reason)
         publishRuntimeEvent(ConversationRuntimeEvent.ExecutionFailed(
-            conversationId = key.conversationId,
+            conversationId = incident.task.conversationId,
             message = incident.message,
             failureType = incident.kind.name,
         ))
+    }
+
+    private suspend fun publishAgentResponseCompleted(task: ConversationRuntimeTask) {
+        check(task.isAgentWork()) { "Only agent work can complete a response" }
+        publishRuntimeEvent(ConversationRuntimeEvent.AgentResponseCompleted(task.conversationId, task.turnId, task.id))
+    }
+
+    private suspend fun publishAgentTurnFailure(task: ConversationRuntimeTask, reason: ConversationRuntimeCompletion.Reason) {
+        if (task.isAgentWork()) {
+            publishRuntimeEvent(ConversationRuntimeEvent.AgentTurnFailed(task.conversationId, task.turnId, task.id, reason))
+        }
     }
 
     private suspend fun finishRuntimeIfIdle(conversationId: Conversation.Id): Boolean {
@@ -609,6 +629,9 @@ class ConversationRuntimeExecutor(
             is ConversationRuntimeEvent.ReplayCompleted -> copy(cursorSequence = sequence)
             is ConversationRuntimeEvent.MessageEmitted -> copy(cursorSequence = sequence)
             is ConversationRuntimeEvent.HistoryChanged -> copy(cursorSequence = sequence)
+            is ConversationRuntimeEvent.CompactionWaitChanged -> copy(cursorSequence = sequence)
+            is ConversationRuntimeEvent.AgentResponseCompleted -> copy(cursorSequence = sequence)
+            is ConversationRuntimeEvent.AgentTurnFailed -> copy(cursorSequence = sequence)
             is ConversationRuntimeEvent.ExecutionCompleted -> copy(cursorSequence = sequence)
             is ConversationRuntimeEvent.ExecutionFailed -> copy(cursorSequence = sequence)
         }

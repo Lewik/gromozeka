@@ -3,12 +3,12 @@ package com.gromozeka.client
 import com.gromozeka.domain.model.PcmAudioChunk
 import com.gromozeka.domain.model.SpeechAvailabilityFailure
 import com.gromozeka.domain.model.ai.AiRuntimeSelection
-import com.gromozeka.domain.service.LiveTranscriptionException
+import com.gromozeka.domain.service.RealtimeTranscriptionException
 import com.gromozeka.remote.protocol.GetRealtimeTranscriptionAvailabilityRequest
 import com.gromozeka.remote.protocol.RealtimeTranscriptionAvailabilityResponse
 import com.gromozeka.remote.protocol.RealtimeTranscriptionResultMode
 import com.gromozeka.remote.protocol.ServerPayload
-import com.gromozeka.remote.protocol.StartLiveInterpreterRequest
+import com.gromozeka.remote.protocol.StartRealtimeTranscriptionRequest
 import com.gromozeka.shared.uuid.uuid7
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
@@ -22,7 +22,6 @@ interface RealtimeTranscriptionClient {
     suspend fun start(
         languages: List<String>,
         selection: AiRuntimeSelection? = null,
-        nativeTranslationLanguage: String? = null,
         sonioxEndpointDetectionEnabled: Boolean = false,
         resultMode: RealtimeTranscriptionResultMode = RealtimeTranscriptionResultMode.SEGMENTS,
         sessionId: String = uuid7(),
@@ -49,22 +48,20 @@ class RemoteRealtimeTranscriptionService internal constructor(
     override suspend fun start(
         languages: List<String>,
         selection: AiRuntimeSelection?,
-        nativeTranslationLanguage: String?,
         sonioxEndpointDetectionEnabled: Boolean,
         resultMode: RealtimeTranscriptionResultMode,
         sessionId: String,
     ): RealtimeTranscriptionRemoteSession {
         val session = try {
-            client.startRealtimeTranscription(StartLiveInterpreterRequest(
+            client.startRealtimeTranscription(StartRealtimeTranscriptionRequest(
                 sessionId = sessionId,
                 languages = languages,
                 transcriptionRuntimeSelection = selection,
-                nativeTranslationLanguage = nativeTranslationLanguage,
                 sonioxEndpointDetectionEnabled = sonioxEndpointDetectionEnabled,
                 resultMode = resultMode,
             ))
         } catch (error: RemoteConnectionLostException) {
-            throw LiveTranscriptionException("Realtime connection to Gromozeka was lost", retryable = true, cause = error)
+            throw RealtimeTranscriptionException("Realtime connection to Gromozeka was lost", retryable = true, cause = error)
         }
         return object : RealtimeTranscriptionRemoteSession {
             private val lifecycleMutex = Mutex()
@@ -74,7 +71,7 @@ class RemoteRealtimeTranscriptionService internal constructor(
             override val sessionId: String = session.sessionId
             override val events: Flow<ServerPayload> = session.channel.receiveAsFlow().catch { error ->
                 if (error is RemoteConnectionLostException) {
-                    throw LiveTranscriptionException(
+                    throw RealtimeTranscriptionException(
                         "Realtime connection to Gromozeka was lost",
                         retryable = true,
                         cause = error,

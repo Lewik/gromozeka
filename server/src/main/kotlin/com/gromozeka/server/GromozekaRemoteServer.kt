@@ -125,9 +125,10 @@ class GromozekaRemoteServer(
     private val sttService: SpeechTranscriptionService,
     private val ttsService: TtsService,
     private val memoryStore: MemoryStore,
-    private val liveInterpreterApplicationService: LiveInterpreterApplicationService,
-    private val liveTranslationApplicationService: LiveTranslationApplicationService,
-    private val liveVoiceProviderVadApplicationService: LiveVoiceProviderVadApplicationService,
+    private val realtimeTranscriptionApplicationService: RealtimeTranscriptionApplicationService,
+    private val threadVoiceSessionApplicationService: ThreadVoiceSessionApplicationService,
+    private val liveVoiceApplicationService: LiveVoiceApplicationService,
+    private val textTranslationApplicationService: TextTranslationApplicationService,
     private val speechCaptureApplicationService: SpeechCaptureApplicationService,
     private val clientPresentationRegistry: ClientPresentationRegistry,
     private val authenticationService: AuthenticationService,
@@ -155,11 +156,11 @@ class GromozekaRemoteServer(
         val sender = RemoteSessionSender(session)
         val conversationSubscriptions = mutableMapOf<String, Job>()
         val stateSubscriptions = mutableMapOf<String, Job>()
-        val liveInterpreterOwner = LiveInterpreterSessionOwner(
+        val realtimeTranscriptionOwner = RealtimeTranscriptionSessionOwner(
             userId = authenticatedSession.principal.user.id,
             connectionId = connectionId,
         )
-        val liveVoiceProviderVadOwner = LiveVoiceProviderVadSessionOwner(
+        val threadVoiceSessionOwner = ThreadVoiceSessionOwner(
             userId = authenticatedSession.principal.user.id,
             connectionId = connectionId,
         )
@@ -220,8 +221,8 @@ class GromozekaRemoteServer(
                                         request = payload,
                                         encoding = encoding,
                                         user = currentUser,
-                                        liveInterpreterOwner = liveInterpreterOwner,
-                                        liveVoiceProviderVadOwner = liveVoiceProviderVadOwner,
+                                        realtimeTranscriptionOwner = realtimeTranscriptionOwner,
+                                        threadVoiceSessionOwner = threadVoiceSessionOwner,
                                         speechCaptureOwner = speechCaptureOwner,
                                     )
                                 }
@@ -260,16 +261,23 @@ class GromozekaRemoteServer(
                             is SynthesizeSpeechStreamCommand -> launch {
                                 handleSynthesizeSpeechStream(sender, envelope.id, payload, encoding)
                             }
-                            is LiveInterpreterAudioChunkCommand ->
-                                liveInterpreterApplicationService.append(liveInterpreterOwner, currentUser, payload)
-                            is StopLiveInterpreterCommand ->
-                                liveInterpreterApplicationService.stop(liveInterpreterOwner, payload)
-                            is CancelLiveInterpreterCommand ->
-                                liveInterpreterApplicationService.cancel(liveInterpreterOwner, payload)
-                            is LiveVoiceProviderVadAudioChunkCommand ->
-                                liveVoiceProviderVadApplicationService.append(liveVoiceProviderVadOwner, payload)
-                            is StopLiveVoiceProviderVadCommand ->
-                                liveVoiceProviderVadApplicationService.stop(liveVoiceProviderVadOwner, payload)
+                            is RealtimeTranscriptionAudioChunkCommand ->
+                                realtimeTranscriptionApplicationService.append(realtimeTranscriptionOwner, currentUser, payload)
+                            is StopRealtimeTranscriptionCommand ->
+                                realtimeTranscriptionApplicationService.stop(realtimeTranscriptionOwner, payload)
+                            is CancelRealtimeTranscriptionCommand ->
+                                realtimeTranscriptionApplicationService.cancel(realtimeTranscriptionOwner, payload)
+                            is ThreadVoiceSessionAudioChunkCommand ->
+                                threadVoiceSessionApplicationService.append(
+                                    threadVoiceSessionOwner,
+                                    currentUser,
+                                    payload.sessionId,
+                                    payload.chunk,
+                                )
+                            is StopThreadVoiceSessionCommand ->
+                                threadVoiceSessionApplicationService.stop(threadVoiceSessionOwner, payload.sessionId)
+                            is CancelThreadVoiceSessionCommand ->
+                                threadVoiceSessionApplicationService.cancel(threadVoiceSessionOwner, payload.sessionId)
                         }
                     }
                 }
@@ -294,12 +302,13 @@ class GromozekaRemoteServer(
                     }
                     cleanUpSessionResource(connectionId, "live interpreter") {
                         withTimeout(SESSION_CLEANUP_TIMEOUT_MILLIS) {
-                            liveInterpreterApplicationService.stopOwnedBy(liveInterpreterOwner)
+                            realtimeTranscriptionApplicationService.stopOwnedBy(realtimeTranscriptionOwner)
                         }
                     }
-                    cleanUpSessionResource(connectionId, "voice provider VAD") {
+                    liveVoiceApplicationService.disconnect(connectionId)
+                    cleanUpSessionResource(connectionId, "thread voice session") {
                         withTimeout(SESSION_CLEANUP_TIMEOUT_MILLIS) {
-                            liveVoiceProviderVadApplicationService.stopOwnedBy(liveVoiceProviderVadOwner)
+                            threadVoiceSessionApplicationService.stopOwnedBy(threadVoiceSessionOwner)
                         }
                     }
                     cleanUpSessionResource(connectionId, "speech capture") {
@@ -326,10 +335,10 @@ class GromozekaRemoteServer(
             this is CreateConversationPinRequest || this is UpdateConversationPinRequest || this is DeleteConversationPinRequest ||
             this is GetSpeechCaptureAvailabilityRequest ||
             this is StartSpeechCaptureRequest ||
+            this is StartThreadVoiceSessionRequest ||
             this is StopSpeechCaptureRequest ||
             this is CancelSpeechCaptureRequest ||
-            this is StartLiveVoiceProviderVadRequest ||
-            this is TranslateLiveTextRequest ||
+            this is TranslateConversationMessageRequest ||
             this is EditMessageRequest ||
             this is DeleteMessagesRequest ||
             this is CompactMessagesRequest
@@ -341,8 +350,8 @@ class GromozekaRemoteServer(
         request: ClientRequest,
         encoding: RemoteProtocolEncoding,
         user: User,
-        liveInterpreterOwner: LiveInterpreterSessionOwner,
-        liveVoiceProviderVadOwner: LiveVoiceProviderVadSessionOwner,
+        realtimeTranscriptionOwner: RealtimeTranscriptionSessionOwner,
+        threadVoiceSessionOwner: ThreadVoiceSessionOwner,
         speechCaptureOwner: SpeechCaptureSessionOwner,
     ) {
         val response = try {
@@ -853,6 +862,10 @@ class GromozekaRemoteServer(
                     runMemoryAction(request.conversationId, request.action)
                     MemoryActionAcceptedResponse()
                 }
+                is StartLiveVoiceRequest -> liveVoiceApplicationService.start(connectionId, user, request)
+                is SubmitLiveVoiceTextRequest -> OperationResultResponse(liveVoiceApplicationService.submit(connectionId, user, request))
+                is CloseLiveVoiceRequest -> OperationResultResponse(liveVoiceApplicationService.close(connectionId, user, request.sessionId))
+                is SubmitLiveScreenRequest -> OperationResultResponse(liveVoiceApplicationService.submitScreen(connectionId, user, request))
                 is SubmitMessageRequest -> OperationResultResponse(
                     conversationRuntimeIngressService.submitMessage(
                         user,
@@ -929,18 +942,18 @@ class GromozekaRemoteServer(
                 )
                 is SynthesizeSpeechRequest -> synthesizeSpeech(request)
                 GetRealtimeTranscriptionAvailabilityRequest ->
-                    liveInterpreterApplicationService.availability(user)
-                is StartLiveInterpreterRequest ->
-                    liveInterpreterApplicationService.start(liveInterpreterOwner, user, request) { payload ->
+                    realtimeTranscriptionApplicationService.availability(user)
+                GetThreadVoiceSessionAvailabilityRequest ->
+                    threadVoiceSessionApplicationService.availability(user)
+                is StartThreadVoiceSessionRequest ->
+                    threadVoiceSessionApplicationService.start(threadVoiceSessionOwner, user, request) { payload ->
                         sender.send(uuid7(), payload, encoding)
                     }
-                is TranslateLiveTextRequest -> liveTranslationApplicationService.translate(user, request)
-                GetLiveVoiceProviderVadAvailabilityRequest ->
-                    liveVoiceProviderVadApplicationService.availability()
-                is StartLiveVoiceProviderVadRequest ->
-                    liveVoiceProviderVadApplicationService.start(liveVoiceProviderVadOwner, user, request) { payload ->
+                is StartRealtimeTranscriptionRequest ->
+                    realtimeTranscriptionApplicationService.start(realtimeTranscriptionOwner, user, request) { payload ->
                         sender.send(uuid7(), payload, encoding)
                     }
+                is TranslateConversationMessageRequest -> textTranslationApplicationService.translate(user, request)
             }
         } catch (error: CancellationException) {
             throw error
@@ -1009,6 +1022,7 @@ class GromozekaRemoteServer(
                                     subscriptionId = command.subscriptionId,
                                     conversationId = event.conversationId,
                                     taskId = event.taskId,
+                                    turnId = event.turnId,
                                     message = view.second.message,
                                     historyThreadId = view.first,
                                     historyPosition = view.second.position,
@@ -1024,11 +1038,19 @@ class GromozekaRemoteServer(
                                         conversationId = event.conversationId,
                                         eventKey = "message:${event.message.id.value}",
                                     )
-                                } else {
+                                } else if ((event.message.author as? Conversation.Message.Author.Agent)?.agentDefinitionId !=
+                                    com.gromozeka.domain.model.RuntimeCatalogTemplateDefaults.operatorAgentId ||
+                                    !liveVoiceApplicationService.hasActiveCall(currentUser.id, event.conversationId)
+                                ) {
                                     clientPresentationRegistry.present(currentUser.id, event.message)
                                 }
                             }
                         }
+                        is ConversationRuntimeEvent.CompactionWaitChanged -> if (liveEventsStarted &&
+                            liveVoiceApplicationService.hasActiveCall(currentUser.id, event.conversationId)
+                        ) sender.send(command.subscriptionId, ConversationCompactionWaitChangedEvent(
+                            command.subscriptionId, event.conversationId, event.taskId, event.waiting,
+                        ), encoding)
                         is ConversationRuntimeEvent.HistoryChanged -> sender.send(
                             command.subscriptionId,
                             ConversationHistoryChangedEvent(
@@ -1050,6 +1072,16 @@ class GromozekaRemoteServer(
                             ),
                             encoding,
                         )
+                        is ConversationRuntimeEvent.AgentResponseCompleted -> if (
+                            liveVoiceApplicationService.hasActiveCall(currentUser.id, event.conversationId)
+                        ) sender.send(command.subscriptionId, ConversationAgentResponseCompletedEvent(
+                            command.subscriptionId, event.conversationId, event.turnId, event.taskId, event.cursorSequence,
+                        ), encoding)
+                        is ConversationRuntimeEvent.AgentTurnFailed -> if (
+                            liveVoiceApplicationService.hasActiveCall(currentUser.id, event.conversationId)
+                        ) sender.send(command.subscriptionId, ConversationAgentTurnFailedEvent(
+                            command.subscriptionId, event.conversationId, event.turnId, event.taskId, event.reason, event.cursorSequence,
+                        ), encoding)
                         is ConversationRuntimeEvent.ExecutionFailed -> {
                             sender.send(
                                 command.subscriptionId,

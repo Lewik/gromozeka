@@ -84,6 +84,7 @@ data class ConversationRuntimeTask(
         data class AgentInvocation(
             val userMessage: Conversation.Message,
             val agentDefinitionId: AgentDefinition.Id,
+            val expectedThreadId: Conversation.Thread.Id? = null,
         ) : Payload
 
         @Serializable
@@ -908,6 +909,32 @@ sealed interface ConversationRuntimeEvent {
     ) : ConversationRuntimeEvent
 
     @Serializable
+    data class CompactionWaitChanged(
+        override val conversationId: Conversation.Id,
+        val taskId: ConversationRuntimeTask.Id,
+        val waiting: Boolean,
+        override val cursorSequence: Long? = null,
+    ) : ConversationRuntimeEvent
+
+    /** The response to inputs already applied to this turn is complete, even if the turn continues. */
+    @Serializable
+    data class AgentResponseCompleted(
+        override val conversationId: Conversation.Id,
+        val turnId: ConversationRuntimeTurnId,
+        val taskId: ConversationRuntimeTask.Id,
+        override val cursorSequence: Long? = null,
+    ) : ConversationRuntimeEvent
+
+    @Serializable
+    data class AgentTurnFailed(
+        override val conversationId: Conversation.Id,
+        val turnId: ConversationRuntimeTurnId,
+        val taskId: ConversationRuntimeTask.Id,
+        val reason: ConversationRuntimeCompletion.Reason,
+        override val cursorSequence: Long? = null,
+    ) : ConversationRuntimeEvent
+
+    @Serializable
     data class ExecutionCompleted(
         override val conversationId: Conversation.Id,
         val shouldNotifyUser: Boolean = true,
@@ -950,6 +977,9 @@ fun ConversationRuntimeEvent.forDurableJournal(): ConversationRuntimeEvent = whe
     is ConversationRuntimeEvent.SnapshotUpdated,
     is ConversationRuntimeEvent.ReplayCompleted,
     is ConversationRuntimeEvent.HistoryChanged,
+    is ConversationRuntimeEvent.CompactionWaitChanged,
+    is ConversationRuntimeEvent.AgentResponseCompleted,
+    is ConversationRuntimeEvent.AgentTurnFailed,
     is ConversationRuntimeEvent.ExecutionCompleted,
     is ConversationRuntimeEvent.ExecutionFailed,
     -> this

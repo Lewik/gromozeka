@@ -75,6 +75,57 @@ sealed interface UserIdentity {
             require(displayName.isNotBlank())
         }
     }
+
+    @Serializable
+    @SerialName("voice_speaker")
+    data class VoiceSpeaker(
+        val voiceSessionId: String,
+        val speakerId: String,
+    ) : UserIdentity {
+        override val key: String
+            get() = "voice:${voiceSessionId.length}:$voiceSessionId:$speakerId"
+
+        init {
+            require(voiceSessionId.isNotBlank() && voiceSessionId.length <= MAX_VOICE_SESSION_ID_LENGTH) {
+                "Voice session id must contain 1 to $MAX_VOICE_SESSION_ID_LENGTH characters"
+            }
+            require(speakerId.isNotBlank() && speakerId.length <= MAX_SPEAKER_ID_LENGTH) {
+                "Voice speaker id must contain 1 to $MAX_SPEAKER_ID_LENGTH characters"
+            }
+            require('\u0000' !in voiceSessionId && '\u0000' !in speakerId) {
+                "Voice speaker identity must not contain NUL characters"
+            }
+        }
+
+        companion object {
+            const val MAX_VOICE_SESSION_ID_LENGTH = 128
+            const val MAX_SPEAKER_ID_LENGTH = 64
+        }
+    }
+}
+
+@Serializable
+data class VoiceSpeakerBinding(
+    val identity: UserIdentity.VoiceSpeaker,
+    val user: User,
+    val identityKey: String = identity.key,
+) {
+    init {
+        require(identityKey == identity.key) { "Voice speaker binding key must match its identity" }
+    }
+}
+
+sealed interface VoiceSpeakerBindingResult {
+    data class Bound(
+        val user: User,
+        val previousOwnerId: User.Id,
+        val changed: Boolean,
+    ) : VoiceSpeakerBindingResult
+
+    data class Conflict(val currentOwner: User) : VoiceSpeakerBindingResult
+    data object IdentityNotFound : VoiceSpeakerBindingResult
+    data object TargetUserNotFound : VoiceSpeakerBindingResult
+    data class TargetUserInactive(val targetUser: User) : VoiceSpeakerBindingResult
 }
 
 data class LocalPasswordCredential(

@@ -667,7 +667,7 @@ private external fun prewarmBrowserAudioRecorder(manager: JsAny)
                     } else if (event.data?.type === "samples") {
                         if (handle.finalized || handle.cancelRequested) return;
                         if (!retainRecording && queuedChunks >= 32) {
-                            fail(Object.assign(new Error("Live audio processing buffer overflow"), { messageKey: "interpreter.audioBacklog" }));
+                            fail(Object.assign(new Error("Realtime audio processing buffer overflow"), { messageKey: "voice.audioBacklog" }));
                             return;
                         }
                         if (retainRecording) chunks.push(event.data.samples);

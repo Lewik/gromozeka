@@ -267,9 +267,14 @@ class TabViewModel(
             } catch (error: Exception) { _historyError.value = error.message }
         }
     }
-    val externalChannel = projectConversations.map { conversations ->
-        conversations.firstOrNull { it.id == conversationId }?.externalChannel
+    val conversation = projectConversations.map { conversations ->
+        conversations.firstOrNull { it.id == conversationId }
     }.stateIn(scope, SharingStarted.WhileSubscribed(5000), null)
+
+    val conversationDisplayName: String get() = conversationTitle()
+
+    val externalChannel = conversation.map { it?.externalChannel }
+        .stateIn(scope, SharingStarted.WhileSubscribed(5000), null)
 
     val agents: StateFlow<List<AgentDefinition>> = projectAgents
         .stateIn(scope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -527,6 +532,9 @@ class TabViewModel(
                 if (needsRefresh) loadMessages()
             }
             is ConversationRuntimeEvent.HistoryChanged -> loadMessages()
+            is ConversationRuntimeEvent.CompactionWaitChanged,
+            is ConversationRuntimeEvent.AgentResponseCompleted,
+            is ConversationRuntimeEvent.AgentTurnFailed -> Unit
             is ConversationRuntimeEvent.ExecutionCompleted -> {
                 finishRuntimeExecution()
                 if (runtimeReplayCompleted && event.shouldNotifyUser) {

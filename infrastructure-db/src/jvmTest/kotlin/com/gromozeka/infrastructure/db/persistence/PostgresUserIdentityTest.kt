@@ -4,6 +4,7 @@ import com.gromozeka.domain.model.Conversation
 import com.gromozeka.domain.model.LocalPasswordCredential
 import com.gromozeka.domain.model.User
 import com.gromozeka.domain.model.UserIdentity
+import com.gromozeka.domain.model.VoiceSpeakerBindingResult
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -54,6 +55,113 @@ class PostgresUserIdentityTest {
             val renamed = repository.observeTelegramIdentity(telegram.copy(displayName = "New name"), Clock.System.now())
             assertEquals(friend.id, renamed.id)
             assertEquals("New name", renamed.displayName)
+
+            val voiceIdentity = UserIdentity.VoiceSpeaker("voice-session", "1")
+            val voiceObserved = coroutineScope {
+                (1..6).map { async { repository.observeVoiceSpeakerIdentity(voiceIdentity, Clock.System.now()) } }.awaitAll()
+            }
+            val speaker = voiceObserved.first()
+            assertEquals(1, voiceObserved.map { it.id }.distinct().size)
+            assertNotEquals(owner.id, speaker.id)
+            assertNotEquals(friend.id, speaker.id)
+            assertEquals(listOf(voiceIdentity), speaker.identities)
+            assertEquals("Speaker 1", speaker.displayName)
+            assertEquals(User.Status.ACTIVE, speaker.status)
+            assertEquals(User.Role.MEMBER, speaker.role)
+            assertNull(speaker.username)
+            assertFalse(speaker.canLogin || speaker.canUseAi)
+            assertNull(repository.findPasswordCredential(speaker.id))
+            assertEquals(speaker.id, repository.findUserByIdentityKey(voiceIdentity.key)?.id)
+            assertEquals(speaker.id, repository.observeVoiceSpeakerIdentity(voiceIdentity, Clock.System.now()).id)
+            val sameSpeakerInAnotherSession = repository.observeVoiceSpeakerIdentity(
+                UserIdentity.VoiceSpeaker("another-session", "1"),
+                Clock.System.now(),
+            )
+            assertNotEquals(speaker.id, sameSpeakerInAnotherSession.id)
+
+            val racingIdentity = UserIdentity.VoiceSpeaker("racing-session", "1")
+            val racingOwner = repository.observeVoiceSpeakerIdentity(racingIdentity, Clock.System.now())
+            val racingResults = coroutineScope {
+                listOf(owner.id, friend.id).map { targetUserId ->
+                    async {
+                        repository.bindVoiceSpeakerIdentity(
+                            identity = racingIdentity,
+                            expectedOwnerId = racingOwner.id,
+                            targetUserId = targetUserId,
+                            now = Clock.System.now(),
+                        )
+                    }
+                }.awaitAll()
+            }
+            assertEquals(1, racingResults.filterIsInstance<VoiceSpeakerBindingResult.Bound>().count { it.changed })
+            assertEquals(1, racingResults.filterIsInstance<VoiceSpeakerBindingResult.Conflict>().size)
+            assertTrue(repository.observeVoiceSpeakerIdentity(racingIdentity, Clock.System.now()).id in setOf(owner.id, friend.id))
+
+            val voiceMessage = Conversation.Message(
+                id = Conversation.Message.Id("voice-message"),
+                conversationId = Conversation.Id("channel"),
+                role = Conversation.Message.Role.USER,
+                author = Conversation.Message.Author.User(speaker.id, speaker.displayName, voiceIdentity.key),
+                content = emptyList(),
+                createdAt = Clock.System.now(),
+            )
+            val bound = assertIs<VoiceSpeakerBindingResult.Bound>(repository.bindVoiceSpeakerIdentity(
+                identity = voiceIdentity,
+                expectedOwnerId = speaker.id,
+                targetUserId = owner.id,
+                now = Clock.System.now(),
+            ))
+            assertTrue(bound.changed)
+            assertEquals(speaker.id, bound.previousOwnerId)
+            assertEquals(owner.id, bound.user.id)
+            assertTrue(bound.user.identities.any { it.key == voiceIdentity.key })
+            val linkedVoiceAuthor = assertIs<Conversation.Message.Author.User>(
+                dbQuery { resolveCurrentMessageAuthors(listOf(voiceMessage)) }.single().author,
+            )
+            assertEquals(owner.id, linkedVoiceAuthor.userId)
+            assertEquals("Owner", linkedVoiceAuthor.displayName)
+            val disabledSpeaker = assertNotNull(repository.findUserById(speaker.id))
+            assertEquals(User.Status.DISABLED, disabledSpeaker.status)
+            assertTrue(disabledSpeaker.identities.isEmpty())
+            assertEquals(owner.id, repository.observeVoiceSpeakerIdentity(voiceIdentity, Clock.System.now()).id)
+
+            val retried = assertIs<VoiceSpeakerBindingResult.Bound>(repository.bindVoiceSpeakerIdentity(
+                identity = voiceIdentity,
+                expectedOwnerId = speaker.id,
+                targetUserId = owner.id,
+                now = Clock.System.now(),
+            ))
+            assertFalse(retried.changed)
+            assertEquals(owner.id, retried.user.id)
+            val conflict = assertIs<VoiceSpeakerBindingResult.Conflict>(repository.bindVoiceSpeakerIdentity(
+                identity = voiceIdentity,
+                expectedOwnerId = sameSpeakerInAnotherSession.id,
+                targetUserId = friend.id,
+                now = Clock.System.now(),
+            ))
+            assertEquals(owner.id, conflict.currentOwner.id)
+            val inactiveTarget = assertIs<VoiceSpeakerBindingResult.TargetUserInactive>(repository.bindVoiceSpeakerIdentity(
+                identity = UserIdentity.VoiceSpeaker("another-session", "1"),
+                expectedOwnerId = sameSpeakerInAnotherSession.id,
+                targetUserId = speaker.id,
+                now = Clock.System.now(),
+            ))
+            assertEquals(speaker.id, inactiveTarget.targetUser.id)
+            assertEquals(sameSpeakerInAnotherSession.id,
+                repository.observeVoiceSpeakerIdentity(UserIdentity.VoiceSpeaker("another-session", "1"), Clock.System.now()).id)
+            assertIs<VoiceSpeakerBindingResult.IdentityNotFound>(repository.bindVoiceSpeakerIdentity(
+                identity = UserIdentity.VoiceSpeaker("missing-session", "1"),
+                expectedOwnerId = speaker.id,
+                targetUserId = owner.id,
+                now = Clock.System.now(),
+            ))
+            assertIs<VoiceSpeakerBindingResult.TargetUserNotFound>(repository.bindVoiceSpeakerIdentity(
+                identity = UserIdentity.VoiceSpeaker("another-session", "1"),
+                expectedOwnerId = sameSpeakerInAnotherSession.id,
+                targetUserId = User.Id("missing-user"),
+                now = Clock.System.now(),
+            ))
+
             val message = Conversation.Message(
                 id = Conversation.Message.Id("old-message"),
                 conversationId = Conversation.Id("channel"), role = Conversation.Message.Role.USER,

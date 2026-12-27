@@ -103,6 +103,16 @@ private class TokenIdentityRepository(
     override suspend fun createUser(user: User, credential: LocalPasswordCredential?): User = unsupported()
     override suspend fun findUserByIdentityKey(key: String): User? = unsupported()
     override suspend fun observeTelegramIdentity(identity: com.gromozeka.domain.model.UserIdentity.Telegram, now: Instant): User = unsupported()
+    override suspend fun observeVoiceSpeakerIdentity(
+        identity: com.gromozeka.domain.model.UserIdentity.VoiceSpeaker,
+        now: Instant,
+    ): User = unsupported()
+    override suspend fun bindVoiceSpeakerIdentity(
+        identity: com.gromozeka.domain.model.UserIdentity.VoiceSpeaker,
+        expectedOwnerId: User.Id,
+        targetUserId: User.Id,
+        now: Instant,
+    ): com.gromozeka.domain.model.VoiceSpeakerBindingResult = unsupported()
     override suspend fun updateUser(user: User): User = unsupported()
     override suspend fun findPasswordCredential(userId: User.Id): LocalPasswordCredential? = null
     override suspend fun updatePasswordCredential(credential: LocalPasswordCredential) = unsupported<Unit>()

@@ -8,6 +8,7 @@ sealed interface UserDeviceSettings {
     val uiSettings: UiSettings
     val soundSettings: SoundSettings
     val voiceInputSettings: VoiceInputSettings
+    val messageTranslationSettings: MessageTranslationSettings
     val showSystemMessages: Boolean
     val showOriginalJson: Boolean
 
@@ -17,6 +18,7 @@ sealed interface UserDeviceSettings {
         override val uiSettings: UiSettings = UiSettings(),
         override val soundSettings: SoundSettings = SoundSettings(),
         override val voiceInputSettings: VoiceInputSettings = VoiceInputSettings(),
+        override val messageTranslationSettings: MessageTranslationSettings = MessageTranslationSettings(),
         override val showSystemMessages: Boolean = true,
         override val showOriginalJson: Boolean = false,
         val inputSettings: DesktopInputSettings = DesktopInputSettings(),
@@ -30,6 +32,7 @@ sealed interface UserDeviceSettings {
         override val uiSettings: UiSettings = UiSettings(),
         override val soundSettings: SoundSettings = SoundSettings(),
         override val voiceInputSettings: VoiceInputSettings = VoiceInputSettings(),
+        override val messageTranslationSettings: MessageTranslationSettings = MessageTranslationSettings(),
         override val showSystemMessages: Boolean = true,
         override val showOriginalJson: Boolean = false,
         val keepScreenAwakeDuringVoice: Boolean = true,
@@ -41,6 +44,7 @@ sealed interface UserDeviceSettings {
         override val uiSettings: UiSettings = UiSettings(),
         override val soundSettings: SoundSettings = SoundSettings(),
         override val voiceInputSettings: VoiceInputSettings = VoiceInputSettings(),
+        override val messageTranslationSettings: MessageTranslationSettings = MessageTranslationSettings(),
         override val showSystemMessages: Boolean = true,
         override val showOriginalJson: Boolean = false,
         val keepScreenAwakeDuringVoice: Boolean = true,
@@ -52,6 +56,7 @@ sealed interface UserDeviceSettings {
         override val uiSettings: UiSettings = UiSettings(),
         override val soundSettings: SoundSettings = SoundSettings(),
         override val voiceInputSettings: VoiceInputSettings = VoiceInputSettings(),
+        override val messageTranslationSettings: MessageTranslationSettings = MessageTranslationSettings(),
         override val showSystemMessages: Boolean = true,
         override val showOriginalJson: Boolean = false,
     ) : UserDeviceSettings
@@ -109,14 +114,58 @@ sealed interface UserDeviceSettings {
     data class VoiceInputSettings(
         val autoSend: Boolean = true,
         val allowIndependentTranscriptionAcrossTabs: Boolean = false,
-        val liveVoiceInputEnabled: Boolean = false,
-        val liveVoiceVadMode: LiveVoiceVadMode = LiveVoiceVadMode.LOCAL_VAD,
         val audioInputId: AudioInput.Id = AudioInput.SystemDefault.id,
+    )
+
+    @Serializable
+    data class MessageTranslationSettings(
+        val enabled: Boolean = false,
+        val targetLanguage: String? = null,
+        val displayMode: DisplayMode = DisplayMode.BELOW,
+        val threadOverrides: Map<String, ThreadOverride> = emptyMap(),
     ) {
+        init {
+            require(targetLanguage == null || targetLanguage.matches(LANGUAGE_PATTERN)) {
+                "Message translation language is invalid"
+            }
+            require(threadOverrides.size <= 256 && threadOverrides.keys.all { it.isNotBlank() && it.length <= 255 }) {
+                "Message translation thread overrides are invalid"
+            }
+        }
+
+        fun resolve(threadId: String, interfaceLanguage: String): Resolved {
+            val override = threadOverrides[threadId]
+            return Resolved(
+                enabled = override?.enabled ?: enabled,
+                targetLanguage = override?.targetLanguage ?: targetLanguage ?: interfaceLanguage.lowercase(),
+                displayMode = override?.displayMode ?: displayMode,
+            )
+        }
+
         @Serializable
-        enum class LiveVoiceVadMode {
-            LOCAL_VAD,
-            PROVIDER_VAD,
+        enum class DisplayMode { SIDE_BY_SIDE, BELOW, REPLACE, HOVER }
+
+        @Serializable
+        data class ThreadOverride(
+            val enabled: Boolean? = null,
+            val targetLanguage: String? = null,
+            val displayMode: DisplayMode? = null,
+        ) {
+            init {
+                require(targetLanguage == null || targetLanguage.matches(LANGUAGE_PATTERN)) {
+                    "Message translation thread language is invalid"
+                }
+            }
+        }
+
+        data class Resolved(
+            val enabled: Boolean,
+            val targetLanguage: String,
+            val displayMode: DisplayMode,
+        )
+
+        private companion object {
+            val LANGUAGE_PATTERN = Regex("[a-z]{2,3}(-[a-z0-9]{2,8})*")
         }
     }
 

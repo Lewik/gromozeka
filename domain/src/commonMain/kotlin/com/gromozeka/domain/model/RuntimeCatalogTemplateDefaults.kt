@@ -13,6 +13,9 @@ import com.gromozeka.domain.model.ai.AiRuntimeSelection
 
 object RuntimeCatalogTemplateDefaults {
     val defaultAgentId = AgentDefinition.Id("global:default-gromozeka")
+    val operatorAgentId = AgentDefinition.Id("global:operator")
+    val operatorRolePromptId = Prompt.Id("global:operator.role.md")
+    val liveVoiceRolePromptId = Prompt.Id("global:live-voice.role.md")
 
     fun catalog(modelSpecs: List<AiModelSpec>): AiCatalog = AiCatalog(
         connections = connections(),
@@ -31,7 +34,7 @@ object RuntimeCatalogTemplateDefaults {
         assignment(AiRuntimeAssignment.Purpose.MEMORY_MAINTENANCE, "openai-subscription-gpt-5.5"),
         assignment(AiRuntimeAssignment.Purpose.MEMORY_EMBEDDINGS, "openai-api-text-embedding-3-large"),
         assignment(AiRuntimeAssignment.Purpose.REALTIME_TRANSCRIPTION, "openai-api-gpt-transcribe"),
-        assignment(AiRuntimeAssignment.Purpose.LIVE_TRANSLATION, "openai-api-gpt-5.4-mini"),
+        assignment(AiRuntimeAssignment.Purpose.TEXT_TRANSLATION, "openai-api-gpt-5.4-mini"),
         assignment(AiRuntimeAssignment.Purpose.SPEECH_TO_TEXT, "openai-api-gpt-transcribe"),
         assignment(AiRuntimeAssignment.Purpose.TEXT_TO_SPEECH, "openai-api-gpt-4o-mini-tts"),
     )
@@ -211,6 +214,12 @@ object RuntimeCatalogTemplateDefaults {
             providerModelId = "whisper-1",
             displayName = "OpenAI Whisper",
             assistantResponseFormat = AiModelConfiguration.AssistantResponseFormat.TEXT,
+        ),
+        AiModelConfiguration(
+            id = AiModelConfiguration.Id("openai-api-gpt-live-1.2"),
+            connectionId = AiConnection.Id("openai-api"),
+            providerModelId = "gpt-live-1.2",
+            displayName = "GPT-Live-1.2 API",
         ),
         AiModelConfiguration(
             id = AiModelConfiguration.Id("openai-api-gpt-live-transcribe"),

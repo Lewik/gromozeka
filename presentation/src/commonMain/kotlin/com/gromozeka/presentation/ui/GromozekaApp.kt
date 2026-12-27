@@ -41,9 +41,14 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusTarget
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -63,14 +68,18 @@ import com.gromozeka.domain.model.AppMode
 import com.gromozeka.domain.model.Conversation
 import com.gromozeka.domain.model.ConversationInitiator
 import com.gromozeka.domain.model.KeyboardShortcutAction
+import com.gromozeka.domain.model.KeyboardShortcutKey
 import com.gromozeka.domain.model.Project
 import com.gromozeka.domain.model.QuickTextAction
 import com.gromozeka.domain.model.Settings
 import com.gromozeka.domain.model.User
 import com.gromozeka.domain.model.UserDeviceSettings
 import com.gromozeka.presentation.AppComponents
-import com.gromozeka.presentation.services.LiveInterpreterController
-import com.gromozeka.presentation.services.LiveInterpreterPhase
+import com.gromozeka.presentation.services.MessageTranslationController
+import com.gromozeka.presentation.services.PttState
+import com.gromozeka.presentation.services.LiveVoiceController
+import com.gromozeka.presentation.services.LiveVoiceMedia
+import com.gromozeka.presentation.services.ThreadVoiceController
 import com.gromozeka.presentation.services.UiFeedbackEvent
 import com.gromozeka.presentation.services.UnifiedGestureDetector
 import com.gromozeka.presentation.services.translation.data.Translation
@@ -85,6 +94,7 @@ import com.gromozeka.presentation.ui.session.conversationCornerControlsEnabled
 import com.gromozeka.presentation.ui.session.ConversationPinsPanel
 import com.gromozeka.presentation.ui.session.ConversationPinsPanelState
 import com.gromozeka.presentation.ui.session.ConversationRuntimePanel
+import com.gromozeka.presentation.ui.session.ThreadVoiceGlobalIndicator
 import com.gromozeka.presentation.ui.session.ConversationSidePanel
 import com.gromozeka.presentation.ui.session.ConversationSidePanelState
 import com.gromozeka.presentation.ui.session.ConversationSidePanelTab
@@ -106,6 +116,7 @@ import com.gromozeka.shared.uuid.uuid7
 import klog.KLoggers
 import kotlin.time.Clock
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -118,6 +129,7 @@ fun GromozekaApp(
     skipLoadingScreen: Boolean = false,
     forceCompactLayout: Boolean = false,
     clientPlatform: ClientPlatform = ClientPlatform.DESKTOP,
+    liveVoiceMediaFactory: (() -> LiveVoiceMedia)? = null,
 ) {
     val currentTheme by appComponents.themeService.currentTheme.collectAsState()
     GromozekaTheme(
@@ -131,6 +143,7 @@ fun GromozekaApp(
                 skipLoadingScreen = skipLoadingScreen,
                 forceCompactLayout = forceCompactLayout,
                 clientPlatform = clientPlatform,
+                liveVoiceMediaFactory = liveVoiceMediaFactory,
             )
         }
     }
@@ -142,32 +155,58 @@ fun GromozekaAppContent(
     skipLoadingScreen: Boolean = false,
     forceCompactLayout: Boolean = false,
     clientPlatform: ClientPlatform = ClientPlatform.DESKTOP,
+    liveVoiceMediaFactory: (() -> LiveVoiceMedia)? = null,
 ) {
     val localization = LocalTranslation.current
     val log = KLoggers.logger("ChatWindow")
     val coroutineScope = rememberCoroutineScope()
-    val liveInterpreterController = remember(appComponents, coroutineScope) {
-        LiveInterpreterController(
-            appComponents.realtimeTranscriptionService,
-            appComponents.liveTranslationService,
+    val liveVoiceController = remember(appComponents, liveVoiceMediaFactory, coroutineScope) {
+        liveVoiceMediaFactory?.let { LiveVoiceController(appComponents.liveVoiceService, it, coroutineScope) }
+    }
+    androidx.compose.runtime.DisposableEffect(liveVoiceController) {
+        onDispose { liveVoiceController?.shutdown() }
+    }
+    val liveVoiceState = liveVoiceController?.state?.collectAsState()?.value
+    val liveVoiceConfigured = if (liveVoiceController != null) {
+        appComponents.aiConfigurationService.snapshotFlow.collectAsState().value?.availableRuntimeSelectionFor(
+            com.gromozeka.domain.model.ai.AiRuntimeAssignment.Purpose.LIVE_VOICE,
+        ) != null
+    } else false
+    val threadVoiceController = remember(appComponents, coroutineScope) {
+        ThreadVoiceController(
+            appComponents.threadVoiceService,
             appComponents.pcmAudioStreamer,
             coroutineScope,
-            initialTranslationLanguages = listOf(localization.languageCode),
-            initialNativeTranslationLanguage = localization.languageCode,
-        )
+        ) { appComponents.ttsQueueService.isPlaying.value }
     }
-    LaunchedEffect(localization.languageCode, liveInterpreterController) {
-        liveInterpreterController.translations.useInterfaceLanguage(localization.languageCode)
-        liveInterpreterController.useInterfaceNativeTranslationLanguage(localization.languageCode)
+    val messageTranslationController = key(appComponents.textTranslationService, appComponents.authenticatedUser.id) {
+        val translationScope = rememberCoroutineScope()
+        remember {
+            MessageTranslationController(
+                appComponents.textTranslationService,
+                appComponents.authenticatedUser.id,
+                translationScope,
+            )
+        }
     }
-    androidx.compose.runtime.DisposableEffect(liveInterpreterController) {
-        onDispose { liveInterpreterController.cancel() }
+    val messageTranslations by messageTranslationController.state.collectAsState()
+    LaunchedEffect(threadVoiceController) { threadVoiceController.observeAvailability() }
+    androidx.compose.runtime.DisposableEffect(threadVoiceController) {
+        onDispose { threadVoiceController.shutdown() }
     }
-    val liveListening by remember(liveInterpreterController) {
-        liveInterpreterController.state.map {
-            it.phase == LiveInterpreterPhase.LISTENING || it.phase == LiveInterpreterPhase.STOPPING
-        }.distinctUntilChanged()
-    }.collectAsState(initial = false)
+    val threadVoiceState by threadVoiceController.state.collectAsState()
+    val launchThreadVoiceAction: (suspend () -> Unit) -> Unit = { action ->
+        coroutineScope.launch {
+            try {
+                action()
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                // The controller exposes the user-facing failure; retain diagnostics for developers too.
+                log.warn(error) { "Thread Voice action failed: ${error.message}" }
+            }
+        }
+    }
     val hapticFeedback = LocalHapticFeedback.current
 
     var recordingShortcut by remember { mutableStateOf(false) }
@@ -213,6 +252,53 @@ fun GromozekaAppContent(
     val tabs = appTabsState.tabs
     val currentTabIndex = appTabsState.currentTabIndex
     val currentTab = appTabsState.currentTab
+    val pinnedOperator = remoteClientSettings.pinnedOperatorConversationId
+    val currentConversation = if (liveVoiceConfigured) currentTab?.conversation?.collectAsState(initial = null)?.value else null
+    val operatorId = com.gromozeka.domain.model.RuntimeCatalogTemplateDefaults.operatorAgentId
+    val liveVoiceTarget = currentConversation?.takeIf {
+        it.externalChannel == null && (pinnedOperator == null || pinnedOperator == it.id) &&
+            Conversation.Participant.Agent(operatorId) in it.participants
+    }
+    var openingOperator by remember { mutableStateOf(false) }
+    var operatorOpenError by remember { mutableStateOf<String?>(null) }
+    val openOperator: (() -> Unit)? = if (liveVoiceConfigured && (pinnedOperator != null || currentTab != null)) {
+        {
+            if (!openingOperator) {
+                openingOperator = true
+                operatorOpenError = null
+                coroutineScope.launch {
+                    try {
+                        val saved = liveVoiceState?.conversationId ?: pinnedOperator
+                        val target = if (saved != null) {
+                            requireNotNull(appComponents.conversationService.findById(saved)) { "The pinned Operator conversation is unavailable" }
+                        } else {
+                            val project = requireNotNull(currentTab).projectId
+                            val operator = requireNotNull(appComponents.agentService.findById(operatorId)) { "The Operator agent is unavailable" }
+                            appComponents.conversationService.create(
+                                projectId = project,
+                                participants = setOf(
+                                    Conversation.Participant.User(appComponents.authenticatedUser.id),
+                                    Conversation.Participant.Agent(operator.id),
+                                ),
+                                displayName = operator.name,
+                            )
+                        }
+                        val settings = appComponents.remoteClientSettingsService
+                        if (pinnedOperator != target.id) settings.saveSettings(settings.settingsFlow.value.copy(pinnedOperatorConversationId = target.id))
+                        appComponents.appViewModel.createTab(projectId = target.projectId, conversationId = target.id,
+                            setAsCurrent = true, initiator = ConversationInitiator.User)
+                        if (pinnedOperator != target.id) appComponents.appViewModel.moveTab(target.id, 0)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        operatorOpenError = error.message ?: "Could not open Operator"
+                    } finally {
+                        openingOperator = false
+                    }
+                }
+            }
+        }
+    } else null
     val latestCurrentTab = rememberUpdatedState(currentTab)
     val conversations by appComponents.appViewModel.conversations.collectAsState()
     val unreadConversationIds by appComponents.appViewModel.unreadConversationIds.collectAsState()
@@ -228,7 +314,6 @@ fun GromozekaAppContent(
     }
     val pttState by appComponents.pttService.state.collectAsState()
     val pttTarget by appComponents.pttService.target.collectAsState()
-    val liveVoiceTarget by appComponents.liveVoiceInputService.target.collectAsState()
     val voiceTranscriptions by appComponents.voiceInputDelivery.transcriptions.collectAsState()
     val conversationActivities = tabs.associate { tab ->
         tab.conversationId to key(tab.conversationId) {
@@ -239,13 +324,15 @@ fun GromozekaAppContent(
     }
     val pttStatusMessage by appComponents.pttService.statusMessage.collectAsState()
     val pttUnavailableReason by appComponents.pttService.unavailableReason.collectAsState()
-    val liveVoiceInputState by appComponents.liveVoiceInputService.state.collectAsState()
-    val liveVoiceInputStatusMessage by appComponents.liveVoiceInputService.statusMessage.collectAsState()
-    val liveVoiceInputUnavailableReason by appComponents.liveVoiceInputService.unavailableReason.collectAsState()
     val keyboardPttController = remember {
         UnifiedGestureDetector(appComponents.pttEventRouter, coroutineScope)
     }
-    val isWindowFocused = LocalWindowInfo.current.isWindowFocused
+    val windowInfo = LocalWindowInfo.current
+    val isWindowFocused = windowInfo.isWindowFocused
+    val desktopFocusRequester = remember(clientPlatform) {
+        if (clientPlatform == ClientPlatform.DESKTOP) FocusRequester() else null
+    }
+    var contentHasFocus by remember { mutableStateOf(false) }
     val reportsComposeWindowFocus =
         clientPlatform != ClientPlatform.WEB_DESKTOP &&
             clientPlatform != ClientPlatform.WEB_TOUCH
@@ -266,7 +353,8 @@ fun GromozekaAppContent(
         }
     }
 
-    LaunchedEffect(isWindowFocused, reportsComposeWindowFocus) {
+    LaunchedEffect(isWindowFocused, reportsComposeWindowFocus, desktopFocusRequester) {
+        if (isWindowFocused && !contentHasFocus) desktopFocusRequester?.requestFocus()
         appComponents.appViewModel.reportWindowFocus(isWindowFocused)
         appComponents.turnCompletionNotificationService.reportWindowFocus(isWindowFocused)
         if (reportsComposeWindowFocus && isWindowFocused) {
@@ -335,6 +423,60 @@ fun GromozekaAppContent(
         coroutineScope.launch { appComponents.remoteClientSettingsService.saveSettings(settings) }
     }
     val currentUiSettings = currentSettings.userDeviceSettings.uiSettings
+    val windowTabSwitcher = LocalConversationTabSwitcher.current
+    val tabSwitcher = remember(appComponents, clientPlatform, windowTabSwitcher) {
+        if (clientPlatform == ClientPlatform.DESKTOP) {
+            windowTabSwitcher ?: desktopConversationTabModifier?.let(::ConversationTabSwitcher)
+        } else null
+    }
+    var confirmingTabSwitch by remember(tabSwitcher) { mutableStateOf(false) }
+    val tabSwitcherEnabled = initialized && isLoadingComplete && !recordingShortcut && pttState == PttState.IDLE
+    val shortcuts = currentSettings.userProfile.keyboardShortcuts
+    val reservedTabChords = remember(tabSwitcher, shortcuts) {
+        if (tabSwitcher == null) emptySet() else shortcuts.normalized().bindings
+            .filter { it.enabled && it.key == KeyboardShortcutKey.TAB }
+            .mapTo(mutableSetOf()) { it.modifiers }
+    }
+    val selectConversation: (Conversation.Id, Conversation.Id?) -> Unit = { id, previous ->
+        confirmingTabSwitch = true
+        coroutineScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                appComponents.appViewModel.selectOpenConversation(id, previous)
+            } finally {
+                confirmingTabSwitch = false
+            }
+        }
+    }
+    val tabSwitcherKeyHandler by rememberUpdatedState<(KeyEvent) -> Boolean> { event ->
+        val handled = tabSwitcher?.handleKey(
+            event.key, event.type, event.keyboardShortcutModifiers(), appComponents.appViewModel.tabState.value,
+            tabSwitcherEnabled && !confirmingTabSwitch && windowInfo.isWindowFocused, reservedTabChords, selectConversation,
+        ) == true
+        if (handled && event.type == KeyEventType.KeyDown) appComponents.clientPresentationService.reportUserInteraction()
+        handled
+    }
+    DisposableEffect(windowTabSwitcher) {
+        windowTabSwitcher?.windowPreview = { event -> tabSwitcherKeyHandler(event) }
+        onDispose {
+            windowTabSwitcher?.windowPreview = null
+            windowTabSwitcher?.reset()
+        }
+    }
+    LaunchedEffect(tabSwitcher, isWindowFocused, tabSwitcherEnabled, reservedTabChords) {
+        if (!isWindowFocused) tabSwitcher?.reset() else tabSwitcher?.cancel()
+    }
+    LaunchedEffect(tabSwitcher, appTabsState) {
+        if (tabSwitcher?.selection(appTabsState) == null) tabSwitcher?.cancel()
+    }
+    val tabSwitcherSelection = if (tabSwitcherEnabled && isWindowFocused) tabSwitcher?.selection(appTabsState) else null
+    fun submitConversationDraft(tab: TabViewModel) {
+        // A key press or accessibility action can reach the composer from the previous frame.
+        if (!confirmingTabSwitch && tabSwitcher?.isOpen != true &&
+            appComponents.appViewModel.tabState.value.currentTab === tab
+        ) {
+            tab.submitUserInputToSession()
+        }
+    }
     val platformDensity = LocalDensity.current
     val effectiveUiScale = currentUiSettings.uiScale.coerceIn(0.5f, 3.0f)
 
@@ -344,11 +486,18 @@ fun GromozekaAppContent(
             fontScale = platformDensity.fontScale * currentUiSettings.fontScale,
         ),
         LocalPttGestureDetector provides keyboardPttController,
+        LocalConversationTabSwitcher provides tabSwitcher,
     ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(MaterialTheme.colorScheme.background)
+                .then(if (tabSwitcher != null && windowTabSwitcher == null) {
+                    Modifier.onPreviewKeyEvent { tabSwitcherKeyHandler(it) }
+                } else Modifier)
+                .then(desktopFocusRequester?.let { requester ->
+                    Modifier.focusRequester(requester).onFocusChanged { contentHasFocus = it.hasFocus }
+                } ?: Modifier)
                 .focusTarget()
                 .pointerInput(appComponents.clientPresentationService) {
                     awaitEachGesture {
@@ -366,9 +515,6 @@ fun GromozekaAppContent(
                     pttGestureDetector = keyboardPttController,
                     onActivate = { action ->
                         when (action) {
-                            KeyboardShortcutAction.TOGGLE_LIVE_VOICE -> coroutineScope.launch {
-                                appComponents.liveVoiceInputService.toggle()
-                            }
                             KeyboardShortcutAction.FIX_CLIPBOARD_TEXT -> coroutineScope.launch {
                                 appComponents.quickTextActionRunner.run(QuickTextAction.FIX_TEXT_ID)
                             }
@@ -426,9 +572,6 @@ fun GromozekaAppContent(
                         }
                         val cornerPttAvailable = currentSettings.userProfile.speechSettings.speechToText.enabled &&
                             pttUnavailableReason == null
-                        val cornerLiveActive = liveVoiceInputState != com.gromozeka.presentation.services.LiveVoiceInputState.IDLE
-                        val cornerShowLive = cornerLiveActive ||
-                            currentSettings.userDeviceSettings.voiceInputSettings.liveVoiceInputEnabled
                         val sidePanel = conversationId?.let { sidePanels.panel(it, isCompactLayout) }
                             ?: sidePanels.settings(isCompactLayout)
                         val sidePanelVisible = sidePanel.visible
@@ -681,11 +824,7 @@ fun GromozekaAppContent(
                                     isSubmittingMessage = cornerSubmitting,
                                     pendingMessagesCount = cornerPendingMessages.size,
                                     messageDeliveryMode = delivery,
-                                    onSendMessage = tab::submitUserInputToSession,
-                                    showLiveControl = cornerShowLive,
-                                    liveVoiceInputService = appComponents.liveVoiceInputService,
-                                    liveVoiceInputState = liveVoiceInputState,
-                                    liveVoiceInputUnavailableReason = liveVoiceInputUnavailableReason?.resolve(localization),
+                                    onSendMessage = { submitConversationDraft(tab) },
                                 )
                             }
                         }
@@ -696,13 +835,11 @@ fun GromozekaAppContent(
                                     null -> 0
                                     -1 -> 1
                                     -2 -> 2
-                                    -3 -> 3
-                                    else -> currentIndex + 4
+                                    else -> currentIndex + 3
                                 }
 
                                 val tabRowComponent = @Composable {
                                     CustomTabRow(
-                                        liveListening = liveListening,
                                         selectedTabIndex = selectedTabIndex,
                                         showTabsAtBottom = currentUiSettings.showTabsAtBottom,
                                         isCompactLayout = isCompactLayout,
@@ -711,6 +848,7 @@ fun GromozekaAppContent(
                                         tabs = tabs,
                                         conversations = conversations,
                                         activities = conversationActivities,
+                                        pinnedOperatorConversationId = remoteClientSettings.pinnedOperatorConversationId,
                                         hoveredTabIndex = hoveredTabIndex,
                                         onTabSelect = { tabIndex ->
                                             coroutineScope.launch {
@@ -724,6 +862,9 @@ fun GromozekaAppContent(
                                             appComponents.appViewModel.renameConversation(conversationId, newName)
                                         },
                                         trailingContent = {
+                                            ThreadVoiceGlobalIndicator(threadVoiceState) {
+                                                launchThreadVoiceAction { threadVoiceController.stop() }
+                                            }
                                             androidx.compose.material3.BadgedBox(badge = {
                                                 val unread = notificationState.summary?.unreadCount ?: 0
                                                 if (notificationState.summaryFailed || unread > 0) androidx.compose.material3.Badge {
@@ -760,21 +901,43 @@ fun GromozekaAppContent(
                                 if (!currentUiSettings.showTabsAtBottom) {
                                     tabRowWithCorners()
                                 }
+                                if (liveVoiceController != null && liveVoiceState != null &&
+                                    (openOperator != null || liveVoiceTarget != null || liveVoiceState.phase != null || liveVoiceState.error != null)
+                                ) {
+                                    LiveVoiceBar(
+                                        state = liveVoiceState,
+                                        voice = remoteClientSettings.liveVoiceName,
+                                        onOpenOperator = openOperator?.takeIf { liveVoiceTarget == null },
+                                        openingOperator = openingOperator,
+                                        operatorOpenError = operatorOpenError,
+                                        onVoiceChange = { name -> coroutineScope.launch {
+                                            val settings = appComponents.remoteClientSettingsService
+                                            settings.saveSettings(settings.settingsFlow.value.copy(liveVoiceName = name))
+                                        } },
+                                        onStart = liveVoiceTarget?.let { target ->
+                                            {
+                                                liveVoiceController.start(target.id, remoteClientSettings.liveVoiceName)
+                                                if (remoteClientSettings.pinnedOperatorConversationId != target.id) coroutineScope.launch {
+                                                    val settingsService = appComponents.remoteClientSettingsService
+                                                    settingsService.saveSettings(settingsService.settingsFlow.value.copy(pinnedOperatorConversationId = target.id))
+                                                    appComponents.appViewModel.moveTab(target.id, 0)
+                                                }
+                                            }
+                                        },
+                                        onStop = liveVoiceController::stop,
+                                        onToggleScreen = liveVoiceController::toggleScreen,
+                                    )
+                                }
 
                                 Column(modifier = Modifier.weight(1f)) {
                                     Row(modifier = Modifier.weight(1f)) {
                                         Column(modifier = Modifier.weight(1f).padding(if ((currentTabIndex ?: -1) < 0) contentPadding else 0.dp)) {
                                             Box(modifier = Modifier.weight(1f)) {
-                                                if (currentTabIndex == -3) {
-                                                    LiveInterpreterScreen(
-                                                        controller = liveInterpreterController,
-                                                        aiConfigurationProvider = appComponents.aiConfigurationService,
-                                                        isCompactLayout = isCompactLayout,
-                                                    )
-                                                } else if (currentTab != null) {
+                                                if (currentTab != null) {
                                                     val tabViewModel = currentTab
                                                     SessionScreen(
                                                         viewModel = tabViewModel,
+                                                        onSendMessage = { submitConversationDraft(tabViewModel) },
                                                         activityPresentation = conversationActivities.getValue(tabViewModel.conversationId),
                                                         conversationSidePanelVisible = !isCompactLayout && sidePanelVisible,
                                                         messageSelectionEnabled = sidePanel.messageSelectionEnabled,
@@ -790,13 +953,33 @@ fun GromozekaAppContent(
                                                         pttState = pttState,
                                                         pttStatusMessage = pttStatusMessage?.resolve(localization),
                                                         pttUnavailableReason = pttUnavailableReason?.resolve(localization),
-                                                        liveVoiceInputService = appComponents.liveVoiceInputService,
-                                                        liveVoiceInputState = liveVoiceInputState,
-                                                        liveVoiceInputStatusMessage = liveVoiceInputStatusMessage?.resolve(localization),
-                                                        liveVoiceInputUnavailableReason = liveVoiceInputUnavailableReason?.resolve(localization),
                                                         pttTarget = pttTarget,
-                                                        liveVoiceTarget = liveVoiceTarget,
                                                         voiceTranscriptions = voiceTranscriptions,
+                                                        threadVoiceState = threadVoiceState,
+                                                        selectedAudioInputId = currentSettings.userDeviceSettings.voiceInputSettings.audioInputId,
+                                                        onSelectThreadVoiceAudioInput = { inputId ->
+                                                            appComponents.settingsService.saveSettings {
+                                                                withThreadVoiceAudioInput(inputId)
+                                                            }
+                                                        },
+                                                        onStartThreadVoice = { target ->
+                                                            launchThreadVoiceAction {
+                                                                threadVoiceController.start(
+                                                                    target,
+                                                                    listOf(localization.languageCode.lowercase(), "en", "he", "ru").distinct(),
+                                                                )
+                                                            }
+                                                        },
+                                                        onStopThreadVoice = {
+                                                            launchThreadVoiceAction { threadVoiceController.stop() }
+                                                        },
+                                                        messageTranslations = messageTranslations,
+                                                        onRequestMessageTranslation = messageTranslationController::present,
+                                                        onMessageTranslationSettingsChange = { updated ->
+                                                            appComponents.settingsService.saveSettings {
+                                                                withMessageTranslationSettings(updated)
+                                                            }
+                                                        },
                                                         remoteConnectionState = remoteConnectionState,
                                                         settings = currentSettings,
                                                         onInspectRuntime = { section ->
@@ -952,9 +1135,39 @@ fun GromozekaAppContent(
                     }
                 }
             }
+            if (tabSwitcher != null && tabSwitcherSelection != null) {
+                ConversationTabSwitcherDialog(
+                    tabSwitcherSelection, conversations, conversationActivities,
+                    onSelect = { id ->
+                        tabSwitcher.choose(id, appComponents.appViewModel.tabState.value, selectConversation)
+                    },
+                    onCancel = tabSwitcher::cancel,
+                    onPreviewKey = tabSwitcherKeyHandler,
+                )
+            }
         }
     }
 }
+
+private fun Settings.withThreadVoiceAudioInput(inputId: com.gromozeka.domain.model.AudioInput.Id): Settings = copy(
+    userDeviceSettings = when (val device = userDeviceSettings) {
+        is UserDeviceSettings.Desktop -> device.copy(voiceInputSettings = device.voiceInputSettings.copy(audioInputId = inputId))
+        is UserDeviceSettings.Android -> device.copy(voiceInputSettings = device.voiceInputSettings.copy(audioInputId = inputId))
+        is UserDeviceSettings.Ios -> device.copy(voiceInputSettings = device.voiceInputSettings.copy(audioInputId = inputId))
+        is UserDeviceSettings.Web -> device.copy(voiceInputSettings = device.voiceInputSettings.copy(audioInputId = inputId))
+    },
+)
+
+private fun Settings.withMessageTranslationSettings(
+    updated: UserDeviceSettings.MessageTranslationSettings,
+): Settings = copy(
+    userDeviceSettings = when (val device = userDeviceSettings) {
+        is UserDeviceSettings.Desktop -> device.copy(messageTranslationSettings = updated)
+        is UserDeviceSettings.Android -> device.copy(messageTranslationSettings = updated)
+        is UserDeviceSettings.Ios -> device.copy(messageTranslationSettings = updated)
+        is UserDeviceSettings.Web -> device.copy(messageTranslationSettings = updated)
+    },
+)
 
 private const val ERROR_HAPTIC_GAP_MILLIS = 120L
 

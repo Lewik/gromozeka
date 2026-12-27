@@ -12,6 +12,8 @@ import org.w3c.dom.events.KeyboardEvent
 import com.gromozeka.domain.model.KeyboardShortcutKey
 import com.gromozeka.domain.model.KeyboardShortcutModifier
 
+internal actual val desktopConversationTabModifier: KeyboardShortcutModifier? get() = null
+
 internal actual fun KeyEvent.platformKeyboardShortcutKey(): KeyboardShortcutKey? = null
 
 @Composable

@@ -22,7 +22,12 @@ const val AI_CONTEXT_QUERY_PURPOSE = "AGENT_CONTEXT_QUERY"
 /** One tool-free call on explicit inputs, with no conversation inheritance or repair loop. */
 const val AI_ISOLATED_CALL_PURPOSE = "ISOLATED_AI_CALL"
 
-fun String?.isToolFreeIsolatedCall(): Boolean = this == AI_CONTEXT_QUERY_PURPOSE || this == AI_ISOLATED_CALL_PURPOSE
+/** One tool-free translation of a canonical conversation message without advancing provider session state. */
+const val AI_TEXT_TRANSLATION_PURPOSE = "TEXT_TRANSLATION"
+const val AI_TEXT_TRANSLATION_REQUEST_CONTEXT_KEY = "textTranslationRequestId"
+
+fun String?.isToolFreeIsolatedCall(): Boolean = this == AI_CONTEXT_QUERY_PURPOSE ||
+    this == AI_ISOLATED_CALL_PURPOSE || this == AI_TEXT_TRANSLATION_PURPOSE
 
 
 /**
@@ -181,8 +186,25 @@ fun AiRuntimeRequest.projectedMessages(
             message.withoutProviderReplay()
         } else message
     }
-    return projected
+    return projected.withMessageAuthorRuntimeContexts()
 }
+
+fun List<Conversation.Message>.withMessageAuthorRuntimeContexts(): List<Conversation.Message> =
+    map { message ->
+        val remaining = message.instructions.filterNot {
+            it is Conversation.Message.Instruction.MessageAuthorRuntimeContext
+        }
+        val author = message.author as? Conversation.Message.Author.User
+        val authorContext = if (message.role == Conversation.Message.Role.USER && author != null) {
+            Conversation.Message.Instruction.MessageAuthorRuntimeContext(
+                userId = author.userId,
+                displayName = author.displayName,
+                identityKey = author.identityKey,
+            )
+        } else null
+        val instructions = listOfNotNull(authorContext) + remaining
+        if (instructions == message.instructions) message else message.copy(instructions = instructions)
+    }
 
 fun AiRuntimeRequest.projectedMessages(connectionKind: AiConnection.Kind): List<Conversation.Message> =
     projectedMessages(connectionKind.nativeCompactionProvider(), connectionKind.name)

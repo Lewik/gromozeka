@@ -6,9 +6,9 @@ import com.gromozeka.domain.model.PcmAudioChunk
 import com.gromozeka.domain.model.SpeechAvailabilityFailure
 import com.gromozeka.domain.model.ai.AiRuntimeSelection
 import com.gromozeka.presentation.services.translation.localizedText
-import com.gromozeka.remote.protocol.LiveInterpreterFailedEvent
-import com.gromozeka.remote.protocol.LiveInterpreterStatusEvent
-import com.gromozeka.remote.protocol.LiveInterpreterStoppedEvent
+import com.gromozeka.remote.protocol.RealtimeTranscriptionFailedEvent
+import com.gromozeka.remote.protocol.RealtimeTranscriptionStatusEvent
+import com.gromozeka.remote.protocol.RealtimeTranscriptionStoppedEvent
 import com.gromozeka.remote.protocol.RealtimeTranscriptionCompletedEvent
 import com.gromozeka.remote.protocol.RealtimeTranscriptionResultMode
 import com.gromozeka.remote.protocol.ServerPayload
@@ -100,7 +100,7 @@ class ClientStreamingDictationServiceTest {
         assertTrue(client.remote.stopped)
         assertTrue(!transcript.isCompleted)
         client.remote.output.send(RealtimeTranscriptionCompletedEvent(client.remote.sessionId, "Delayed final"))
-        client.remote.output.send(LiveInterpreterStoppedEvent(client.remote.sessionId))
+        client.remote.output.send(RealtimeTranscriptionStoppedEvent(client.remote.sessionId))
         client.remote.output.close()
         runCurrent()
         assertEquals("Delayed final", transcript.await())
@@ -130,7 +130,7 @@ class ClientStreamingDictationServiceTest {
         assertFalse(transcript.isCompleted)
 
         client.remote.output.send(RealtimeTranscriptionCompletedEvent(client.remote.sessionId, "Released final"))
-        client.remote.output.send(LiveInterpreterStoppedEvent(client.remote.sessionId))
+        client.remote.output.send(RealtimeTranscriptionStoppedEvent(client.remote.sessionId))
         client.remote.output.close()
         runCurrent()
         assertEquals("Released final", transcript.await())
@@ -146,7 +146,7 @@ class ClientStreamingDictationServiceTest {
         val session = starting.await()
 
         client.remote.output.send(
-            LiveInterpreterFailedEvent(client.remote.sessionId, "synthetic provider failure", retryable = true),
+            RealtimeTranscriptionFailedEvent(client.remote.sessionId, "synthetic provider failure", retryable = true),
         )
         runCurrent()
 
@@ -318,7 +318,6 @@ class ClientStreamingDictationServiceTest {
         override suspend fun start(
             languages: List<String>,
             selection: AiRuntimeSelection?,
-            nativeTranslationLanguage: String?,
             sonioxEndpointDetectionEnabled: Boolean,
             resultMode: RealtimeTranscriptionResultMode,
             sessionId: String,
@@ -331,7 +330,7 @@ class ClientStreamingDictationServiceTest {
             this.resultMode = resultMode
             return FakeRemote(sessionId).also {
                 remote = it
-                it.output.trySend(LiveInterpreterStatusEvent(sessionId, "interpreter.status.listening"))
+                it.output.trySend(RealtimeTranscriptionStatusEvent(sessionId, "voice.status.listening"))
             }
         }
     }
@@ -344,7 +343,7 @@ class ClientStreamingDictationServiceTest {
         var cancelled = false
         var closed = false
         var stopAction: suspend () -> Unit = {
-            output.send(LiveInterpreterStoppedEvent(sessionId))
+            output.send(RealtimeTranscriptionStoppedEvent(sessionId))
             output.close()
         }
 

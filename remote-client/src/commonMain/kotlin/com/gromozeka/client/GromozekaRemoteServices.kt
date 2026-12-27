@@ -107,6 +107,7 @@ class GromozekaRemoteServices(
     val userNotificationService: com.gromozeka.domain.service.UserNotificationService =
         RemoteUserNotificationService(client, authenticatedUserId)
     val conversationRuntimeService: ConversationRuntimeService = RemoteConversationRuntimeService(client)
+    val liveVoiceService = RemoteLiveVoiceService(client, conversationRuntimeService)
     val aiRequestActivityService: com.gromozeka.domain.service.AiRequestActivityService = RemoteAiRequestActivityService(client)
     val visualService: com.gromozeka.domain.visual.VisualService = RemoteVisualService(client)
     val conversationPinService: com.gromozeka.domain.service.ConversationPinService = RemoteConversationPinService(client)
@@ -120,8 +121,8 @@ class GromozekaRemoteServices(
     val speechSynthesisService: RemoteSpeechSynthesisService = RemoteSpeechSynthesisService(client)
     val realtimeTranscriptionService: RemoteRealtimeTranscriptionService =
         RemoteRealtimeTranscriptionService(client)
-    val liveTranslationService: RemoteLiveTranslationService = RemoteLiveTranslationService(client)
-    val liveVoiceProviderVadService: LiveVoiceProviderVadService = RemoteLiveVoiceProviderVadService(client)
+    val textTranslationService: RemoteTextTranslationService = RemoteTextTranslationService(client)
+    val threadVoiceService: RemoteThreadVoiceService = RemoteThreadVoiceService(client)
     val memoryActionItemService: RemoteMemoryActionItemService = RemoteMemoryActionItemService(client)
     val clientPresentationService: RemoteClientPresentationService = RemoteClientPresentationService(client)
     val distributionService: RemoteDistributionService = RemoteDistributionService(client)

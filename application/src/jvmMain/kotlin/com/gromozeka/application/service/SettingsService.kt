@@ -17,8 +17,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.springframework.beans.factory.annotation.Value
@@ -172,22 +174,50 @@ class SettingsService(
     private fun migrateSettings(content: String): SettingsMigration {
         val root = json.parseToJsonElement(content).jsonObject
         val profile = root["userProfile"]?.jsonObject ?: return SettingsMigration(content, false)
-        val speechSettings = profile["speechSettings"]?.jsonObject ?: return SettingsMigration(content, false)
-        val speechToText = speechSettings["speechToText"]?.jsonObject ?: return SettingsMigration(content, false)
-        val legacyEngine = speechToText["engine"]?.jsonPrimitive?.content
-            ?: return SettingsMigration(content, false)
-        val backend = when (legacyEngine) {
-            "OPENAI_API" -> UserProfile.SpeechSettings.SpeechToText.Backend.CONFIGURED_MODEL.name
-            "LOCAL_WHISPER" -> UserProfile.SpeechSettings.SpeechToText.Backend.LOCAL_WHISPER.name
-            else -> error("Unknown legacy speech-to-text engine: $legacyEngine")
+        var migratedProfile = profile
+        var changed = false
+
+        profile["keyboardShortcuts"]?.jsonObject?.let { shortcuts ->
+            shortcuts["bindings"]?.jsonArray?.let { bindings ->
+                val retained = bindings.filterNot { binding ->
+                    binding.jsonObject["action"]?.jsonPrimitive?.content == REMOVED_LIVE_VOICE_SHORTCUT_ACTION
+                }
+                if (retained.size != bindings.size) {
+                    migratedProfile = JsonObject(migratedProfile + (
+                        "keyboardShortcuts" to JsonObject(shortcuts + ("bindings" to JsonArray(retained)))
+                    ))
+                    changed = true
+                }
+            }
         }
-        val migratedSpeechToText = JsonObject(
-            speechToText.filterKeys { it != "engine" } + ("backend" to JsonPrimitive(backend))
+
+        migratedProfile["speechSettings"]?.jsonObject?.let { speechSettings ->
+            speechSettings["speechToText"]?.jsonObject?.let { speechToText ->
+                speechToText["engine"]?.jsonPrimitive?.content?.let { legacyEngine ->
+                    val backend = when (legacyEngine) {
+                        "OPENAI_API" -> UserProfile.SpeechSettings.SpeechToText.Backend.CONFIGURED_MODEL.name
+                        "LOCAL_WHISPER" -> UserProfile.SpeechSettings.SpeechToText.Backend.LOCAL_WHISPER.name
+                        else -> error("Unknown legacy speech-to-text engine: $legacyEngine")
+                    }
+                    val migratedSpeechToText = JsonObject(
+                        speechToText.filterKeys { it != "engine" } + ("backend" to JsonPrimitive(backend))
+                    )
+                    val migratedSpeechSettings = JsonObject(
+                        speechSettings + ("speechToText" to migratedSpeechToText)
+                    )
+                    migratedProfile = JsonObject(
+                        migratedProfile + ("speechSettings" to migratedSpeechSettings)
+                    )
+                    changed = true
+                }
+            }
+        }
+
+        if (!changed) return SettingsMigration(content, false)
+        return SettingsMigration(
+            JsonObject(root + ("userProfile" to migratedProfile)).toString(),
+            true,
         )
-        val migratedSpeechSettings = JsonObject(speechSettings + ("speechToText" to migratedSpeechToText))
-        val migratedProfile = JsonObject(profile + ("speechSettings" to migratedSpeechSettings))
-        val migratedRoot = JsonObject(root + ("userProfile" to migratedProfile))
-        return SettingsMigration(migratedRoot.toString(), true)
     }
 
     private data class SettingsMigration(val content: String, val changed: Boolean)
@@ -286,6 +316,8 @@ class SettingsService(
     }
 
     companion object {
+        private const val REMOVED_LIVE_VOICE_SHORTCUT_ACTION = "TOGGLE_LIVE_VOICE"
+
         internal fun parseRuntimeEnabledAiConnectionIds(configuredValue: String?): Set<AiConnection.Id> {
             if (configuredValue == null) return emptySet()
             require(configuredValue.isNotBlank()) {

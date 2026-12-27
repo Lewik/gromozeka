@@ -1,6 +1,17 @@
 package com.gromozeka.client
 
+import com.gromozeka.domain.service.ConversationRuntimeCompletion
+import com.gromozeka.domain.service.ConversationRuntimeEvent
+import com.gromozeka.domain.service.ConversationRuntimeTask
+import com.gromozeka.domain.service.ConversationRuntimeTurnId
 import com.gromozeka.remote.protocol.ClientInstanceId
+import com.gromozeka.remote.protocol.ConversationAgentResponseCompletedEvent
+import com.gromozeka.remote.protocol.ConversationAgentTurnFailedEvent
+import com.gromozeka.remote.protocol.GromozekaServerEnvelope
+import com.gromozeka.remote.protocol.MessageUpsertedEvent
+import com.gromozeka.remote.protocol.ObserveConversationCommand
+import com.gromozeka.remote.protocol.RemoteProtocolCodec
+import com.gromozeka.remote.protocol.RemoteProtocolEncoding
 import com.gromozeka.remote.protocol.GetSettingsRequest
 import com.gromozeka.remote.protocol.RemoteClientPlatform
 import io.ktor.server.application.install
@@ -8,17 +19,26 @@ import io.ktor.server.routing.routing
 import io.ktor.server.testing.testApplication
 import io.ktor.server.websocket.WebSockets
 import io.ktor.server.websocket.webSocket
+import io.ktor.websocket.Frame
 import io.ktor.websocket.close
+import io.ktor.websocket.readText
+import io.ktor.websocket.send
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.filterIsInstance
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.take
+import kotlinx.coroutines.flow.toList
+import kotlin.time.Clock
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withTimeout
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertIs
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 import kotlin.test.assertFalse
@@ -110,6 +130,97 @@ class GromozekaWsClientLifecycleTest {
                 }, agent.view.value.installation?.request?.phase, scenario)
             } finally { agent.close(); directory.deleteRecursively() }
         }
+    }
+
+    @Test
+    fun `chat and Live observers on one conversation each receive the same cursor`() = testApplication {
+        val conversation = Conversation.Id("operator")
+        val thread = Conversation.Thread.Id("operator-thread")
+        val turn = ConversationRuntimeTurnId("operator-turn")
+        val step = ConversationRuntimeTask.Id("operator-turn:llm:1")
+        val message = Conversation.Message(
+            id = Conversation.Message.Id("operator-result"),
+            conversationId = conversation,
+            role = Conversation.Message.Role.ASSISTANT,
+            content = listOf(Conversation.Message.ContentItem.AssistantMessage(Conversation.Message.StructuredText("Result"))),
+            createdAt = Clock.System.now(),
+        )
+        val steer = message.copy(
+            id = Conversation.Message.Id("next-delegation"), role = Conversation.Message.Role.USER,
+            content = listOf(Conversation.Message.ContentItem.UserMessage("Next request")),
+        )
+        val nextStep = ConversationRuntimeTask.Id("operator-turn:llm:2")
+        val chatConsumed = CompletableDeferred<Unit>()
+        val secondObserved = CompletableDeferred<Unit>()
+        application {
+            install(WebSockets)
+            routing {
+                webSocket("/ws") {
+                    var observers = 0
+                    for (frame in incoming) {
+                        if (frame !is Frame.Text) continue
+                        val observe = RemoteProtocolCodec.decodeClientText(frame.readText()).payload as? ObserveConversationCommand ?: continue
+                        if (++observers == 2) {
+                            assertEquals(0L, observe.afterEventSequence)
+                            secondObserved.complete(Unit)
+                            chatConsumed.await()
+                        }
+                        send(RemoteProtocolCodec.encodeServerText(GromozekaServerEnvelope("result-$observers", MessageUpsertedEvent(
+                            subscriptionId = observe.subscriptionId, conversationId = conversation, taskId = step,
+                            message = message, cursorSequence = 1, historyThreadId = thread, turnId = turn,
+                        ))))
+                        if (observers == 2) {
+                            send(RemoteProtocolCodec.encodeServerText(GromozekaServerEnvelope("complete", ConversationAgentResponseCompletedEvent(
+                                observe.subscriptionId, conversation, turn, step, cursorSequence = 2,
+                            ))))
+                            send(RemoteProtocolCodec.encodeServerText(GromozekaServerEnvelope("steer", MessageUpsertedEvent(
+                                subscriptionId = observe.subscriptionId, conversationId = conversation, taskId = step,
+                                message = steer, cursorSequence = 3, historyThreadId = thread, turnId = turn,
+                            ))))
+                            send(RemoteProtocolCodec.encodeServerText(GromozekaServerEnvelope("failure", ConversationAgentTurnFailedEvent(
+                                observe.subscriptionId, conversation, turn, nextStep, ConversationRuntimeCompletion.Reason.MODEL_ERROR, cursorSequence = 4,
+                            ))))
+                        }
+                    }
+                }
+            }
+        }
+        val owner = SupervisorJob()
+        val client = GromozekaWsClient(
+            url = "ws://localhost/ws",
+            httpClient = createClient { install(ClientWebSockets) },
+            scope = CoroutineScope(owner + Dispatchers.Unconfined),
+            clientInstanceId = ClientInstanceId("two-observers"),
+            clientPlatform = RemoteClientPlatform.WEB_DESKTOP,
+            encoding = RemoteProtocolEncoding.JSON,
+        )
+        try {
+            withTimeout(5_000) {
+                val chat = async {
+                    client.observeConversation(conversation, 0).filterIsInstance<ConversationRuntimeEvent.MessageEmitted>().first().also {
+                        chatConsumed.complete(Unit)
+                    }
+                }
+                assertEquals(message, chat.await().message)
+                val live = async {
+                    client.observeConversation(conversation, 0).take(4).toList()
+                }
+                secondObserved.await()
+                val (reply, completed, inserted, failure) = live.await()
+                val emitted = assertIs<ConversationRuntimeEvent.MessageEmitted>(reply)
+                assertEquals(message, emitted.message)
+                assertEquals(turn, emitted.turnId)
+                assertEquals(step, emitted.taskId)
+                assertEquals(ConversationRuntimeEvent.AgentResponseCompleted(conversation, turn, step, cursorSequence = 2), completed)
+                val steering = assertIs<ConversationRuntimeEvent.MessageEmitted>(inserted)
+                assertEquals(steer, steering.message)
+                assertEquals(turn, steering.turnId)
+                assertEquals(3L, steering.cursorSequence)
+                assertEquals(ConversationRuntimeEvent.AgentTurnFailed(
+                    conversation, turn, nextStep, ConversationRuntimeCompletion.Reason.MODEL_ERROR, cursorSequence = 4,
+                ), failure)
+            }
+        } finally { client.close(); owner.cancelAndJoin() }
     }
 
     @Test

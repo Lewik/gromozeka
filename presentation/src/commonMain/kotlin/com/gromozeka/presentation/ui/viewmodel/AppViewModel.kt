@@ -30,6 +30,7 @@ import kotlinx.coroutines.sync.withLock
 data class AppTabsState(
     val tabs: List<TabViewModel>,
     val currentTabIndex: Int?,
+    internal val recentConversationIds: List<Conversation.Id> = emptyList(),
 ) {
     init {
         require(currentTabIndex == null || currentTabIndex < 0 || currentTabIndex in tabs.indices) {
@@ -39,6 +40,9 @@ data class AppTabsState(
 
     val currentTab: TabViewModel?
         get() = currentTabIndex?.takeIf { it >= 0 }?.let(tabs::get)
+
+    internal fun conversationSwitchOrder(): List<Conversation.Id> =
+        (recentConversationIds + tabs.map(TabViewModel::conversationId)).distinct()
 }
 
 open class AppViewModel(
@@ -158,7 +162,7 @@ open class AppViewModel(
                 val openedLayout = conversationTabLayoutService.open(conversationId)
                 recordTabLayoutRevision(openedLayout.revision)
                 if (setAsCurrent) {
-                    mutableTabState.value = AppTabsState(current.tabs, existingIndex)
+                    updateTabs(current.tabs, existingIndex)
                 }
                 initialMessage?.let { message ->
                     current.tabs[existingIndex].sendInitialMessage(message, agent?.id)
@@ -211,10 +215,7 @@ open class AppViewModel(
         val current = mutableTabState.value
         val updatedTabs = current.tabs + tabViewModel
         val newTabIndex = updatedTabs.size - 1
-        mutableTabState.value = AppTabsState(
-            tabs = updatedTabs,
-            currentTabIndex = if (setAsCurrent) newTabIndex else current.currentTabIndex,
-        )
+        updateTabs(updatedTabs, if (setAsCurrent) newTabIndex else current.currentTabIndex)
 
         log.info("Created tab at index $newTabIndex for project=${projectId.value}")
         if (setAsCurrent) log.info("Switched to new tab at index $newTabIndex")
@@ -257,8 +258,22 @@ open class AppViewModel(
                 "Tab index $index out of bounds (0..${current.tabs.size - 1})"
             }
         }
-        mutableTabState.value = AppTabsState(current.tabs, index)
+        updateTabs(current.tabs, index)
         log.info("Selected tab: $index")
+    }
+
+    internal suspend fun selectOpenConversation(id: Conversation.Id, previous: Conversation.Id?) = mutex.withLock {
+        val current = mutableTabState.value
+        if (current.currentTab?.conversationId != previous) return@withLock
+        val index = current.tabs.indexOfFirst { it.conversationId == id }
+        if (index >= 0) updateTabs(current.tabs, index)
+    }
+
+    private fun updateTabs(tabs: List<TabViewModel>, selectedIndex: Int?) {
+        val openIds = tabs.mapTo(mutableSetOf(), TabViewModel::conversationId)
+        val selected = selectedIndex?.takeIf { it >= 0 }?.let { tabs[it].conversationId }
+        val recent = mutableTabState.value.recentConversationIds.filter { it in openIds && it != selected }
+        mutableTabState.value = AppTabsState(tabs, selectedIndex, listOfNotNull(selected) + recent)
     }
 
     suspend fun selectTab(tabId: Tab.Id): TabViewModel? {
@@ -321,10 +336,7 @@ open class AppViewModel(
         val preferredConversationId = savedIndex?.let(uiState.tabs::getOrNull)?.conversationId
         mutex.withLock {
             val current = mutableTabState.value
-            mutableTabState.value = AppTabsState(
-                current.tabs,
-                savedIndex?.takeIf { it in systemTabIndexes },
-            )
+            updateTabs(current.tabs, savedIndex?.takeIf { it in systemTabIndexes })
         }
         applyConversationTabLayout(layout, uiState.tabs.associateBy(UIState.Tab::conversationId), preferredConversationId)
     }
@@ -367,7 +379,7 @@ open class AppViewModel(
         val synchronizedIndex = currentSystemTab ?: selectedConversationId?.let { conversationId ->
             synchronizedTabs.indexOfFirst { it.conversationId == conversationId }.takeIf { it >= 0 }
         }
-        mutableTabState.value = AppTabsState(synchronizedTabs, synchronizedIndex)
+        updateTabs(synchronizedTabs, synchronizedIndex)
         recordTabLayoutRevision(layout.revision)
         log.info("Applied shared conversation tab layout revision=${layout.revision} tabs=${synchronizedTabs.size}")
     }
@@ -499,7 +511,7 @@ open class AppViewModel(
             current.currentTabIndex > index -> current.currentTabIndex - 1
             else -> current.currentTabIndex
         }
-        mutableTabState.value = AppTabsState(updatedTabs, updatedIndex)
+        updateTabs(updatedTabs, updatedIndex)
         log.info("Closed tab for conversation ${conversationId.value}")
     }
 
@@ -544,7 +556,7 @@ open class AppViewModel(
     suspend fun cleanup() {
         mutex.withLock {
             mutableTabState.value.tabs.forEach(TabViewModel::cleanup)
-            mutableTabState.value = AppTabsState(emptyList(), null)
+            updateTabs(emptyList(), null)
             latestAppliedTabLayoutRevision = null
             _conversations.value = emptyMap()
             _unreadConversationIds.value = emptySet()

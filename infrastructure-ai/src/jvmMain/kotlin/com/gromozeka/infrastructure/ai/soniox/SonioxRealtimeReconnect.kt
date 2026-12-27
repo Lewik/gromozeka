@@ -1,6 +1,6 @@
 package com.gromozeka.infrastructure.ai.soniox
 
-import com.gromozeka.domain.service.LiveTranscriptionException
+import com.gromozeka.domain.service.RealtimeTranscriptionException
 import java.util.ArrayDeque
 
 internal const val SONIOX_RECONNECT_AUDIO_BUFFER_MILLIS = 20_000L
@@ -76,14 +76,14 @@ internal class SonioxReconnectState(
     fun record(payload: SonioxOutboundMessage): SonioxNumberedMessage {
         check(nextRequestNumber > 0) { "Soniox request sequence overflow" }
         if (unconfirmed.size >= maximumRetainedMessages) {
-            throw LiveTranscriptionException(
+            throw RealtimeTranscriptionException(
                 "Soniox reconnect message buffer exceeded $maximumRetainedMessages entries",
                 retryable = true,
             )
         }
         val nextRetainedAudioBytes = retainedAudioBytes + payload.retainedAudioBytes
         if (nextRetainedAudioBytes > maximumRetainedAudioBytes) {
-            throw LiveTranscriptionException(
+            throw RealtimeTranscriptionException(
                 "Soniox reconnect audio buffer exceeded ${SONIOX_RECONNECT_AUDIO_BUFFER_MILLIS / 1_000} seconds",
                 retryable = true,
             )
@@ -148,7 +148,7 @@ internal class SonioxReconnectState(
         heardFromServer(nowNanos)
         if (sequence <= lastResponseSequence) return false
         if (sequence != lastResponseSequence + 1) {
-            throw LiveTranscriptionException(
+            throw RealtimeTranscriptionException(
                 "Soniox realtime response sequence is not contiguous",
                 retryable = true,
             )

@@ -1,0 +1,38 @@
+{
+  "userProfile": {
+    "speechSettings": {
+      "speechToText": {
+        "engine": "LOCAL_WHISPER"
+      }
+    },
+    "keyboardShortcuts": {
+      "bindings": [
+        {
+          "action": "PUSH_TO_TALK",
+          "scope": "FOCUSED",
+          "key": "ESCAPE",
+          "modifiers": [],
+          "enabled": false,
+          "consumeEvent": true
+        },
+        {
+          "action": "TOGGLE_LIVE_VOICE",
+          "scope": "FOCUSED",
+          "key": "V",
+          "modifiers": ["CONTROL", "ALT", "META"],
+          "enabled": true,
+          "consumeEvent": true
+        },
+        {
+          "action": "NEW_CONVERSATION",
+          "scope": "FOCUSED",
+          "key": "T",
+          "modifiers": ["META"],
+          "enabled": true,
+          "consumeEvent": true
+        }
+      ],
+      "enterKeyAction": "SEND_MESSAGE"
+    }
+  }
+}

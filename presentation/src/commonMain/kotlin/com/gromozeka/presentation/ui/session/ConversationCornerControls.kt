@@ -13,8 +13,6 @@ import androidx.compose.ui.platform.testTag
 import com.gromozeka.domain.model.MessageDelivery
 import com.gromozeka.domain.model.MessageInstructionGroup
 import com.gromozeka.domain.model.UserDeviceSettings
-import com.gromozeka.presentation.services.LiveVoiceInputService
-import com.gromozeka.presentation.services.LiveVoiceInputState
 import com.gromozeka.presentation.services.PttEventHandler
 import com.gromozeka.presentation.services.PttState
 import com.gromozeka.presentation.ui.LocalTranslation
@@ -98,10 +96,6 @@ internal fun ConversationCornerControlRail(
     pendingMessagesCount: Int,
     messageDeliveryMode: MessageDelivery,
     onSendMessage: () -> Unit,
-    showLiveControl: Boolean,
-    liveVoiceInputService: LiveVoiceInputService,
-    liveVoiceInputState: LiveVoiceInputState,
-    liveVoiceInputUnavailableReason: String?,
 ) {
     Column(
         Modifier.width(NavigationControlDefaults.size).background(MaterialTheme.colorScheme.surface)
@@ -137,14 +131,5 @@ internal fun ConversationCornerControlRail(
             onSendMessage = onSendMessage,
             testTag = "corner-controls-${side.tag}-send",
         )
-        if (showLiveControl) {
-            LiveVoiceControlButton(
-                liveVoiceInputService = liveVoiceInputService,
-                liveVoiceInputState = liveVoiceInputState,
-                liveVoiceInputUnavailableReason = liveVoiceInputUnavailableReason,
-                coroutineScope = coroutineScope,
-                testTag = "corner-controls-${side.tag}-live",
-            )
-        }
     }
 }

@@ -34,6 +34,7 @@ data class SecurityAuditEvent(
         USER_CREATED,
         USER_UPDATED,
         USER_PASSWORD_RESET,
+        VOICE_SPEAKER_BOUND,
         PROJECT_CREATED,
         PROJECT_DELETED,
         PROJECT_MEMBERSHIP_SET,

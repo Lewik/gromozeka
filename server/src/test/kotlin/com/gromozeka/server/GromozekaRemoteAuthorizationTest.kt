@@ -5,6 +5,7 @@ import com.gromozeka.domain.model.Conversation
 import com.gromozeka.domain.model.Project
 import com.gromozeka.domain.model.ProjectMembership
 import com.gromozeka.domain.model.ProjectPermission
+import com.gromozeka.domain.model.ThreadVoiceSession
 import com.gromozeka.domain.model.User
 import com.gromozeka.domain.model.ai.AiModelConfiguration
 import com.gromozeka.domain.model.mcp.McpServerId
@@ -32,6 +33,7 @@ import com.gromozeka.remote.protocol.PullStateSyncRequest
 import com.gromozeka.remote.protocol.RemoteStateSyncCursor
 import com.gromozeka.remote.protocol.RemoveProjectMembershipRequest
 import com.gromozeka.remote.protocol.SetProjectMembershipRequest
+import com.gromozeka.remote.protocol.StartThreadVoiceSessionRequest
 import com.gromozeka.remote.protocol.TestBrowserUseRequest
 import com.gromozeka.remote.protocol.UpdateConversationDisplayNameRequest
 import com.gromozeka.remote.protocol.UpdateProjectRequest
@@ -122,6 +124,27 @@ class GromozekaRemoteAuthorizationTest {
                 conversation.id, emptySet(),
             ))
         }
+    }
+
+    @Test
+    fun `thread voice start requires conversation membership and project write access`() = runBlocking<Unit> {
+        val user = testUser()
+        val conversation = testConversation()
+        val request = StartThreadVoiceSessionRequest(
+            sessionId = ThreadVoiceSession.Id("voice-1"),
+            conversationId = conversation.id,
+            threadId = conversation.currentThread,
+            agentDefinitionId = conversation.participants.filterIsInstance<Conversation.Participant.Agent>().single().agentDefinitionId,
+        )
+        Mockito.`when`(conversationService.findById(conversation.id)).thenReturn(conversation)
+
+        authorization.authorize(user, request)
+
+        Mockito.verify(projectAccessService).requirePermission(user.id, conversation.projectId, ProjectPermission.WRITE)
+        Mockito.`when`(conversationService.findById(conversation.id)).thenReturn(
+            conversation.copy(participants = setOf(Conversation.Participant.User(User.Id("another-user")))),
+        )
+        assertFailsWith<ProjectAccessDeniedException> { authorization.authorize(user, request) }
     }
 
     private val projectAccessService = mock<ProjectAccessService>()

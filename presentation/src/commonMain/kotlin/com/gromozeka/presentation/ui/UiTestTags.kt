@@ -30,7 +30,6 @@ sealed interface UiTestTag {
     data object ProjectSaveButton : UiTestTag
     data object AgentsTab : UiTestTag
     data object SettingsTab : UiTestTag
-    data object LiveTab : UiTestTag
     data object SettingsPanel : UiTestTag
     data object SettingsButton : UiTestTag
     data object SessionScreen : UiTestTag
@@ -60,8 +59,6 @@ sealed interface UiTestTag {
     data object ParticipantsPanel : UiTestTag
     data object PttButton : UiTestTag
     data object VoiceCaptureStatus : UiTestTag
-    data object LiveVoiceButton : UiTestTag
-    data object LiveVoiceStatus : UiTestTag
     data object MemoryActionItemsPanel : UiTestTag
     data object CopyableMarkdownBlock : UiTestTag
     data object CopyableMarkdownButton : UiTestTag

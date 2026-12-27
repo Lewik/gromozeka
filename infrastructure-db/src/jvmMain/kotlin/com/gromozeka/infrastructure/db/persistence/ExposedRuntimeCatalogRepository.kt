@@ -1,7 +1,9 @@
 package com.gromozeka.infrastructure.db.persistence
 
 import com.gromozeka.domain.model.AgentDefinition
+import com.gromozeka.domain.model.Prompt
 import com.gromozeka.domain.model.RuntimeCatalogSeed
+import com.gromozeka.domain.model.RuntimeCatalogTemplateDefaults
 import com.gromozeka.domain.model.ai.AiCatalog
 import com.gromozeka.domain.model.ai.AiCatalogSnapshot
 import com.gromozeka.domain.model.ai.AiConnection
@@ -30,6 +32,7 @@ import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.jdbc.deleteAll
 import org.jetbrains.exposed.v1.jdbc.deleteWhere
 import org.jetbrains.exposed.v1.jdbc.insert
+import org.jetbrains.exposed.v1.jdbc.select
 import org.jetbrains.exposed.v1.jdbc.selectAll
 import org.jetbrains.exposed.v1.jdbc.update
 import org.springframework.stereotype.Service
@@ -85,40 +88,15 @@ class ExposedRuntimeCatalogRepository(
             "Cannot initialize runtime catalog while prompt rows already exist"
         }
 
-        seed.prompts.forEach { prompt ->
-            Prompts.insert {
-                it[id] = prompt.id.value
-                it[projectId] = prompt.projectId?.value
-                it[name] = prompt.name
-                it[content] = prompt.content
-                it[scope] = prompt.type.databaseValue()
-                it[createdAt] = prompt.createdAt
-                it[updatedAt] = prompt.updatedAt
-            }
-        }
-        seed.agents.forEach { agent ->
-            Agents.insert {
-                it[id] = agent.id.value
-                it[projectId] = agent.projectId?.value
-                it[name] = agent.name
-                it[promptsJson] = json.encodeToString(agent.prompts)
-                it[skillsJson] = json.encodeToString(agent.skills)
-                it[runtimeSelectionJson] = json.encodeToString(agent.runtimeSelection)
-                it[runtimeOverridesJson] = json.encodeToString(agent.runtimeOverrides)
-                it[toolsJson] = json.encodeToString(agent.tools)
-                it[toolAccessJson] = json.encodeToString(agent.toolAccess)
-                it[description] = agent.description
-                it[type] = agent.type.databaseValue()
-                it[createdAt] = agent.createdAt
-                it[updatedAt] = agent.updatedAt
-            }
-        }
+        seed.prompts.forEach(::insertSeedPrompt)
+        seed.agents.forEach(::insertSeedAgent)
         replaceAiCatalogRows(seed.aiCatalog)
         RuntimeCatalogConfiguration.insert {
             it[id] = CONFIGURATION_ID
             it[defaultAgentId] = seed.aiCatalog.defaultAgentId.value
             it[webToolsJson] = json.encodeToString(seed.aiCatalog.webTools)
             it[revision] = 0
+            it[liveVoiceDefaultsApplied] = true
         }
         true
     }
@@ -203,12 +181,63 @@ class ExposedRuntimeCatalogRepository(
                 changed = true
             }
 
-        if (changed) {
+        val needsLiveVoiceDefaults = !configuration[RuntimeCatalogConfiguration.liveVoiceDefaultsApplied]
+        val liveVoiceDefaultsChanged = needsLiveVoiceDefaults && insertMissingLiveVoiceDefaults(seed)
+        if (changed || needsLiveVoiceDefaults) {
             RuntimeCatalogConfiguration.update({ RuntimeCatalogConfiguration.id eq CONFIGURATION_ID }) {
-                it[revision] = configuration[RuntimeCatalogConfiguration.revision] + 1
+                if (changed) it[revision] = configuration[RuntimeCatalogConfiguration.revision] + 1
+                if (needsLiveVoiceDefaults) it[liveVoiceDefaultsApplied] = true
             }
         }
-        changed
+        changed || liveVoiceDefaultsChanged
+    }
+
+    private fun insertMissingLiveVoiceDefaults(seed: RuntimeCatalogSeed): Boolean {
+        val operator = seed.agents.single { it.id == RuntimeCatalogTemplateDefaults.operatorAgentId }
+        val operatorMissing = !Agents.select(Agents.id).where { Agents.id eq operator.id.value }.any()
+        val roles = setOf(RuntimeCatalogTemplateDefaults.operatorRolePromptId, RuntimeCatalogTemplateDefaults.liveVoiceRolePromptId)
+        val roleTemplates = seed.prompts.filter { it.id in roles }
+        check(roleTemplates.size == roles.size) { "Live voice role templates are missing" }
+
+        val prompts = if (operatorMissing) {
+            seed.prompts.filter { it.id in roles || it.id in operator.prompts }
+        } else roleTemplates
+        val missingPrompts = prompts.filter { prompt ->
+            !Prompts.select(Prompts.id).where { Prompts.id eq prompt.id.value }.any()
+        }
+        missingPrompts.forEach(::insertSeedPrompt)
+        if (operatorMissing) insertSeedAgent(operator)
+        return operatorMissing || missingPrompts.isNotEmpty()
+    }
+
+    private fun insertSeedPrompt(prompt: Prompt) {
+        Prompts.insert {
+            it[id] = prompt.id.value
+            it[projectId] = prompt.projectId?.value
+            it[name] = prompt.name
+            it[content] = prompt.content
+            it[scope] = prompt.type.databaseValue()
+            it[createdAt] = prompt.createdAt
+            it[updatedAt] = prompt.updatedAt
+        }
+    }
+
+    private fun insertSeedAgent(agent: AgentDefinition) {
+        Agents.insert {
+            it[id] = agent.id.value
+            it[projectId] = agent.projectId?.value
+            it[name] = agent.name
+            it[promptsJson] = json.encodeToString(agent.prompts)
+            it[skillsJson] = json.encodeToString(agent.skills)
+            it[runtimeSelectionJson] = json.encodeToString(agent.runtimeSelection)
+            it[runtimeOverridesJson] = json.encodeToString(agent.runtimeOverrides)
+            it[toolsJson] = json.encodeToString(agent.tools)
+            it[toolAccessJson] = json.encodeToString(agent.toolAccess)
+            it[description] = agent.description
+            it[type] = agent.type.databaseValue()
+            it[createdAt] = agent.createdAt
+            it[updatedAt] = agent.updatedAt
+        }
     }
 
     private fun loadSnapshot(): AiCatalogSnapshot? {

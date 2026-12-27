@@ -125,4 +125,10 @@ internal fun String.escapeXml(): String =
         .replace("\"", "&quot;")
         .replace("'", "&apos;")
 
+internal fun String.escapeXmlAttribute(): String =
+    escapeXml()
+        .replace("\r", "&#13;")
+        .replace("\n", "&#10;")
+        .replace("\t", "&#9;")
+
 private fun Enum<*>.xmlValue(): String = name.lowercase()

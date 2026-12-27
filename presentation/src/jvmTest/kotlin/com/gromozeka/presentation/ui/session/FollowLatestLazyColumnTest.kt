@@ -236,6 +236,39 @@ class FollowLatestLazyColumnTest {
         onNodeWithTag("transient-test:32").assertIsDisplayed()
     }
 
+    @Test
+    fun reportsOnlyItemsInTheCurrentViewport() = runDesktopComposeUiTest(width = 390, height = 500) {
+        val values = (0..30).toList()
+        var visible = emptyList<Int>()
+        setContent {
+            MaterialTheme {
+                FollowLatestLazyColumn(
+                    items = values,
+                    itemKey = { it },
+                    contentRevision = values,
+                    unreadLabel = { "$it new messages" },
+                    onVisibleItemsChanged = { visible = it },
+                    modifier = Modifier.fillMaxSize(),
+                ) { value, _ ->
+                    Text("Message $value", modifier = Modifier.fillMaxWidth().height(72.dp).testTag(itemTag(value)))
+                }
+            }
+        }
+
+        waitForTag(itemTag(30))
+        waitUntil { 30 in visible }
+        repeat(6) {
+            onNodeWithTag(UiTestTag.MessageList.value).performTouchInput { swipeDown() }
+            waitForIdle()
+        }
+        waitForTag(itemTag(0))
+        waitUntil { 0 in visible }
+        runOnIdle {
+            kotlin.test.assertTrue(0 in visible)
+            kotlin.test.assertFalse(30 in visible)
+        }
+    }
+
     private fun activityMessages(): List<Conversation.Message> =
         (0..8).map { index ->
             activityTestMessage("text-$index", Conversation.Message.ContentItem.AssistantMessage(

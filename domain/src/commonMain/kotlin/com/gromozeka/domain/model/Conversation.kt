@@ -845,6 +845,35 @@ data class Conversation(
             }
 
             @Serializable
+            @SerialName("message_author_context")
+            data class MessageAuthorRuntimeContext(
+                val userId: com.gromozeka.domain.model.User.Id,
+                val displayName: String,
+                val identityKey: String? = null,
+            ) : Instruction() {
+                override val title = "Message author"
+                override val description = "Runtime-resolved author metadata"
+
+                override fun serializeContent(): String = buildString {
+                    append("<message_author user_id=\"")
+                    append(userId.value.escapeXmlAttribute())
+                    append("\" display_name=\"")
+                    append(displayName.escapeXmlAttribute())
+                    append('"')
+                    identityKey?.let { key ->
+                        append(" identity_key=\"")
+                        append(key.escapeXmlAttribute())
+                        append("\" identity_type=\"")
+                        append(key.substringBefore(':').escapeXmlAttribute())
+                        append('"')
+                    }
+                    append(" />")
+                }
+
+                override fun toXmlLine() = serializeContent()
+            }
+
+            @Serializable
             @SerialName("message_input_context")
             data class MessageInputRuntimeContext(
                 val context: MessageInputContext,

@@ -2,11 +2,17 @@ package com.gromozeka.application.service
 
 import com.gromozeka.domain.model.Conversation
 import com.gromozeka.domain.model.ConversationHistoryMessage
+import com.gromozeka.domain.model.ThreadVoiceSession
+import com.gromozeka.domain.model.UserIdentity
 import com.gromozeka.domain.repository.PositionedConversationMessage
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.longOrNull
 
 object ConversationMessageProjection {
     fun projectEvent(message: Conversation.Message): Conversation.Message = message
@@ -63,15 +69,18 @@ object ConversationMessageProjection {
                 -> item
             }
         }
-        // Keep only the tiny presentation flag, never the original provider response/replay data.
-        val presentationMetadata = entry.message.providerMetadata.filter { (key, value) ->
-            key == "collaborationReceipt" && value == JsonPrimitive(true) &&
-                entry.message.role == Conversation.Message.Role.SYSTEM
+        // Keep only validated presentation data, never the original provider response/replay state.
+        val presentationMetadata = buildMap {
+            putAll(entry.message.voicePresentationMetadata())
+            if (entry.message.role == Conversation.Message.Role.SYSTEM &&
+                entry.message.providerMetadata["collaborationReceipt"] == JsonPrimitive(true)
+            ) put("collaborationReceipt", JsonPrimitive(true))
         }
         var projected = entry.message.copy(
             content = content,
             instructions = entry.message.instructions.filterNot {
-                it is Conversation.Message.Instruction.RuntimeObservation
+                it is Conversation.Message.Instruction.RuntimeObservation ||
+                    it is Conversation.Message.Instruction.MessageAuthorRuntimeContext
             },
             providerMetadata = JsonObject(entry.message.providerMetadata.filterKeys { it == "compactionBoundary" } + presentationMetadata),
         )
@@ -100,6 +109,51 @@ object ConversationMessageProjection {
         }
         return ConversationHistoryMessage(entry.position, projected, deferred)
     }
+
+    private fun Conversation.Message.voicePresentationMetadata(): Map<String, JsonElement> {
+        if (role != Conversation.Message.Role.USER) return emptyMap()
+        val sessionId = providerMetadata[ThreadVoiceSession.METADATA_SESSION_ID].presentationString()
+            ?: return emptyMap()
+        val speakerId = providerMetadata[ThreadVoiceSession.METADATA_SPEAKER_ID].presentationString()
+            ?: return emptyMap()
+        val validatedSessionId = runCatching { ThreadVoiceSession.Id(sessionId) }.getOrNull()
+            ?: return emptyMap()
+        val identity = runCatching { UserIdentity.VoiceSpeaker(validatedSessionId.value, speakerId) }.getOrNull()
+            ?: return emptyMap()
+        val userAuthor = author as? Conversation.Message.Author.User ?: return emptyMap()
+        if (userAuthor.identityKey != identity.key) return emptyMap()
+
+        return buildMap {
+            put(ThreadVoiceSession.METADATA_SESSION_ID, JsonPrimitive(sessionId))
+            put(ThreadVoiceSession.METADATA_SPEAKER_ID, JsonPrimitive(speakerId))
+            providerMetadata[ThreadVoiceSession.METADATA_SEGMENT_ID].presentationString()
+                ?.takeIf { it.isNotBlank() && it.length <= ThreadVoiceSession.Segment.MAX_SEGMENT_ID_LENGTH }
+                ?.let { put(ThreadVoiceSession.METADATA_SEGMENT_ID, JsonPrimitive(it)) }
+            providerMetadata[ThreadVoiceSession.METADATA_SEQUENCE_NUMBER].presentationInt()
+                ?.takeIf { it >= 0 }
+                ?.let { put(ThreadVoiceSession.METADATA_SEQUENCE_NUMBER, JsonPrimitive(it)) }
+            providerMetadata[ThreadVoiceSession.METADATA_LANGUAGE].presentationString()
+                ?.takeIf(VOICE_LANGUAGE_PATTERN::matches)
+                ?.let { put(ThreadVoiceSession.METADATA_LANGUAGE, JsonPrimitive(it)) }
+            val start = providerMetadata[ThreadVoiceSession.METADATA_START_MILLIS].presentationLong()
+            val end = providerMetadata[ThreadVoiceSession.METADATA_END_MILLIS].presentationLong()
+            if (start != null && end != null && start >= 0 && end >= start) {
+                put(ThreadVoiceSession.METADATA_START_MILLIS, JsonPrimitive(start))
+                put(ThreadVoiceSession.METADATA_END_MILLIS, JsonPrimitive(end))
+            }
+        }
+    }
+
+    private fun JsonElement?.presentationString(): String? =
+        (this as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
+
+    private fun JsonElement?.presentationInt(): Int? =
+        (this as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull
+
+    private fun JsonElement?.presentationLong(): Long? =
+        (this as? JsonPrimitive)?.takeUnless { it.isString }?.longOrNull
+
     const val MAX_MESSAGE_BYTES = 32 * 1024
+    private val VOICE_LANGUAGE_PATTERN = Regex("[a-z]{2,3}(-[a-z0-9]{2,8})*")
     private const val MAX_CONTENT_BLOCKS = 32
 }

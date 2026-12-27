@@ -16,8 +16,6 @@ import com.gromozeka.domain.model.*
 import com.gromozeka.presentation.services.UnifiedGestureDetector
 import com.gromozeka.presentation.services.NoOpGlobalHotkeyController
 import com.gromozeka.presentation.services.NoOpPttEventHandler
-import com.gromozeka.presentation.services.NoOpLiveVoiceInputService
-import com.gromozeka.presentation.services.LiveVoiceInputState
 import com.gromozeka.presentation.services.PttState
 import com.gromozeka.presentation.ui.session.MessageInput
 import kotlin.test.Test
@@ -39,9 +37,7 @@ class KeyboardShortcutsTest {
                     onSendMessage = { submitted.add(input.value); input.value = "" },
                     coroutineScope = rememberCoroutineScope(), pttEventHandler = NoOpPttEventHandler, pttState = PttState.IDLE,
                     pttUnavailableReason = null,
-                    liveVoiceInputService = NoOpLiveVoiceInputService(), liveVoiceInputState = LiveVoiceInputState.IDLE,
-                    liveVoiceInputUnavailableReason = null,
-                    showLiveVoiceButton = false, showPttButton = false,
+                    showPttButton = false,
                     clientPlatform = ClientPlatform.DESKTOP, instructionGroups = emptyList(),
                     activeInstructionIds = emptySet(), onSelectInstruction = { _, _ -> },
                     composerArtifacts = emptyList(), artifactUploadInProgress = false, artifactError = null,

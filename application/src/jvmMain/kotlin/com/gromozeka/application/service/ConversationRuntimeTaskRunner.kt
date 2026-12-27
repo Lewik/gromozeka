@@ -6,9 +6,14 @@ import com.gromozeka.domain.service.ConversationRuntimeTask
 import com.gromozeka.domain.service.ConversationRuntimeTaskOutcome
 
 interface ConversationRuntimeTaskRunner {
+    sealed interface Emission {
+        data class Message(val message: Conversation.Message) : Emission
+        data object ResponseCompleted : Emission
+    }
+
     suspend fun runRuntimeTask(
         task: ConversationRuntimeTask,
         executor: ConversationRuntimeExecutorIdentity,
-        emitMessage: suspend (Conversation.Message) -> Unit,
+        emit: suspend (Emission) -> Unit,
     ): ConversationRuntimeTaskOutcome
 }

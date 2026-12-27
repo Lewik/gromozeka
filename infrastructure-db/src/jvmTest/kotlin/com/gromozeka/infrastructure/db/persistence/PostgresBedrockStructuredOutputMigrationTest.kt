@@ -34,7 +34,7 @@ class PostgresBedrockStructuredOutputMigrationTest {
                         sql.execute("CREATE TABLE ai_runtime_assignments(purpose TEXT PRIMARY KEY, model_configuration_id TEXT NOT NULL, payload_json TEXT NOT NULL)")
                         sql.execute("CREATE TABLE runtime_catalog_configuration(id TEXT PRIMARY KEY, revision BIGINT NOT NULL)")
                         sql.execute("INSERT INTO runtime_catalog_configuration VALUES ('primary', 41)")
-                        sql.execute("INSERT INTO ai_runtime_assignments VALUES ('LIVE_TRANSLATION', 'bedrock-sonnet-4', '{}'), ('CHAT', 'bedrock-sonnet-4', '{}')")
+                        sql.execute("INSERT INTO ai_runtime_assignments VALUES ('TEXT_TRANSLATION', 'bedrock-sonnet-4', '{}'), ('CHAT', 'bedrock-sonnet-4', '{}')")
                     }
                     val bedrock = AiModelSpec(
                         id = BEDROCK_MODEL_IDS.first(),

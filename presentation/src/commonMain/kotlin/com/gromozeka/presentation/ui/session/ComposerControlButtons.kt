@@ -13,8 +13,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import com.gromozeka.domain.model.MessageDelivery
-import com.gromozeka.presentation.services.LiveVoiceInputService
-import com.gromozeka.presentation.services.LiveVoiceInputState
 import com.gromozeka.presentation.services.PTTEvent
 import com.gromozeka.presentation.services.PttEventHandler
 import com.gromozeka.presentation.services.PttState
@@ -132,39 +130,6 @@ internal fun VoiceAutoSendControlButton(
                 if (voiceAutoSend) Icons.Default.DictationSend else Icons.Default.DictationInput,
                 contentDescription = null,
                 modifier = Modifier.size(NavigationControlDefaults.iconSize),
-            )
-        }
-    }
-}
-
-@Composable
-internal fun LiveVoiceControlButton(
-    liveVoiceInputService: LiveVoiceInputService,
-    liveVoiceInputState: LiveVoiceInputState,
-    liveVoiceInputUnavailableReason: String?,
-    coroutineScope: CoroutineScope,
-    testTag: String,
-    modifier: Modifier = Modifier,
-) {
-    val localization = LocalTranslation.current
-    val liveActive = liveVoiceInputState != LiveVoiceInputState.IDLE
-    val tooltip = if (liveActive) localization.text("chat.voice.continuous.stop")
-        else liveVoiceInputUnavailableReason ?: localization.text("chat.voice.continuous.start")
-    OptionalTooltip(tooltip) {
-        NavigationAction(
-            onClick = { coroutineScope.launch { liveVoiceInputService.toggle() } },
-            selected = liveActive,
-            enabled = liveActive || liveVoiceInputUnavailableReason == null,
-            colors = NavigationActionDefaults.tonalColors(
-                selectedContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                selectedContentColor = MaterialTheme.colorScheme.onTertiaryContainer,
-            ),
-            modifier = modifier.size(NavigationControlDefaults.size).testTag(testTag),
-        ) {
-            Icon(
-                Icons.Default.VoiceWave,
-                localization.text(if (liveActive) "chat.voice.continuous.stop" else "chat.voice.continuous.start"),
-                Modifier.size(NavigationControlDefaults.iconSize),
             )
         }
     }

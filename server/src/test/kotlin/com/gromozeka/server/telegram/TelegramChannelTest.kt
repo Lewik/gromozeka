@@ -257,7 +257,7 @@ class TelegramChannelTest {
         assertTrue(repository.state.invocations.single().stopRequested)
         assertFalse(repository.state.invocations.single().completed)
         gateway.complete = true; processor.synchronize()
-        assertEquals("interpreter.stopped", repository.state.invocations.single().statusKey)
+        assertEquals("voice.stopped", repository.state.invocations.single().statusKey)
         callback(42); assertEquals(1, gateway.stops.size)
     }
 

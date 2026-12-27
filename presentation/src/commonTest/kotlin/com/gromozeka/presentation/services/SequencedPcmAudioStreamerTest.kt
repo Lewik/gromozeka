@@ -59,7 +59,7 @@ class SequencedPcmAudioStreamerTest {
         val capture = FakeCapture()
         val recorder = object : ClientAudioRecorder {
             override val supportsStreamingAudioChunks = true
-            override suspend fun start(scope: CoroutineScope, inputId: AudioInput.Id): ClientAudioRecordingSession = error("Must not retain Live audio")
+            override suspend fun start(scope: CoroutineScope, inputId: AudioInput.Id): ClientAudioRecordingSession = error("Must not retain Realtime audio")
             override suspend fun startStreaming(scope: CoroutineScope, inputId: AudioInput.Id): ClientAudioCaptureSession = capture
         }
         val entered = CompletableDeferred<Unit>()
@@ -89,7 +89,7 @@ class SequencedPcmAudioStreamerTest {
         val recorder = object : ClientAudioRecorder {
             override val supportsStreamingAudioChunks = true
             override suspend fun start(scope: CoroutineScope, inputId: AudioInput.Id): ClientAudioRecordingSession =
-                error("Must not retain Live audio")
+                error("Must not retain Realtime audio")
             override suspend fun startStreaming(scope: CoroutineScope, inputId: AudioInput.Id): ClientAudioCaptureSession = capture
         }
         val session = SequencedPcmAudioStreamer(recorder).start(backgroundScope) { }

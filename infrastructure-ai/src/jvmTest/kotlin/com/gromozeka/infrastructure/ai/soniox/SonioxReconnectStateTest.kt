@@ -1,6 +1,6 @@
 package com.gromozeka.infrastructure.ai.soniox
 
-import com.gromozeka.domain.service.LiveTranscriptionException
+import com.gromozeka.domain.service.RealtimeTranscriptionException
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -44,7 +44,7 @@ class SonioxReconnectStateTest {
 
         assertTrue(state.acceptResponseSequence(1, 2))
         assertFalse(state.acceptResponseSequence(1, 3))
-        assertFailsWith<LiveTranscriptionException> { state.acceptResponseSequence(3, 4) }
+        assertFailsWith<RealtimeTranscriptionException> { state.acceptResponseSequence(3, 4) }
     }
 
     @Test
@@ -53,7 +53,7 @@ class SonioxReconnectStateTest {
         state.negotiate("token", "wss://stt-rt.soniox.com/reconnect", 1)
         state.record(SonioxOutboundMessage.Audio(ByteArray(4)))
 
-        val error = assertFailsWith<LiveTranscriptionException> {
+        val error = assertFailsWith<RealtimeTranscriptionException> {
             state.record(SonioxOutboundMessage.Audio(ByteArray(2)))
         }
 
@@ -73,7 +73,7 @@ class SonioxReconnectStateTest {
         state.record(SonioxOutboundMessage.Audio(ByteArray(2)))
         state.record(SonioxOutboundMessage.Audio(ByteArray(2)))
 
-        assertFailsWith<LiveTranscriptionException> {
+        assertFailsWith<RealtimeTranscriptionException> {
             state.record(SonioxOutboundMessage.Audio(ByteArray(2)))
         }
         assertEquals(listOf(1L, 2L), state.unconfirmedMessages().map(SonioxNumberedMessage::number))

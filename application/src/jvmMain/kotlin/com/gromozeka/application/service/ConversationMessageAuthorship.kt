@@ -8,8 +8,11 @@ fun Conversation.Message.attributeAuthenticatedSubmission(actorUser: User): Conv
         !providerMetadata.containsKey("asyncToolOperationId")) {
         "Async completion provenance cannot be submitted by clients"
     }
-    require(instructions.none { it is Conversation.Message.Instruction.RuntimeObservation }) {
-        "Runtime observations cannot be submitted as user instructions"
+    require(instructions.none {
+        it is Conversation.Message.Instruction.RuntimeObservation ||
+            it is Conversation.Message.Instruction.MessageAuthorRuntimeContext
+    }) {
+        "Runtime-owned message metadata cannot be submitted as user instructions"
     }
     if (role == Conversation.Message.Role.RUNTIME) {
         return copy(author = Conversation.Message.Author.Runtime())
