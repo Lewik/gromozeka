@@ -635,7 +635,7 @@ private fun MessageTranslationLayout(
         when (state) {
             is MessageTranslationState.Ready -> translated()
             MessageTranslationState.Loading -> Text(
-                translation.text("threadVoice.translationLoading"),
+                translation.text("messageTranslation.loading"),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
