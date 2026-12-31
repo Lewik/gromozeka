@@ -2093,6 +2093,8 @@
     "chat.footer.monitors": "活跃监视器：{count}",
     "session.sidebar.show": "显示侧边栏",
     "session.sidebar.hide": "隐藏侧边栏",
+    "session.sidebar.sections": "面板分区",
+    "session.sidebar.voiceAndTranslation": "语音和翻译",
     "session.thread.title": "会话线程",
     "session.sidebar.resize": "调整侧边栏宽度",
     "live_voice.start": "开始 Live 通话",

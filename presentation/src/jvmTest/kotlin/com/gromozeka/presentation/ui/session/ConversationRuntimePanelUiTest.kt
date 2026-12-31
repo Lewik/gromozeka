@@ -245,7 +245,8 @@ class ConversationRuntimePanelUiTest {
         val pendingMessages = mutableStateOf(listOf(fixture.pendingMessage(fixture.beta)))
         val runtime = fixture.snapshot(active = fixture.llmTask(fixture.alpha))
         setContent { fixture.Panel(runtime, pendingMessages = pendingMessages.value) }
-        onNodeWithTag("side-panel-tab-tasks").performClick()
+        onNodeWithTag("side-panel-section-menu").performClick()
+        onNodeWithTag("side-panel-section-tasks").performClick()
         onNodeWithText(translation.runtime.currentTurnLabel).assertDoesNotExist()
 
         runOnIdle { pendingMessages.value = listOf(fixture.pendingMessage(fixture.alpha)) }
@@ -264,7 +265,8 @@ class ConversationRuntimePanelUiTest {
             )
         }
 
-        onNodeWithTag("side-panel-tab-tasks").performClick()
+        onNodeWithTag("side-panel-section-menu").performClick()
+        onNodeWithTag("side-panel-section-tasks").performClick()
 
         onNodeWithText(translation.text("client.instructions.runtimeObservation")).assertExists()
         onNodeWithText(translation.runtime.currentTurnLabel).assertDoesNotExist()
@@ -507,6 +509,35 @@ class ConversationRuntimePanelUiTest {
     }
 
     @Test
+    fun builtInSectionsOpenFromTheMenuWithoutReplacingTheVisualTabs() =
+        runDesktopComposeUiTest(width = 393, height = 600) {
+            val fixture = Fixture()
+            val visual = visualFixture(fixture.conversationId)
+            setContent {
+                fixture.Panel(null, visuals = listOf(visual), selectedVisualId = visual.id,
+                    visualContent = { Text("Visual content") })
+            }
+            val visualTab = onNodeWithTag("visual-tab-${visual.id}")
+            val menu = onNodeWithTag("side-panel-section-menu")
+            val close = onNodeWithTag("side-panel-toggle-floating")
+            val runtime = onNodeWithTag("side-panel-section-runtime")
+            val menuBounds = menu.fetchSemanticsNode().boundsInRoot
+            assertTrue(visualTab.fetchSemanticsNode().boundsInRoot.right <= menuBounds.left)
+            assertTrue(menuBounds.right <= close.fetchSemanticsNode().boundsInRoot.left)
+            visualTab.assertIsSelected()
+            runtime.assertDoesNotExist()
+
+            menu.performClick()
+            onNodeWithText("Visual content").assertExists()
+            runtime.assertIsNotSelected().performClick().assertDoesNotExist()
+            visualTab.assertIsDisplayed().assertIsNotSelected()
+            menu.performClick()
+            runtime.assertIsSelected().performClick()
+            visualTab.performClick().assertIsSelected()
+            onNodeWithText("Visual content").assertExists()
+        }
+
+    @Test
     fun sharedToggleStillHidesThePanelWithoutAVisual() = runComposeUiTest {
         val fixture = Fixture()
         val visible = mutableStateOf(true)
@@ -527,7 +558,8 @@ class ConversationRuntimePanelUiTest {
             outputFile = "/output", outputBytes = 0, createdAt = now, updatedAt = now))
         setContent { fixture.Panel(fixture.snapshot().copy(commandTasks = listOf(task.value))) }
         onNodeWithText("Запуск тестов", useUnmergedTree = true).assertDoesNotExist()
-        onNodeWithTag("side-panel-tab-tasks").performClick().assertIsSelected()
+        onNodeWithTag("side-panel-section-menu").performClick()
+        onNodeWithTag("side-panel-section-tasks").performClick().assertDoesNotExist()
         val shortHeight = onNodeWithText("Запуск тестов", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.height
         val long = "Подробное описание: " + "д".repeat(900)
         runOnIdle { task.value = task.value.copy(description = long) }

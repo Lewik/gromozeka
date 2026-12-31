@@ -71,6 +71,7 @@ object Icons {
         val Pause = Res.drawable.composer_pause
         val Play = Res.drawable.composer_play
         val VoiceWave = Res.drawable.composer_voice_wave
+        val MoreHoriz = Res.drawable.sidebar_more
         val Mic = Res.drawable.msr_mic
         val MicOff = Res.drawable.msr_mic_off
         val OpenInNew = Res.drawable.msr_open_in_new
@@ -93,6 +94,7 @@ object Icons {
         val Tab = Res.drawable.msr_tab
         val Terminal = Res.drawable.msr_terminal
         val TouchApp = Res.drawable.msr_touch_app
+        val Translate = Res.drawable.sidebar_translate
         val ViewList = Res.drawable.msr_view_list
         val Visibility = Res.drawable.msr_visibility
         val VisibilityOff = Res.drawable.msr_visibility_off

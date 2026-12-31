@@ -13,12 +13,17 @@ import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -44,6 +49,7 @@ internal sealed interface ConversationSidePanelTab {
         PINS("pins.title"),
         PARTICIPANTS("session.participants.title"),
         MEMORY("memory.actionItems.title"),
+        VOICE_AND_TRANSLATION("session.sidebar.voiceAndTranslation"),
         SETTINGS("settingsTooltip"),
     }
     data class VisualPanel(val id: String) : ConversationSidePanelTab
@@ -109,49 +115,80 @@ internal fun ConversationSidePanel(
     onCloseVisual: (Visual) -> Unit,
     onClearVisualHighlights: (String) -> Unit,
     modifier: Modifier = Modifier,
+    voiceAndTranslationAvailable: Boolean = false,
+    toggleEndInset: Dp = 0.dp,
     content: @Composable () -> Unit,
 ) {
-    val translation = LocalTranslation.current
     Surface(modifier.fillMaxSize().testTag("conversation-side-panel"), color = MaterialTheme.colorScheme.surface, tonalElevation = 8.dp) {
         Column(Modifier.fillMaxSize()) {
             DisableSelection {
                 Row(Modifier.fillMaxWidth().height(48.dp).background(MaterialTheme.colorScheme.surface)
                     .testTag("conversation-side-panel-tabs"), verticalAlignment = Alignment.CenterVertically) {
                     Row(Modifier.weight(1f).fillMaxHeight().horizontalScroll(rememberScrollState()).selectableGroup()) {
-                    ConversationSidePanelTab.Section.entries.filter { conversationAvailable || it == ConversationSidePanelTab.Section.SETTINGS }
-                        .forEach { section ->
-                            val title = translation.text(section.titleKey)
-                            key(section) {
-                                SelectedSidePanelTab(selected == section) { visibility ->
-                                    OptionalTooltip(title) {
-                                        NavigationTab(selected == section, false, { onSelect(section) },
-                                            visibility.size(48.dp).testTag("side-panel-tab-${section.name.lowercase()}")) {
-                                            Icon(section.icon(), title, Modifier.size(24.dp))
-                                        }
+                        visuals.forEach { visual -> key(visual.id) {
+                            val visualTab = ConversationSidePanelTab.VisualPanel(visual.id)
+                            SelectedSidePanelTab(selected == visualTab) { visibility ->
+                                OptionalTooltip(visual.title) {
+                                    Box(visibility.width(180.dp).fillMaxHeight()) {
+                                        VisualTab(visual.id, visual.title,
+                                            selected = selected == visualTab,
+                                            dirty = visual.id in dirtyVisualIds,
+                                            highlighted = visual.id in highlightedVisualIds,
+                                            onSelect = { onSelect(visualTab) },
+                                            onClose = { onCloseVisual(visual) },
+                                            onClearHighlight = { onClearVisualHighlights(visual.id) })
                                     }
                                 }
                             }
-                        }
-                    visuals.forEach { visual -> key(visual.id) {
-                        SelectedSidePanelTab(selected == ConversationSidePanelTab.VisualPanel(visual.id)) { visibility ->
-                            OptionalTooltip(visual.title) {
-                                Box(visibility.width(180.dp).fillMaxHeight()) {
-                                VisualTab(visual.id, visual.title,
-                                    selected = selected == ConversationSidePanelTab.VisualPanel(visual.id),
-                                    dirty = visual.id in dirtyVisualIds,
-                                    highlighted = visual.id in highlightedVisualIds,
-                                    onSelect = { onSelect(ConversationSidePanelTab.VisualPanel(visual.id)) },
-                                    onClose = { onCloseVisual(visual) },
-                                    onClearHighlight = { onClearVisualHighlights(visual.id) })
-                                }
-                            }
-                        }
-                    } }
+                        } }
                     }
-                    Box(Modifier.size(48.dp).testTag("side-panel-toggle-space"))
+                    if (conversationAvailable) {
+                        ConversationSectionsMenu(selected, voiceAndTranslationAvailable, onSelect)
+                    }
+                    Spacer(Modifier.width(NavigationControlDefaults.size + toggleEndInset)
+                        .height(NavigationControlDefaults.size).testTag("side-panel-toggle-space"))
                 }
             }
             Box(Modifier.weight(1f).fillMaxWidth()) { content() }
+        }
+    }
+}
+
+@Composable
+private fun ConversationSectionsMenu(
+    selected: ConversationSidePanelTab,
+    voiceAndTranslationAvailable: Boolean,
+    onSelect: (ConversationSidePanelTab.Section) -> Unit,
+) {
+    val translation = LocalTranslation.current
+    val label = translation.text("session.sidebar.sections")
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        OptionalTooltip(label.takeUnless { expanded }) {
+            NavigationAction(
+                onClick = { expanded = true },
+                selected = expanded,
+                modifier = Modifier.size(NavigationControlDefaults.size).testTag("side-panel-section-menu"),
+            ) {
+                Icon(Icons.Default.MoreHoriz, label, Modifier.size(NavigationControlDefaults.iconSize))
+            }
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            ConversationSidePanelTab.Section.entries.forEach { section ->
+                if (section != ConversationSidePanelTab.Section.VOICE_AND_TRANSLATION || voiceAndTranslationAvailable) {
+                    DropdownMenuItem(
+                        text = { Text(translation.text(section.titleKey)) },
+                        leadingIcon = { Icon(section.icon(), null) },
+                        trailingIcon = { if (selected == section) Icon(Icons.Default.Check, null) },
+                        onClick = {
+                            expanded = false
+                            onSelect(section)
+                        },
+                        modifier = Modifier.testTag("side-panel-section-${section.name.lowercase()}")
+                            .semantics { this.selected = selected == section },
+                    )
+                }
+            }
         }
     }
 }
@@ -176,6 +213,7 @@ private fun ConversationSidePanelTab.Section.icon(): DrawableResource = when (th
     ConversationSidePanelTab.Section.PINS -> Icons.Default.Book
     ConversationSidePanelTab.Section.PARTICIPANTS -> Icons.Default.Person
     ConversationSidePanelTab.Section.MEMORY -> Icons.AutoMirrored.Filled.ListAlt
+    ConversationSidePanelTab.Section.VOICE_AND_TRANSLATION -> Icons.Default.Translate
     ConversationSidePanelTab.Section.SETTINGS -> Icons.Default.Settings
 }
 

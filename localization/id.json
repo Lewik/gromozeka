@@ -2093,6 +2093,8 @@
     "chat.footer.monitors": "Pemantau aktif: {count}",
     "session.sidebar.show": "Tampilkan panel samping",
     "session.sidebar.hide": "Sembunyikan panel samping",
+    "session.sidebar.sections": "Bagian panel",
+    "session.sidebar.voiceAndTranslation": "Suara dan terjemahan",
     "session.thread.title": "Utas",
     "session.sidebar.resize": "Ubah lebar panel samping",
     "live_voice.start": "Mulai panggilan Live",

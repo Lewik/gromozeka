@@ -13,66 +13,56 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import com.gromozeka.domain.model.AgentDefinition
 import com.gromozeka.domain.model.AudioInput
 import com.gromozeka.domain.model.Conversation
 import com.gromozeka.presentation.services.ThreadVoiceControllerState
 import com.gromozeka.presentation.services.ThreadVoiceTarget
 import com.gromozeka.presentation.ui.AgentMentionCandidate
 import com.gromozeka.presentation.ui.LocalTranslation
+import com.gromozeka.presentation.ui.OptionalTooltip
 
 @Composable
-internal fun ThreadVoiceComposerControl(
-    conversation: Conversation?,
+internal fun rememberThreadVoiceAgentSelection(
+    conversationId: Conversation.Id?,
+    candidates: List<AgentMentionCandidate>,
+): MutableState<AgentDefinition.Id?> {
+    val selection = remember(conversationId) { mutableStateOf(candidates.preferredVoiceAgent()?.agentDefinitionId) }
+    LaunchedEffect(conversationId, candidates) {
+        if (candidates.none { it.connected && it.agentDefinitionId == selection.value }) {
+            selection.value = candidates.preferredVoiceAgent()?.agentDefinitionId
+        }
+    }
+    return selection
+}
+
+@Composable
+internal fun ThreadVoiceControl(
+    conversation: Conversation,
     conversationTitle: String,
     candidates: List<AgentMentionCandidate>,
+    selectedAgentId: AgentDefinition.Id?,
+    onSelectAgent: (AgentDefinition.Id) -> Unit,
     state: ThreadVoiceControllerState,
     selectedAudioInputId: AudioInput.Id,
     onSelectAudioInput: (AudioInput.Id) -> Unit,
     onStart: (ThreadVoiceTarget) -> Unit,
-    onStop: () -> Unit,
 ) {
     val translation = LocalTranslation.current
-    var selectedAgentId by remember(conversation?.id) { mutableStateOf(candidates.preferredVoiceAgent()?.agentDefinitionId) }
     var agentMenu by remember { mutableStateOf(false) }
     var inputMenu by remember { mutableStateOf(false) }
-    LaunchedEffect(candidates) {
-        if (candidates.none { it.connected && it.agentDefinitionId == selectedAgentId }) {
-            selectedAgentId = candidates.preferredVoiceAgent()?.agentDefinitionId
-        }
-    }
     val selectedAgent = candidates.firstOrNull { it.agentDefinitionId == selectedAgentId }
     val selectedInput = state.audioInputs.firstOrNull { it.id == selectedAudioInputId }
         ?: state.audioInputs.firstOrNull { it.isDefault }
         ?: AudioInput.SystemDefault
-
-    if (state.isActive) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                translation.text(
-                    "threadVoice.recording",
-                    "conversation" to (state.target?.conversationTitle ?: "—"),
-                    "agent" to (state.target?.agentName ?: "—"),
-                ),
-                Modifier.weight(1f),
-                maxLines = 1,
-            )
-            OutlinedButton(onClick = onStop) { Text(translation.text("threadVoice.stop")) }
-        }
-        return
-    }
-    if (conversation == null) return
 
     Column(
         Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
@@ -83,23 +73,23 @@ internal fun ThreadVoiceComposerControl(
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Row {
-                OutlinedButton(onClick = { agentMenu = true }, enabled = candidates.any { it.connected }) {
+                OutlinedButton(onClick = { agentMenu = true }, enabled = !state.isActive && candidates.any { it.connected }) {
                     Text(selectedAgent?.name ?: translation.text("threadVoice.selectAgent"))
                 }
-                DropdownMenu(expanded = agentMenu, onDismissRequest = { agentMenu = false }) {
+                DropdownMenu(expanded = agentMenu && !state.isActive, onDismissRequest = { agentMenu = false }) {
                     candidates.filter { it.connected }.forEach { candidate ->
                         DropdownMenuItem(
                             text = { Text(candidate.name) },
-                            onClick = { selectedAgentId = candidate.agentDefinitionId; agentMenu = false },
+                            onClick = { onSelectAgent(candidate.agentDefinitionId); agentMenu = false },
                         )
                     }
                 }
             }
             Row {
-                OutlinedButton(onClick = { inputMenu = true }, enabled = state.audioInputs.isNotEmpty()) {
+                OutlinedButton(onClick = { inputMenu = true }, enabled = !state.isActive && state.audioInputs.isNotEmpty()) {
                     Text(selectedInput.displayName, maxLines = 1)
                 }
-                DropdownMenu(expanded = inputMenu, onDismissRequest = { inputMenu = false }) {
+                DropdownMenu(expanded = inputMenu && !state.isActive, onDismissRequest = { inputMenu = false }) {
                     state.audioInputs.ifEmpty { listOf(AudioInput.SystemDefault) }.forEach { input ->
                         DropdownMenuItem(
                             text = { Text(input.displayName) },
@@ -110,7 +100,7 @@ internal fun ThreadVoiceComposerControl(
             }
             OutlinedButton(
                 modifier = Modifier.testTag("thread-voice-start"),
-                enabled = selectedAgent?.connected == true && state.unavailableReason == null,
+                enabled = !state.isActive && selectedAgent?.connected == true && state.unavailableReason == null,
                 onClick = {
                     val agent = selectedAgent ?: return@OutlinedButton
                     onStart(ThreadVoiceTarget(
@@ -124,7 +114,7 @@ internal fun ThreadVoiceComposerControl(
             ) { Text(translation.text("threadVoice.start")) }
         }
         val diagnostic = state.error ?: state.unavailableReason
-        if (diagnostic != null) {
+        if (!state.isActive && diagnostic != null) {
             Text(
                 text = diagnostic.resolve(translation),
                 modifier = Modifier.fillMaxWidth().padding(top = 4.dp).testTag("thread-voice-diagnostic"),
@@ -143,8 +133,16 @@ internal fun ThreadVoiceGlobalIndicator(
 ) {
     if (!state.isActive) return
     val translation = LocalTranslation.current
-    OutlinedButton(onClick = onStop) {
-        Text(translation.text("threadVoice.globalIndicator", "agent" to (state.target?.agentName ?: "—")))
+    val agent = state.target?.agentName ?: "—"
+    val recording = translation.text(
+        "threadVoice.recording",
+        "conversation" to (state.target?.conversationTitle ?: "—"),
+        "agent" to agent,
+    )
+    OptionalTooltip("$recording\n${translation.text("threadVoice.stop")}") {
+        OutlinedButton(onClick = onStop) {
+            Text(translation.text("threadVoice.globalIndicator", "agent" to agent))
+        }
     }
 }
 

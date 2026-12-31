@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.offset
 import com.gromozeka.presentation.ui.session.SidePanelToggle
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
@@ -24,6 +26,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -94,6 +97,9 @@ import com.gromozeka.presentation.ui.session.conversationCornerControlsEnabled
 import com.gromozeka.presentation.ui.session.ConversationPinsPanel
 import com.gromozeka.presentation.ui.session.ConversationPinsPanelState
 import com.gromozeka.presentation.ui.session.ConversationRuntimePanel
+import com.gromozeka.presentation.ui.session.ConversationPanelFrame
+import com.gromozeka.presentation.ui.session.MessageTranslationControl
+import com.gromozeka.presentation.ui.session.ThreadVoiceControl
 import com.gromozeka.presentation.ui.session.ThreadVoiceGlobalIndicator
 import com.gromozeka.presentation.ui.session.ConversationSidePanel
 import com.gromozeka.presentation.ui.session.ConversationSidePanelState
@@ -111,6 +117,7 @@ import com.gromozeka.presentation.ui.session.SlotInventoryState
 import com.gromozeka.presentation.ui.session.VisualContent
 import com.gromozeka.presentation.ui.session.VisualPanelState
 import com.gromozeka.presentation.ui.session.rememberConversationActivityPresentation
+import com.gromozeka.presentation.ui.session.rememberThreadVoiceAgentSelection
 import com.gromozeka.presentation.ui.viewmodel.TabViewModel
 import com.gromozeka.shared.uuid.uuid7
 import klog.KLoggers
@@ -585,6 +592,11 @@ fun GromozekaAppContent(
                             ?: sidePanels.settings(isCompactLayout)
                         val sidePanelVisible = sidePanel.visible
                         val sidePanelTab = sidePanel.selected
+                        val sidePanelToggleEndInset = if (cornerControlsActive && cornerPlacement.showsRight) {
+                            NavigationControlDefaults.size
+                        } else 0.dp
+                        val threadVoiceAgents = currentTab?.agentMentionCandidates?.collectAsState()?.value.orEmpty()
+                        var threadVoiceAgentId by rememberThreadVoiceAgentSelection(conversationId, threadVoiceAgents)
                         val hideSidePanel: () -> Unit = sidePanel::hide
                         val openSidePanel: (ConversationSidePanelTab) -> Unit = { tab ->
                             check(conversationId != null || tab == SidebarSection.SETTINGS) {
@@ -649,7 +661,10 @@ fun GromozekaAppContent(
                             val tabViewModel = currentTab
                             val conversationId = tabViewModel?.conversationId
                             val visuals = conversationId?.let(visualPanelState::visuals).orEmpty()
-                            val selected = sidePanelTab
+                            val panelConversation = tabViewModel?.conversation?.collectAsState()?.value
+                            val selected = sidePanelTab.takeUnless {
+                                it == SidebarSection.VOICE_AND_TRANSLATION && panelConversation?.externalChannel != null
+                            } ?: SidebarSection.RUNTIME
                             ConversationSidePanel(
                                 selected = selected,
                                 onSelect = { runtimeInspectionRequest = null; openSidePanel(it) },
@@ -659,9 +674,50 @@ fun GromozekaAppContent(
                                 highlightedVisualIds = conversationId?.let(visualPanelState::highlightedVisualIds).orEmpty(),
                                 onCloseVisual = { visualPanelState.close(it, appComponents.visualService, coroutineScope, localization.text("visuals.closeFailed")) },
                                 onClearVisualHighlights = visualPanelState::clearHighlights,
+                                voiceAndTranslationAvailable = panelConversation != null && panelConversation.externalChannel == null,
+                                toggleEndInset = sidePanelToggleEndInset,
                             ) {
                                 when (selected) {
                                     SidebarSection.SETTINGS -> settingsContent(SettingsPanelContentMode.Quick)
+                                    SidebarSection.VOICE_AND_TRANSLATION -> ConversationPanelFrame(
+                                        localization.text(SidebarSection.VOICE_AND_TRANSLATION.titleKey),
+                                    ) {
+                                        if (panelConversation == null) {
+                                            Text(localization.text("chat.activity.stateLoading"))
+                                        } else {
+                                            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                                                ThreadVoiceControl(
+                                                    conversation = panelConversation,
+                                                    conversationTitle = checkNotNull(tabViewModel).conversationDisplayName,
+                                                    candidates = threadVoiceAgents,
+                                                    selectedAgentId = threadVoiceAgentId,
+                                                    onSelectAgent = { threadVoiceAgentId = it },
+                                                    state = threadVoiceState,
+                                                    selectedAudioInputId = currentSettings.userDeviceSettings.voiceInputSettings.audioInputId,
+                                                    onSelectAudioInput = { inputId ->
+                                                        appComponents.settingsService.saveSettings { withThreadVoiceAudioInput(inputId) }
+                                                    },
+                                                    onStart = { target ->
+                                                        launchThreadVoiceAction {
+                                                            threadVoiceController.start(
+                                                                target,
+                                                                listOf(localization.languageCode.lowercase(), "en", "he", "ru").distinct(),
+                                                            )
+                                                        }
+                                                    },
+                                                )
+                                                HorizontalDivider(Modifier.padding(vertical = GromozekaTheme.spacing.panelPadding))
+                                                MessageTranslationControl(
+                                                    settings = currentSettings.userDeviceSettings.messageTranslationSettings,
+                                                    threadId = panelConversation.currentThread.value,
+                                                    interfaceLanguage = localization.languageCode,
+                                                    onChange = { updated ->
+                                                        appComponents.settingsService.saveSettings { withMessageTranslationSettings(updated) }
+                                                    },
+                                                )
+                                            }
+                                        }
+                                    }
                                     SidebarSection.PINS -> {
                                         checkNotNull(tabViewModel)
                                         ConversationPinsPanel(
@@ -964,31 +1020,8 @@ fun GromozekaAppContent(
                                                         pttUnavailableReason = pttUnavailableReason?.resolve(localization),
                                                         pttTarget = pttTarget,
                                                         voiceTranscriptions = voiceTranscriptions,
-                                                        threadVoiceState = threadVoiceState,
-                                                        selectedAudioInputId = currentSettings.userDeviceSettings.voiceInputSettings.audioInputId,
-                                                        onSelectThreadVoiceAudioInput = { inputId ->
-                                                            appComponents.settingsService.saveSettings {
-                                                                withThreadVoiceAudioInput(inputId)
-                                                            }
-                                                        },
-                                                        onStartThreadVoice = { target ->
-                                                            launchThreadVoiceAction {
-                                                                threadVoiceController.start(
-                                                                    target,
-                                                                    listOf(localization.languageCode.lowercase(), "en", "he", "ru").distinct(),
-                                                                )
-                                                            }
-                                                        },
-                                                        onStopThreadVoice = {
-                                                            launchThreadVoiceAction { threadVoiceController.stop() }
-                                                        },
                                                         messageTranslations = messageTranslations,
                                                         onRequestMessageTranslation = messageTranslationController::present,
-                                                        onMessageTranslationSettingsChange = { updated ->
-                                                            appComponents.settingsService.saveSettings {
-                                                                withMessageTranslationSettings(updated)
-                                                            }
-                                                        },
                                                         remoteConnectionState = remoteConnectionState,
                                                         settings = currentSettings,
                                                         onInspectRuntime = { section ->
@@ -1123,7 +1156,7 @@ fun GromozekaAppContent(
                                 Modifier.align(Alignment.TopEnd)
                                     .padding(
                                         top = if (currentUiSettings.showTabsAtBottom) 0.dp else NavigationControlDefaults.size,
-                                        end = if (cornerControlsActive && cornerPlacement.showsRight) NavigationControlDefaults.size else 0.dp,
+                                        end = sidePanelToggleEndInset,
                                     )
                                     .size(NavigationControlDefaults.size)
                                     .zIndex(4f)

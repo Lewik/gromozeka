@@ -2167,6 +2167,8 @@
     "chat.footer.monitors": "מנטרים פעילים: {count}",
     "session.sidebar.show": "הצגת לוח הצד",
     "session.sidebar.hide": "הסתרת לוח הצד",
+    "session.sidebar.sections": "מדורי החלונית",
+    "session.sidebar.voiceAndTranslation": "קול ותרגום",
     "session.thread.title": "שרשור",
     "session.sidebar.resize": "שינוי רוחב לוח הצד",
     "live_voice.start": "התחלת שיחת Live",

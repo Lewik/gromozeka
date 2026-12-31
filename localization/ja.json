@@ -2095,6 +2095,8 @@
     "chat.footer.monitors": "稼働中のモニター: {count}",
     "session.sidebar.show": "サイドパネルを表示",
     "session.sidebar.hide": "サイドパネルを非表示",
+    "session.sidebar.sections": "パネルのセクション",
+    "session.sidebar.voiceAndTranslation": "音声と翻訳",
     "session.thread.title": "スレッド",
     "session.sidebar.resize": "サイドパネルの幅を変更",
     "voice.audioBacklog": "マイクの処理が遅れたため、取り込みを中断しました。",

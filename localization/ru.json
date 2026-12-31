@@ -2206,6 +2206,8 @@
     "chat.footer.monitors": "Активных мониторов: {count}",
     "session.sidebar.show": "Показать правую панель",
     "session.sidebar.hide": "Скрыть правую панель",
+    "session.sidebar.sections": "Разделы панели",
+    "session.sidebar.voiceAndTranslation": "Голос и перевод",
     "session.thread.title": "Тред",
     "session.sidebar.resize": "Изменить ширину правой панели",
     "voice.audioBacklog": "Обработка микрофона не успевала; захват прерван.",

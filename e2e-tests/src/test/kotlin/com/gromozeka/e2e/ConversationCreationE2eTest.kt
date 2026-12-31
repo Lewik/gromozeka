@@ -119,14 +119,16 @@ class ConversationCreationE2eTest {
                 }
                 waitForTag(UiTestTag.MessageInput)
                 waitUntil(timeoutMillis = 30_000) {
-                    onAllNodesWithTag("side-panel-tab-runtime").fetchSemanticsNodes().isNotEmpty()
+                    onAllNodesWithTag("side-panel-section-menu").fetchSemanticsNodes().isNotEmpty()
                 }
-                onNodeWithTag("side-panel-tab-runtime").performClick()
+                onNodeWithTag("side-panel-section-menu").performClick()
+                onNodeWithTag("side-panel-section-runtime").performClick()
                 waitUntil(timeoutMillis = 30_000) {
                     onAllNodesWithText("Replies: Alpha").fetchSemanticsNodes().isNotEmpty()
                 }
                 onNodeWithTag(UiTestTag.AgentResponseHint.value).assertTextContains("Replies: Alpha")
-                onNodeWithTag("side-panel-tab-participants").performClick()
+                onNodeWithTag("side-panel-section-menu").performClick()
+                onNodeWithTag("side-panel-section-participants").performClick()
                 waitForTag(UiTestTag.AgentAutoRespond(agents.first().id.value))
                 saveScreenshot("automatic-responder-checkbox")
                 onNodeWithTag(UiTestTag.AgentAutoRespond(agents.first().id.value).value).performClick()

@@ -2132,6 +2132,8 @@
     "chat.footer.monitors": "Aktive Überwachungen: {count}",
     "session.sidebar.show": "Seitenleiste anzeigen",
     "session.sidebar.hide": "Seitenleiste ausblenden",
+    "session.sidebar.sections": "Panelbereiche",
+    "session.sidebar.voiceAndTranslation": "Sprache und Übersetzung",
     "session.thread.title": "Gesprächsverlauf",
     "session.sidebar.resize": "Breite der Seitenleiste ändern",
     "voice.audioBacklog": "Die Mikrofonverarbeitung ist zurückgefallen; die Aufnahme wurde unterbrochen.",
