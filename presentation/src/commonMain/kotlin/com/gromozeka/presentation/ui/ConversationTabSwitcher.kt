@@ -48,6 +48,7 @@ import com.gromozeka.presentation.ui.session.ConversationActivityPresentation
 import com.gromozeka.presentation.ui.viewmodel.AppTabsState
 
 internal expect val desktopConversationTabModifier: KeyboardShortcutModifier?
+internal expect val conversationTabSwitcherDialogProperties: DialogProperties
 internal val LocalConversationTabSwitcher = staticCompositionLocalOf<ConversationTabSwitcher?> { null }
 
 internal class ConversationTabSwitcher(private val modifier: KeyboardShortcutModifier) {
@@ -157,7 +158,7 @@ internal fun ConversationTabSwitcherDialog(
     val translation = LocalTranslation.current
     Dialog(
         onDismissRequest = onCancel,
-        properties = DialogProperties(dismissOnBackPress = false, usePlatformDefaultWidth = false),
+        properties = conversationTabSwitcherDialogProperties,
     ) {
         val focus = remember { FocusRequester() }
         LaunchedEffect(focus) { focus.requestFocus() }

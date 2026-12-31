@@ -347,7 +347,7 @@ class AppViewModelConversationSyncTest {
     }
 
     @Test
-    fun desktopTabShortcutReopensBeforeTheOldDialogLayerCloses() = runTest {
+    fun desktopTabShortcutReopensBeforeTheNextFrameAndClosesWithoutALingeringLayer() = runTest {
         val fixture = Fixture(backgroundScope)
         val previous = fixture.add("one", "project-a").also { fixture.open(it) }
         fixture.open(fixture.add("two", "project-a"))
@@ -360,13 +360,14 @@ class AppViewModelConversationSyncTest {
             assertTrue(window.key(Key.Escape, KeyEventType.KeyDown))
             assertTrue(window.key(Key.Escape, KeyEventType.KeyUp))
             assertNull(window.highlighted)
-            window.draw()
-            assertEquals(2, window.layers, "The closing dialog layer must still be attached")
+            assertEquals(2, window.layers, "The previous frame still contains the dialog layer")
 
             window.pressTab()
             assertEquals(previous.id, window.highlighted)
             assertTrue(window.key(Key.CtrlLeft, KeyEventType.KeyUp, control = false))
             assertEquals(previous.id, window.current)
+            window.draw()
+            assertEquals(1, window.layers, "The next frame must remove the dialog layer")
         }
     }
 
