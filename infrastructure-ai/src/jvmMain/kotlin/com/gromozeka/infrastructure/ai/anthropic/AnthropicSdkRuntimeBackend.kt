@@ -60,6 +60,7 @@ import com.gromozeka.domain.service.AiRuntime
 import com.gromozeka.domain.service.SettingsProvider
 import com.gromozeka.domain.tool.AiToolCallback
 import com.gromozeka.infrastructure.ai.parsers.AssistantResponseParser
+import com.gromozeka.infrastructure.ai.parsers.OptionalAssistantFinalResponse
 import com.gromozeka.infrastructure.ai.runtime.AiRuntimeBackend
 import klog.KLoggers
 import kotlinx.coroutines.Dispatchers
@@ -122,7 +123,7 @@ internal class AnthropicSdkRuntimeBackend(
                     val params = messageMapper.toCreateParams(modelConfiguration.providerModelId, request)
                     executor.call(options) { client, remaining, _ ->
                         client.async().messages().create(params, com.anthropic.core.RequestOptions.builder().timeout(remaining).build())
-                            .thenApply { messageMapper.toRuntimeResponse(it, request.options.assistantResponseFormat) }
+                            .thenApply { messageMapper.toRuntimeResponse(it, request.options.assistantResponseFormat, request.options.responseFormat) }
                     }
                 }
                 call
@@ -133,7 +134,7 @@ internal class AnthropicSdkRuntimeBackend(
                     withContext(Dispatchers.IO) {
                         try {
                             val client = createBedrockAnthropicClient(connection)
-                            AutoCloseable { client.close() }.use { messageMapper.toRuntimeResponse(client.messages().create(params), request.options.assistantResponseFormat) }
+                            AutoCloseable { client.close() }.use { messageMapper.toRuntimeResponse(client.messages().create(params), request.options.assistantResponseFormat, request.options.responseFormat) }
                         } catch (error: AnthropicException) { throw error.safeHttpFailure() }
                     }
                 }
@@ -334,9 +335,10 @@ internal class AnthropicSdkMessageMapper(
     fun toRuntimeResponse(
         message: Message,
         assistantResponseFormat: AiModelConfiguration.AssistantResponseFormat,
+        responseFormat: AiResponseFormat = AiResponseFormat.Text,
     ): AiRuntimeResponse {
         val stopReason = message.stopReason().getOrNull()?.asString()
-        val outcome = when (stopReason) {
+        val providerOutcome = when (stopReason) {
             "end_turn", "stop_sequence" -> AiStepOutcome.COMPLETE
             "tool_use" -> AiStepOutcome.TOOL_CALLS
             "pause_turn" -> AiStepOutcome.CONTINUE
@@ -344,7 +346,13 @@ internal class AnthropicSdkMessageMapper(
             "refusal" -> AiStepOutcome.REFUSED
             else -> AiStepOutcome.FAILED
         }
-        val content = message.content().flatMap {
+        val outcome = OptionalAssistantFinalResponse.classify(
+            responseFormat,
+            providerOutcome,
+            finalTexts = { message.content().mapNotNull { it.text().getOrNull()?.text() } },
+            hasOtherOutput = { message.content().any { it.text().isEmpty && it.thinking().isEmpty && it.redactedThinking().isEmpty } },
+        )
+        val content = if (outcome == AiStepOutcome.SILENT) emptyList() else message.content().flatMap {
             toContentItems(it, assistantResponseFormat, outcome != AiStepOutcome.COMPLETE)
         }
         val assistantMessages = if (content.isEmpty()) {

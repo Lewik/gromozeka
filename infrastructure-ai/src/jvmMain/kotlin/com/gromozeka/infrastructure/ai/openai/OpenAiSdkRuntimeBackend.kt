@@ -30,6 +30,7 @@ import com.gromozeka.domain.service.AiRuntime
 import com.gromozeka.domain.tool.AiToolCallback
 import com.gromozeka.domain.tool.ProviderNativeTool
 import com.gromozeka.infrastructure.ai.parsers.AssistantResponseParser
+import com.gromozeka.infrastructure.ai.parsers.OptionalAssistantFinalResponse
 import com.gromozeka.infrastructure.ai.runtime.AiRuntimeBackend
 import com.fasterxml.jackson.core.JsonProcessingException
 import com.fasterxml.jackson.core.StreamReadFeature
@@ -187,7 +188,7 @@ private class OpenAiSdkRuntime(
 
         val response = executor.call(options) { client, remaining, _ ->
             client.async().chat().completions().create(params, com.openai.core.RequestOptions.builder().timeout(remaining).build())
-                .thenApply { messageMapper.toRuntimeResponse(it, request.options.assistantResponseFormat, params) }
+                .thenApply { messageMapper.toRuntimeResponse(it, request.options.assistantResponseFormat, params, request.options.responseFormat) }
         }
 
         return response
@@ -274,6 +275,7 @@ internal class OpenAiSdkMessageMapper(
         completion: ChatCompletion,
         assistantResponseFormat: AiModelConfiguration.AssistantResponseFormat,
         sentParams: ChatCompletionCreateParams,
+        responseFormat: AiResponseFormat = AiResponseFormat.Text,
     ): AiRuntimeResponse {
         val usage = completion.usage().getOrNull()?.toAiUsage()
         val choice = completion.choices().firstOrNull()
@@ -295,7 +297,7 @@ internal class OpenAiSdkMessageMapper(
             "originalFinishReason" to reportedFinishReason,
             "finishReasonNormalization" to "chatSchemaEmptyToolCallsAsStop",
         ) else emptyMap()
-        val outcome = when (effectiveFinishReason) {
+        val providerOutcome = when (effectiveFinishReason) {
             "stop" -> when {
                 message.refusal().isPresent -> AiStepOutcome.REFUSED
                 message.toolCalls().getOrNull().orEmpty().isNotEmpty() -> AiStepOutcome.FAILED
@@ -316,7 +318,12 @@ internal class OpenAiSdkMessageMapper(
             }
             else -> AiStepOutcome.FAILED
         }
-        val content = buildList {
+        val outcome = OptionalAssistantFinalResponse.classify(
+            responseFormat,
+            providerOutcome,
+            finalTexts = { listOfNotNull(message.content().getOrNull()) },
+        )
+        val content = if (outcome == AiStepOutcome.SILENT) emptyList() else buildList {
             addAll(thinkingContent(rawMessage))
             message.content().getOrNull()?.trim()?.takeIf { it.isNotBlank() }?.let { text ->
                 add(if (outcome != AiStepOutcome.COMPLETE) Conversation.Message.ContentItem.AssistantMessage(

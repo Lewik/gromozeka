@@ -132,6 +132,54 @@ class ConversationRuntimeDispatcherTest {
     }
 
     @Test
+    fun `silent agent completion settles the runtime without a reply or user notification`() = runBlocking<Unit> {
+        val coordinator = InMemoryConversationRuntimeCoordinator()
+        val eventBus = InMemoryConversationRuntimeEventBus()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val message = userMessage("activation")
+        val root = runtimeAgentInvocationTask(message)
+        val llm = runtimeLlmTask(root, message.id, iteration = 1)
+        val runner = object : ConversationRuntimeTaskRunner {
+            override suspend fun runRuntimeTask(
+                task: ConversationRuntimeTask,
+                executor: ConversationRuntimeExecutorIdentity,
+                emit: suspend (ConversationRuntimeTaskRunner.Emission) -> Unit,
+            ): ConversationRuntimeTaskOutcome = when (task.id) {
+                root.id -> {
+                    emit(ConversationRuntimeTaskRunner.Emission.Message(message))
+                    ConversationRuntimeTaskOutcome.Continue(llm)
+                }
+                llm.id -> ConversationRuntimeTaskOutcome.CompleteWithoutNotification
+                else -> error("Unexpected task: $task")
+            }
+        }
+        val executor = runtimeExecutor(coordinator, eventBus, runner, serverExecutorDescriptor("server-runtime", setOf(
+            ConversationRuntimeCapability.CONVERSATION_TURN,
+            ConversationRuntimeCapability.AI_REQUEST_RESPONSE,
+            ConversationRuntimeCapability.MEMORY_PIPELINE,
+        )), scope)
+        val subscription = eventBus.subscribe(conversationId)
+        try {
+            executor.start()
+            assertTrue(coordinator.submitMessage(root, MessageDelivery.STEER))
+            val completion = assertIs<ConversationRuntimeEvent.ExecutionCompleted>(withTimeout(TEST_EVENT_TIMEOUT_MS) {
+                subscription.events.first { it is ConversationRuntimeEvent.ExecutionCompleted }
+            })
+            assertFalse(completion.shouldNotifyUser)
+            val journal = coordinator.listEventLogEntries(conversationId, afterSequence = null, limit = 20).map { it.event }
+            assertEquals(message.id, journal.filterIsInstance<ConversationRuntimeEvent.MessageEmitted>().single().message.id)
+            assertEquals(llm.id, journal.filterIsInstance<ConversationRuntimeEvent.AgentResponseCompleted>().single().taskId)
+            val snapshot = coordinator.schedulingSnapshot(conversationId)
+            assertNull(snapshot.activeTask)
+            assertEquals(ConversationRuntimeCompletion.Status.COMPLETED, snapshot.lastCompletion?.status)
+        } finally {
+            subscription.close()
+            executor.stop()
+            scope.cancel()
+        }
+    }
+
+    @Test
     fun `the durable response boundary precedes later input and failure in the same turn`() = runBlocking<Unit> {
         val coordinator = InMemoryConversationRuntimeCoordinator()
         val eventBus = InMemoryConversationRuntimeEventBus()

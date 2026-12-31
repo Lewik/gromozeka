@@ -344,6 +344,27 @@ class AgentCollaborationService(
         return true
     }
 
+    internal suspend fun allowsSilentCompletion(
+        endpoint: AgentAddress,
+        actor: User.Id,
+        rootMessageId: Conversation.Message.Id,
+    ): Boolean {
+        val delivery = repository.findDelivery(rootMessageId.value) ?: return false
+        if (delivery.target.address != endpoint || delivery.actorUserId != actor ||
+            delivery.state == AgentDelivery.State.BLOCKED || delivery.kind == AgentDelivery.Kind.MESSAGE
+        ) return false
+
+        val requests = context(endpoint, actor)
+        if (requests.any { it.isOpen }) return false
+        return when (delivery.kind) {
+            AgentDelivery.Kind.ACTIVATION -> true
+            AgentDelivery.Kind.REQUEST, AgentDelivery.Kind.RESULT -> requests.any {
+                it.id == delivery.requestId && it.state == AgentRequest.State.COMPLETED
+            }
+            AgentDelivery.Kind.MESSAGE -> false
+        }
+    }
+
     suspend fun failRequest(rootMessageId: Conversation.Message.Id, reason: String) {
         val delivery = repository.findDelivery(rootMessageId.value) ?: return
         if (delivery.kind != AgentDelivery.Kind.REQUEST) return

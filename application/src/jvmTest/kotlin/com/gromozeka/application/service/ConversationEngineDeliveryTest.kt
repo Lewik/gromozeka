@@ -132,6 +132,115 @@ class ConversationEngineDeliveryTest {
         assertTrue(f.requests.isEmpty())
     }
 
+    @Test fun `peer turn settles silently without publishing or preparing another response`() = runBlocking {
+        val f = Fixture(enableCollaboration = true)
+        val task = f.beginPeerTurn()
+        f.allowPeerSilence = true
+        f.onCall = { AiRuntimeResponse(emptyList(), outcome = AiStepOutcome.SILENT) }
+        val original = f.messages.toList()
+
+        val outcome = f.runTask(task)
+
+        assertEquals(ConversationRuntimeTaskOutcome.CompleteWithoutNotification, outcome)
+        assertEquals(original, f.messages)
+        assertTrue(f.emitted.isEmpty() && f.preparations.isEmpty() && f.suggestionRequests.isEmpty())
+        val request = f.requests.single()
+        assertTrue(request.options.responseFormat.allowsSilentCompletion)
+        assertTrue(request.systemPrompts.any { "fullText is JSON null" in it })
+        assertFalse(f.compactionChecks.single().first.options.responseFormat.allowsSilentCompletion)
+        assertTrue(f.coordinator.completeActiveTask(conversation.id, task.id, executor, outcome))
+        assertTrue(f.coordinator.finishIfIdle(conversation.id))
+        val snapshot = f.coordinator.schedulingSnapshot(conversation.id)
+        assertNull(snapshot.activeTask)
+        assertEquals(ConversationRuntimeCompletion.Status.COMPLETED, snapshot.lastCompletion?.status)
+    }
+
+    @Test fun `silent final keeps the preceding tool call and its single executed result`() = runBlocking {
+        val tool = object : AiToolCallback {
+            override val definition = AiToolDefinition("peer_reply", "Synthetic peer reply", """{"type":"object"}""")
+            override val metadata = ServerToolMetadata
+            override fun call(toolInput: String, context: ToolExecutionContext?) = error("The test executor supplies the result")
+        }
+        val f = Fixture(enableCollaboration = true, selectedTools = listOf(tool))
+        val task = f.beginPeerTurn()
+        val call = ContentItem.ToolCall(ContentItem.ToolCall.Id("reply-call"), ContentItem.ToolCall.Data(tool.definition.name, JsonObject(emptyMap())))
+        f.onCall = { AiRuntimeResponse(listOf(AiAssistantMessage(listOf(call))), outcome = AiStepOutcome.TOOL_CALLS) }
+        val execute = assertIs<ConversationRuntimeTaskOutcome.Continue>(f.runTask(task)).nextTask
+        assertFalse(f.requests.single().options.responseFormat.allowsSilentCompletion)
+        f.advance(task, execute)
+        val payload = assertIs<ConversationRuntimeTask.Payload.ToolExecution>(execute.payload)
+        val processing = assertIs<ConversationRuntimeTaskOutcome.Continue>(f.toolTasks.run(execute, executor, payload) { f.emitted += it }).nextTask
+        f.advance(execute, processing)
+        val next = assertIs<ConversationRuntimeTaskOutcome.Continue>(f.runTask(processing)).nextTask
+        f.advance(processing, next)
+        f.allowPeerSilence = true
+        f.onCall = { AiRuntimeResponse(emptyList(), outcome = AiStepOutcome.SILENT) }
+
+        assertEquals(ConversationRuntimeTaskOutcome.CompleteWithoutNotification, f.runTask(next))
+
+        val finalInput = f.requests.last()
+        assertTrue(finalInput.options.responseFormat.allowsSilentCompletion)
+        assertEquals(listOf(call), finalInput.messages.flatMap { it.content }.filterIsInstance<ContentItem.ToolCall>())
+        val result = finalInput.messages.flatMap { it.content }.filterIsInstance<ContentItem.ToolResult>().single()
+        assertEquals(call.id, result.toolUseId)
+        assertEquals(1, f.toolEffects)
+        assertEquals(listOf(call, result), f.emitted.flatMap { it.content })
+    }
+
+    @Test fun `direct human request cannot finish silently even if the adapter claims silence`(): Unit = runBlocking {
+        val f = Fixture(enableCollaboration = true)
+        f.allowPeerSilence = true
+        val task = f.begin()
+        f.onCall = { AiRuntimeResponse(emptyList(), outcome = AiStepOutcome.SILENT) }
+
+        val outcome = assertIs<ConversationRuntimeTaskOutcome.Failed>(f.runTask(task))
+
+        assertFalse(f.requests.single().options.responseFormat.allowsSilentCompletion)
+        assertEquals(ConversationRuntimeCompletion.Reason.MODEL_ERROR, outcome.reason)
+        assertNotNull(f.emitted.single().error)
+    }
+
+    @Test fun `human steering during a silent peer response still receives an answer`() = runBlocking {
+        val f = Fixture(enableCollaboration = true)
+        f.allowPeerSilence = true
+        val task = f.beginPeerTurn()
+        f.onCall = {
+            assertTrue(f.coordinator.submitMessage(input("human-steer", bob), MessageDelivery.STEER))
+            AiRuntimeResponse(emptyList(), outcome = AiStepOutcome.SILENT)
+        }
+        val emissions = mutableListOf<Emission>()
+        val next = assertIs<ConversationRuntimeTaskOutcome.Continue>(
+            f.engine.runRuntimeTask(task, executor) { emissions += it },
+        ).nextTask
+        assertTrue(f.requests.single().options.responseFormat.allowsSilentCompletion)
+        assertEquals("human-steer", assertIs<Emission.Message>(emissions.single()).message.id.value)
+        f.advance(task, next)
+        f.onCall = { answer() }
+
+        assertEquals(ConversationRuntimeTaskOutcome.CompleteTurn, f.runTask(next))
+
+        assertEquals(2, f.requests.size)
+        assertFalse(f.requests.last().options.responseFormat.allowsSilentCompletion)
+        assertTrue(f.requests.last().messages.any { it.id.value == "human-steer" })
+        assertEquals("Answer", assertIs<ContentItem.AssistantMessage>(f.emitted.single().content.single()).structured.fullText)
+    }
+
+    @Test fun `an obligation that opens during generation prevents silent success`(): Unit = runBlocking {
+        val f = Fixture(enableCollaboration = true)
+        f.allowPeerSilence = true
+        val task = f.beginPeerTurn()
+        f.onCall = {
+            assertTrue(it.options.responseFormat.allowsSilentCompletion)
+            f.allowPeerSilence = false
+            AiRuntimeResponse(emptyList(), outcome = AiStepOutcome.SILENT)
+        }
+
+        val outcome = assertIs<ConversationRuntimeTaskOutcome.Failed>(f.runTask(task))
+
+        assertEquals(ConversationRuntimeCompletion.Reason.MODEL_ERROR, outcome.reason)
+        assertNotNull(f.emitted.single().error)
+    }
+
     @Test fun `handled provider failure records a failed completion instead of success`() = runBlocking {
         val f = Fixture(); val task = f.begin()
         f.onCall = { throw IllegalStateException("PRIVATE_PROVIDER_ERROR_BODY") }
@@ -1258,7 +1367,7 @@ class ConversationEngineDeliveryTest {
         reasoningOverride: AiReasoningConfig? = null, maxOutputTokens: Int? = null,
         selectedTools: List<AiToolCallback> = emptyList(), compactionEnrichedTools: List<AiToolCallback> = emptyList(),
         assembledSystemPrompts: List<String> = emptyList(), catalogTools: List<AiToolCallback> = emptyList(),
-        capabilityCatalogPrompt: String? = null) {
+        capabilityCatalogPrompt: String? = null, enableCollaboration: Boolean = enableReview) {
         val coordinator = InMemoryConversationRuntimeCoordinator()
         var currentConversation = conversation
         var profile = UserProfile()
@@ -1461,10 +1570,13 @@ class ConversationEngineDeliveryTest {
                 else -> Mockito.RETURNS_DEFAULTS.answer(it)
             }
         }
+        var allowPeerSilence = false
         private val collaboration = responding<AgentCollaborationService> {
             when (it.method.name.substringBefore('-')) {
                 "getRepository" -> reviewRepository
                 "validateMessage" -> true
+                "allowsSilentCompletion" -> allowPeerSilence
+                "prompt" -> "Synthetic collaboration context"
                 else -> Mockito.RETURNS_DEFAULTS.answer(it)
             }
         }
@@ -1534,7 +1646,7 @@ class ConversationEngineDeliveryTest {
                 })
             },
             asyncAdmission = asyncRecovery,
-            collaboration = collaboration.takeIf { enableReview },
+            collaboration = collaboration.takeIf { enableCollaboration },
             responseReview = if (enableReview) AgentResponseReviewService(collaboration, reviewRepository, coordinator, ConversationPinnedPrompt(pins), mock()) else null,
         )
         suspend fun queueCommandCompletion(id: String, status: CommandTask.Status = CommandTask.Status.COMPLETED): CommandTask {
@@ -1552,6 +1664,20 @@ class ConversationEngineDeliveryTest {
             val notification = input("notification-$id").copy(payload = ConversationRuntimeTask.Payload.BackgroundActivityCompletion(command.notificationSourceKey()))
             assertTrue(coordinator.submitBackgroundActivity(notification, agentId))
             return command
+        }
+
+        suspend fun beginPeerTurn(): ConversationRuntimeTask {
+            val root = input("peer-root")
+            val invocation = assertIs<ConversationRuntimeTask.Payload.AgentInvocation>(root.payload)
+            val peerRoot = root.copy(payload = invocation.copy(
+                userMessage = invocation.userMessage.copy(author = Conversation.Message.Author.Agent(otherAgentId, "Peer")),
+            ))
+            assertTrue(coordinator.submit(peerRoot))
+            claim(peerRoot)
+            val next = assertIs<ConversationRuntimeTaskOutcome.Continue>(runTask(peerRoot)).nextTask
+            advance(peerRoot, next)
+            emitted.clear()
+            return next
         }
 
         suspend fun begin(): ConversationRuntimeTask {
