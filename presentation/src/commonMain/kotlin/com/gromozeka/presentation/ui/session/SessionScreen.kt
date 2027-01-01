@@ -67,11 +67,8 @@ internal fun SessionScreen(
     pttUnavailableReason: String? = null,
     pttTarget: VoiceInputTarget? = null,
     voiceTranscriptions: List<VoiceTranscriptionActivity> = emptyList(),
-    threadVoiceState: com.gromozeka.presentation.services.ThreadVoiceControllerState = com.gromozeka.presentation.services.ThreadVoiceControllerState(),
-    selectedAudioInputId: com.gromozeka.domain.model.AudioInput.Id = com.gromozeka.domain.model.AudioInput.SystemDefault.id,
-    onSelectThreadVoiceAudioInput: (com.gromozeka.domain.model.AudioInput.Id) -> Unit = {},
-    onStartThreadVoice: (com.gromozeka.presentation.services.ThreadVoiceTarget) -> Unit = {},
-    onStopThreadVoice: () -> Unit = {},
+    threadVoiceRecording: ThreadVoiceRecordingControl? = null,
+    threadVoiceError: String? = null,
     messageTranslations: Map<Conversation.Message.Id, com.gromozeka.presentation.services.MessageTranslationState> = emptyMap(),
     onRequestMessageTranslation: suspend (
         Conversation.Id,
@@ -81,7 +78,6 @@ internal fun SessionScreen(
         String,
         String,
     ) -> Unit = { _, _, _, _, _, _ -> },
-    onMessageTranslationSettingsChange: (com.gromozeka.domain.model.UserDeviceSettings.MessageTranslationSettings) -> Unit = {},
     remoteConnectionState: RemoteConnectionState = RemoteConnectionState(RemoteConnectionState.Status.CONNECTED),
 
     // Settings - moved to ChatApplication level, but we still need settings for UI
@@ -182,10 +178,11 @@ internal fun SessionScreen(
                 ?: persisted
         }
     }
-    val voiceError = listOfNotNull(
+    val dictationError = listOfNotNull(
         pttStatusMessage?.takeIf { pttState == PttState.IDLE && pttTarget?.tabId?.value == uiState.tabId },
         voiceTranscriptions.firstOrNull { it.target.tabId.value == uiState.tabId && it.error != null }?.error?.resolve(localization),
     ).firstOrNull()
+    val voiceError = listOfNotNull(threadVoiceError, dictationError).filterNot(String::isBlank).joinToString("\n")
     val jsonToShow = viewModel.jsonToShow
     val modelActivity = activityPresentation.modelRequest.takeIf { newerHistory == null }
     val messageEntries = rememberConversationTimeline(
@@ -388,32 +385,15 @@ internal fun SessionScreen(
                             com.gromozeka.presentation.ui.RemoteConnectionStatus(remoteConnectionState,
                                 Modifier.padding(horizontal = spacing.panelPadding, vertical = 2.dp))
                         }
-                        if (!voiceError.isNullOrBlank()) {
+                        if (voiceError.isNotBlank()) {
                             OptionalTooltip(voiceError) {
-                                Text(voiceError, Modifier.padding(horizontal = spacing.panelPadding, vertical = 2.dp),
+                                Text(voiceError, Modifier.padding(horizontal = spacing.panelPadding, vertical = 2.dp)
+                                    .testTag("composer-voice-error"),
                                     color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall,
                                     maxLines = 2, overflow = TextOverflow.Ellipsis)
                             }
                         }
                         if (externalChannel == null) {
-                            conversation?.let { currentConversation ->
-                                MessageTranslationControl(
-                                    settings = settings.userDeviceSettings.messageTranslationSettings,
-                                    threadId = currentConversation.currentThread.value,
-                                    interfaceLanguage = localization.languageCode,
-                                    onChange = onMessageTranslationSettingsChange,
-                                )
-                            }
-                            ThreadVoiceComposerControl(
-                                conversation = conversation,
-                                conversationTitle = viewModel.conversationDisplayName,
-                                candidates = agentMentionCandidates,
-                                state = threadVoiceState,
-                                selectedAudioInputId = selectedAudioInputId,
-                                onSelectAudioInput = onSelectThreadVoiceAudioInput,
-                                onStart = onStartThreadVoice,
-                                onStop = onStopThreadVoice,
-                            )
                             if (showChatGptPlanUsage) {
                                 ChatGptPlanUsageIndicator(
                                     Modifier.padding(horizontal = spacing.panelPadding),
@@ -442,6 +422,7 @@ internal fun SessionScreen(
                                 onVoiceAutoSendChange = viewModel::setVoiceAutoSend,
                                 pttUnavailableReason = pttUnavailableReason,
                                 showPttButton = settings.userProfile.speechSettings.speechToText.enabled,
+                                threadVoiceRecording = threadVoiceRecording,
                                 clientPlatform = clientPlatform,
                                 instructionGroups = viewModel.messageInstructionGroups,
                                 activeInstructionIds = uiState.activeMessageInstructionIds,

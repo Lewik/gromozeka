@@ -17,6 +17,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.gromozeka.domain.model.UserDeviceSettings
 import com.gromozeka.presentation.ui.LocalTranslation
@@ -35,7 +36,7 @@ internal fun MessageTranslationControl(
     var modeMenu by remember { mutableStateOf(false) }
 
     FlowRow(
-        Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
+        Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp).testTag("message-translation-controls"),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
         itemVerticalAlignment = Alignment.CenterVertically,

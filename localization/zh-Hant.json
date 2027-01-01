@@ -2093,6 +2093,8 @@
     "chat.footer.monitors": "活躍監視器：{count}",
     "session.sidebar.show": "顯示側邊欄",
     "session.sidebar.hide": "隱藏側邊欄",
+    "session.sidebar.sections": "面板區段",
+    "session.sidebar.voiceAndTranslation": "語音與翻譯",
     "session.thread.title": "對話串",
     "session.sidebar.resize": "調整側邊欄寬度",
     "live_voice.start": "開始 Live 通話",

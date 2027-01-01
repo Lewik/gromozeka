@@ -56,7 +56,8 @@ class MessageEditingE2eTest {
         }
 
         waitForTag(UiTestTag.MessageItem(originalMessage.id.value))
-        onNodeWithTag("side-panel-tab-thread").performClick()
+        onNodeWithTag("side-panel-section-menu").performClick()
+        onNodeWithTag("side-panel-section-thread").performClick()
         onNodeWithTag(UiTestTag.MessageItem(originalMessage.id.value).value).performClick()
         onNodeWithTag(UiTestTag.EditSelectedMessageButton.value).assertIsEnabled().performClick()
         waitForTag(UiTestTag.EditMessageInput)

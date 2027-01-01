@@ -2093,6 +2093,8 @@
     "chat.footer.monitors": "활성 모니터: {count}",
     "session.sidebar.show": "측면 패널 표시",
     "session.sidebar.hide": "측면 패널 숨기기",
+    "session.sidebar.sections": "패널 섹션",
+    "session.sidebar.voiceAndTranslation": "음성 및 번역",
     "session.thread.title": "대화 스레드",
     "session.sidebar.resize": "측면 패널 너비 조절",
     "live_voice.start": "Live 통화 시작",

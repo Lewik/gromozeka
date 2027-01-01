@@ -9,6 +9,7 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.printToString
 import androidx.compose.ui.test.v2.runDesktopComposeUiTest
+import com.gromozeka.presentation.AppComponents
 import com.gromozeka.presentation.ui.ClientPlatform
 import com.gromozeka.presentation.ui.GromozekaApp
 import com.gromozeka.presentation.ui.UiTestTag
@@ -33,13 +34,15 @@ internal fun runGromozekaUiTest(
     viewportWidth: Int = 1280,
     viewportHeight: Int = 800,
     isolatedServer: Boolean = false,
+    configureComponents: (AppComponents) -> AppComponents = { it },
     block: ComposeUiTest.(E2eClient) -> Unit,
 ) {
     E2eEnvironment.openClient(isolatedServer).use { client ->
+        val appComponents = configureComponents(client.components)
         runDesktopComposeUiTest(width = viewportWidth, height = viewportHeight) {
             setContent {
                 GromozekaApp(
-                    appComponents = client.components,
+                    appComponents = appComponents,
                     skipLoadingScreen = true,
                     forceCompactLayout = forceCompactLayout,
                     clientPlatform = clientPlatform,

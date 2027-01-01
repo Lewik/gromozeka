@@ -2132,6 +2132,8 @@
     "chat.footer.monitors": "Active monitors: {count}",
     "session.sidebar.show": "Show side panel",
     "session.sidebar.hide": "Hide side panel",
+    "session.sidebar.sections": "Panel sections",
+    "session.sidebar.voiceAndTranslation": "Voice and translation",
     "session.thread.title": "Thread",
     "session.sidebar.resize": "Resize side panel",
     "voice.streamingUnavailable": "This client does not support continuous microphone capture.",

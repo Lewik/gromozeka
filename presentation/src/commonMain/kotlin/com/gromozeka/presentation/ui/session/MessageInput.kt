@@ -73,6 +73,7 @@ internal fun MessageInput(
     pttState: PttState,
     pttUnavailableReason: String?,
     showPttButton: Boolean,
+    threadVoiceRecording: ThreadVoiceRecordingControl? = null,
     clientPlatform: ClientPlatform,
     instructionGroups: List<MessageInstructionGroup>,
     activeInstructionIds: Set<String>,
@@ -355,13 +356,14 @@ internal fun MessageInput(
             actionsMenu()
             Row(Modifier.testTag("composer-voice-controls"), verticalAlignment = Alignment.CenterVertically) {
                 // Joined styling does not change recording or interruption gestures.
-                PttControlButton(
+                VoiceControlButton(
                     pttEventHandler = pttEventHandler,
                     coroutineScope = coroutineScope,
                     pttState = pttState,
                     pttAvailable = pttAvailable,
                     pttUnavailableReason = pttUnavailableReason,
                     testTag = UiTestTag.PttButton.value,
+                    threadVoiceRecording = threadVoiceRecording,
                 )
                 if (showVoiceMode) {
                     VoiceAutoSendControlButton(

@@ -2167,6 +2167,8 @@
     "chat.footer.monitors": "Monitores ativos: {count}",
     "session.sidebar.show": "Mostrar painel lateral",
     "session.sidebar.hide": "Ocultar painel lateral",
+    "session.sidebar.sections": "Seções do painel",
+    "session.sidebar.voiceAndTranslation": "Voz e tradução",
     "session.thread.title": "Conversa",
     "session.sidebar.resize": "Redimensionar painel lateral",
     "live_voice.start": "Iniciar chamada Live",

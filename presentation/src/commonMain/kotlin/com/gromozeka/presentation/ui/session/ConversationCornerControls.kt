@@ -86,6 +86,7 @@ internal fun ConversationCornerControlRail(
     pttState: PttState,
     pttAvailable: Boolean,
     pttUnavailableReason: String?,
+    threadVoiceRecording: ThreadVoiceRecordingControl? = null,
     voiceAutoSend: Boolean,
     onVoiceAutoSendChange: (Boolean) -> Unit,
     permissionGroup: MessageInstructionGroup?,
@@ -101,7 +102,7 @@ internal fun ConversationCornerControlRail(
         Modifier.width(NavigationControlDefaults.size).background(MaterialTheme.colorScheme.surface)
             .testTag("corner-controls-${side.tag}-rail"),
     ) {
-        PttControlButton(
+        VoiceControlButton(
             pttEventHandler = pttEventHandler,
             coroutineScope = coroutineScope,
             pttState = pttState,
@@ -109,6 +110,7 @@ internal fun ConversationCornerControlRail(
             pttUnavailableReason = pttUnavailableReason,
             testTag = "corner-controls-${side.tag}-ptt",
             recordingIndicatorTestTag = "corner-controls-${side.tag}-recording-indicator",
+            threadVoiceRecording = threadVoiceRecording,
         )
         VoiceAutoSendControlButton(
             voiceAutoSend = voiceAutoSend,
