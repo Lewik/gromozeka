@@ -878,7 +878,7 @@ class ConversationEngineService(
         val followingMessages = messages.drop(rootIndex + 1)
         if (followingMessages.any { message ->
                 message.author is Conversation.Message.Author.User || message.error != null ||
-                    message.content.any {
+                    message.commandCompletionRequiresReply() || message.content.any {
                         it is ContentItem.VisualInteraction || it is ContentItem.ToolResult && it.isError ||
                             it is ContentItem.UserMessage && message.author !is Conversation.Message.Author.Agent
                     }

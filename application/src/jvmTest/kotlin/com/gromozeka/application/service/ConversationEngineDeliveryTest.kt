@@ -1158,6 +1158,54 @@ class ConversationEngineDeliveryTest {
         assertTrue(f.coordinator.listPending(conversation.id).isEmpty())
     }
 
+    @Test fun `a failed background command inserted into a peer turn requires an answer`() = runBlocking {
+        assertPeerTurnHandlesBackgroundCommand(CommandTask.Status.FAILED, expectReply = true)
+    }
+
+    @Test fun `a successful background command inserted into a peer turn allows silence`() = runBlocking {
+        assertPeerTurnHandlesBackgroundCommand(CommandTask.Status.COMPLETED, expectReply = false)
+    }
+
+    private suspend fun assertPeerTurnHandlesBackgroundCommand(status: CommandTask.Status, expectReply: Boolean) {
+        val f = Fixture(enableCollaboration = true, realBackground = true)
+        f.allowPeerSilence = true
+        val first = f.beginPeerTurn()
+        val commandId = CommandTask.Id("during-peer-turn")
+        val silent = AiRuntimeResponse(emptyList(), outcome = AiStepOutcome.SILENT)
+        f.onCall = { request ->
+            assertTrue(request.options.responseFormat.allowsSilentCompletion)
+            f.queueCommandCompletion(commandId.value, status)
+            silent
+        }
+
+        val continuation = assertIs<ConversationRuntimeTaskOutcome.Continue>(f.runTask(first))
+        val next = continuation.nextTask
+        assertEquals(first.turnId, next.turnId)
+        assertEquals(setOf(commandId), continuation.backgroundDeliveryReceipts.single().commands)
+        assertTrue(f.coordinator.completeActiveTask(conversation.id, first.id, executor, continuation))
+        assertNotNull(f.coordinator.findCommandTask(conversation.id, commandId)?.completionNotificationDeliveredAt)
+        f.claim(next)
+        f.onCall = { if (it.options.responseFormat.allowsSilentCompletion) silent else answer() }
+
+        val outcome = f.runTask(next)
+
+        assertEquals(2, f.requests.size)
+        val request = f.requests.last()
+        val completion = request.messages.filter { it.providerMetadata["commandTaskId"] == JsonPrimitive(commandId.value) }
+        val call = completion.flatMap { it.content }.filterIsInstance<ContentItem.ToolCall>().single()
+        val result = completion.flatMap { it.content }.filterIsInstance<ContentItem.ToolResult>().single()
+        assertEquals(call.id, result.toolUseId)
+        assertFalse(result.isError, "Reading the command status succeeded")
+        val statusPayload = Json.parseToJsonElement(assertIs<ContentItem.ToolResult.Data.Text>(result.result.first()).content)
+        assertEquals(JsonPrimitive(status.name), statusPayload.jsonObject.getValue("status"))
+        val expected = if (expectReply) ConversationRuntimeTaskOutcome.CompleteTurn
+            else ConversationRuntimeTaskOutcome.CompleteWithoutNotification
+        assertEquals(expected, outcome, "Unexpected completion after background command $status")
+        assertEquals(!expectReply, request.options.responseFormat.allowsSilentCompletion)
+        val replies = f.emitted.flatMap { it.content }.filterIsInstance<ContentItem.AssistantMessage>()
+        assertEquals(if (expectReply) listOf("Answer") else emptyList(), replies.map { it.structured.fullText })
+    }
+
     @Test fun `duplicate delivery of an already delivered event cannot create another model request`() = runBlocking {
         val f = Fixture(realBackground = true)
         val running = f.begin()

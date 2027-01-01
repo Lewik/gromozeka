@@ -3,6 +3,7 @@ package com.gromozeka.application.service
 import com.gromozeka.domain.model.BackgroundActivityMessageSource
 import com.gromozeka.domain.model.SyntheticMessageKind
 import com.gromozeka.domain.model.putSyntheticMessageMetadata
+import com.gromozeka.domain.model.syntheticKind
 
 import com.gromozeka.domain.model.AgentDefinition
 import com.gromozeka.domain.model.Conversation
@@ -24,8 +25,10 @@ import com.gromozeka.domain.tool.filesystem.GRZ_GET_COMMAND_MONITOR_TOOL_NAME
 import com.gromozeka.domain.tool.filesystem.GRZ_GET_COMMAND_TASK_TOOL_NAME
 import kotlin.time.Instant
 import klog.KLoggers
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.put
 import org.springframework.stereotype.Service
 import java.security.MessageDigest
@@ -207,6 +210,7 @@ class BackgroundActivityCompletionApplicationService(
         val createdAt = task.completedAt ?: task.updatedAt
         val metadata = buildJsonObject {
             putSyntheticMessageMetadata(SyntheticMessageKind.COMMAND_TASK_COMPLETION, source)
+            put(COMMAND_COMPLETION_STATUS, task.status.name)
             put("commandTaskId", task.id.value)
             put("workerId", task.workerId.value)
         }
@@ -479,6 +483,21 @@ class BackgroundActivityCompletionApplicationService(
         const val MAX_MONITOR_EVENT_BYTES_PER_DELIVERY = 16 * 1024
         const val MAX_DELIVERIES_PER_BATCH = 16
         const val MAX_NOTIFICATION_BYTES_PER_BATCH = 64 * 1024
+    }
+}
+
+private const val COMMAND_COMPLETION_STATUS = "commandCompletionStatus"
+
+internal fun Conversation.Message.commandCompletionRequiresReply(): Boolean {
+    if (content.none { it is ContentItem.ToolResult } || syntheticKind != SyntheticMessageKind.COMMAND_TASK_COMPLETION) {
+        return false
+    }
+    // Legacy completion messages do not have a structured outcome; they cannot justify silence.
+    val status = providerMetadata[COMMAND_COMPLETION_STATUS] ?: return true
+    return when (Json.decodeFromJsonElement<CommandTask.Status>(status)) {
+        CommandTask.Status.FAILED -> true
+        CommandTask.Status.COMPLETED, CommandTask.Status.CANCELLED -> false
+        CommandTask.Status.WORKING -> error("Background command completion has a non-terminal status")
     }
 }
 
