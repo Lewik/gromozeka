@@ -83,6 +83,7 @@ import com.gromozeka.presentation.services.PttState
 import com.gromozeka.presentation.services.LiveVoiceController
 import com.gromozeka.presentation.services.LiveVoiceMedia
 import com.gromozeka.presentation.services.ThreadVoiceController
+import com.gromozeka.presentation.services.ThreadVoicePhase
 import com.gromozeka.presentation.services.UiFeedbackEvent
 import com.gromozeka.presentation.services.UnifiedGestureDetector
 import com.gromozeka.presentation.services.translation.data.Translation
@@ -116,6 +117,7 @@ import com.gromozeka.presentation.ui.session.SlotInventoryPanel
 import com.gromozeka.presentation.ui.session.SlotInventoryState
 import com.gromozeka.presentation.ui.session.VisualContent
 import com.gromozeka.presentation.ui.session.VisualPanelState
+import com.gromozeka.presentation.ui.session.recordingControl
 import com.gromozeka.presentation.ui.session.rememberConversationActivityPresentation
 import com.gromozeka.presentation.ui.session.rememberThreadVoiceAgentSelection
 import com.gromozeka.presentation.ui.viewmodel.TabViewModel
@@ -213,6 +215,9 @@ fun GromozekaAppContent(
                 log.warn(error) { "Thread Voice action failed: ${error.message}" }
             }
         }
+    }
+    val threadVoiceRecording = threadVoiceState.recordingControl {
+        launchThreadVoiceAction { threadVoiceController.stop() }
     }
     val hapticFeedback = LocalHapticFeedback.current
 
@@ -592,6 +597,15 @@ fun GromozekaAppContent(
                             ?: sidePanels.settings(isCompactLayout)
                         val sidePanelVisible = sidePanel.visible
                         val sidePanelTab = sidePanel.selected
+                        val panelConversation = currentTab?.conversation?.collectAsState()?.value
+                        val sidePanelCoversComposer = isCompactLayout && sidePanelVisible
+                        val composerVoiceControlVisible = currentTab != null &&
+                            panelConversation?.externalChannel == null && !sidePanelCoversComposer
+                        val cornerRailsVisible = cornerControlsActive && cornerTabUiState != null && cornerMessageDelivery != null
+                        val threadVoiceError = threadVoiceState.error?.takeIf {
+                            threadVoiceState.phase == ThreadVoicePhase.FAILED &&
+                                conversationId != null && threadVoiceState.target?.conversationId == conversationId
+                        }?.resolve(localization)
                         val sidePanelToggleEndInset = if (cornerControlsActive && cornerPlacement.showsRight) {
                             NavigationControlDefaults.size
                         } else 0.dp
@@ -661,7 +675,6 @@ fun GromozekaAppContent(
                             val tabViewModel = currentTab
                             val conversationId = tabViewModel?.conversationId
                             val visuals = conversationId?.let(visualPanelState::visuals).orEmpty()
-                            val panelConversation = tabViewModel?.conversation?.collectAsState()?.value
                             val selected = sidePanelTab.takeUnless {
                                 it == SidebarSection.VOICE_AND_TRANSLATION && panelConversation?.externalChannel != null
                             } ?: SidebarSection.RUNTIME
@@ -693,6 +706,7 @@ fun GromozekaAppContent(
                                                     selectedAgentId = threadVoiceAgentId,
                                                     onSelectAgent = { threadVoiceAgentId = it },
                                                     state = threadVoiceState,
+                                                    actionError = threadVoiceError.takeIf { sidePanelCoversComposer },
                                                     selectedAudioInputId = currentSettings.userDeviceSettings.voiceInputSettings.audioInputId,
                                                     onSelectAudioInput = { inputId ->
                                                         appComponents.settingsService.saveSettings { withThreadVoiceAudioInput(inputId) }
@@ -867,10 +881,10 @@ fun GromozekaAppContent(
                             }
                         }
                         val cornerRail: @Composable (ConversationCornerControlSide) -> Unit = { side ->
-                            val uiState = cornerTabUiState
-                            val delivery = cornerMessageDelivery
-                            if (cornerControlsActive && uiState != null && delivery != null) {
+                            if (cornerRailsVisible) {
                                 val tab = checkNotNull(currentTab)
+                                val uiState = checkNotNull(cornerTabUiState)
+                                val delivery = checkNotNull(cornerMessageDelivery)
                                 ConversationCornerControlRail(
                                     side = side,
                                     pttEventHandler = appComponents.pttEventRouter,
@@ -878,6 +892,7 @@ fun GromozekaAppContent(
                                     pttState = pttState,
                                     pttAvailable = cornerPttAvailable,
                                     pttUnavailableReason = pttUnavailableReason?.resolve(localization),
+                                    threadVoiceRecording = threadVoiceRecording,
                                     voiceAutoSend = uiState.voiceAutoSend
                                         ?: currentSettings.userDeviceSettings.voiceInputSettings.autoSend,
                                     onVoiceAutoSendChange = tab::setVoiceAutoSend,
@@ -927,8 +942,8 @@ fun GromozekaAppContent(
                                             appComponents.appViewModel.renameConversation(conversationId, newName)
                                         },
                                         trailingContent = {
-                                            ThreadVoiceGlobalIndicator(threadVoiceState) {
-                                                launchThreadVoiceAction { threadVoiceController.stop() }
+                                            if (threadVoiceRecording != null && !composerVoiceControlVisible && !cornerRailsVisible) {
+                                                ThreadVoiceGlobalIndicator(threadVoiceRecording)
                                             }
                                             androidx.compose.material3.BadgedBox(badge = {
                                                 val unread = notificationState.summary?.unreadCount ?: 0
@@ -1020,6 +1035,8 @@ fun GromozekaAppContent(
                                                         pttUnavailableReason = pttUnavailableReason?.resolve(localization),
                                                         pttTarget = pttTarget,
                                                         voiceTranscriptions = voiceTranscriptions,
+                                                        threadVoiceRecording = threadVoiceRecording,
+                                                        threadVoiceError = threadVoiceError,
                                                         messageTranslations = messageTranslations,
                                                         onRequestMessageTranslation = messageTranslationController::present,
                                                         remoteConnectionState = remoteConnectionState,

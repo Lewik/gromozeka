@@ -67,6 +67,8 @@ internal fun SessionScreen(
     pttUnavailableReason: String? = null,
     pttTarget: VoiceInputTarget? = null,
     voiceTranscriptions: List<VoiceTranscriptionActivity> = emptyList(),
+    threadVoiceRecording: ThreadVoiceRecordingControl? = null,
+    threadVoiceError: String? = null,
     messageTranslations: Map<Conversation.Message.Id, com.gromozeka.presentation.services.MessageTranslationState> = emptyMap(),
     onRequestMessageTranslation: suspend (
         Conversation.Id,
@@ -176,10 +178,11 @@ internal fun SessionScreen(
                 ?: persisted
         }
     }
-    val voiceError = listOfNotNull(
+    val dictationError = listOfNotNull(
         pttStatusMessage?.takeIf { pttState == PttState.IDLE && pttTarget?.tabId?.value == uiState.tabId },
         voiceTranscriptions.firstOrNull { it.target.tabId.value == uiState.tabId && it.error != null }?.error?.resolve(localization),
     ).firstOrNull()
+    val voiceError = listOfNotNull(threadVoiceError, dictationError).filterNot(String::isBlank).joinToString("\n")
     val jsonToShow = viewModel.jsonToShow
     val modelActivity = activityPresentation.modelRequest.takeIf { newerHistory == null }
     val messageEntries = rememberConversationTimeline(
@@ -382,9 +385,10 @@ internal fun SessionScreen(
                             com.gromozeka.presentation.ui.RemoteConnectionStatus(remoteConnectionState,
                                 Modifier.padding(horizontal = spacing.panelPadding, vertical = 2.dp))
                         }
-                        if (!voiceError.isNullOrBlank()) {
+                        if (voiceError.isNotBlank()) {
                             OptionalTooltip(voiceError) {
-                                Text(voiceError, Modifier.padding(horizontal = spacing.panelPadding, vertical = 2.dp),
+                                Text(voiceError, Modifier.padding(horizontal = spacing.panelPadding, vertical = 2.dp)
+                                    .testTag("composer-voice-error"),
                                     color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall,
                                     maxLines = 2, overflow = TextOverflow.Ellipsis)
                             }
@@ -418,6 +422,7 @@ internal fun SessionScreen(
                                 onVoiceAutoSendChange = viewModel::setVoiceAutoSend,
                                 pttUnavailableReason = pttUnavailableReason,
                                 showPttButton = settings.userProfile.speechSettings.speechToText.enabled,
+                                threadVoiceRecording = threadVoiceRecording,
                                 clientPlatform = clientPlatform,
                                 instructionGroups = viewModel.messageInstructionGroups,
                                 activeInstructionIds = uiState.activeMessageInstructionIds,

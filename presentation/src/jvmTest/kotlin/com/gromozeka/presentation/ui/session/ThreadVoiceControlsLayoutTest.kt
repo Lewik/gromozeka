@@ -21,6 +21,7 @@ import com.gromozeka.presentation.services.ThreadVoicePhase
 import com.gromozeka.presentation.services.translation.LocalizedText
 import com.gromozeka.presentation.ui.AgentMentionCandidate
 import com.gromozeka.presentation.ui.GromozekaTheme
+import com.gromozeka.presentation.ui.LocalTranslation
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -92,6 +93,7 @@ class ThreadVoiceControlsLayoutTest {
                     selectedAgentId = AgentDefinition.Id("agent"),
                     onSelectAgent = {},
                     state = state.value,
+                    actionError = state.value.error?.resolve(LocalTranslation.current),
                     selectedAudioInputId = AudioInput.SystemDefault.id,
                     onSelectAudioInput = {},
                     onStart = {},
@@ -114,7 +116,7 @@ class ThreadVoiceControlsLayoutTest {
     }
 
     @Test
-    fun panelCanCloseWithoutResettingTheAgentOrHidingTheOnlyStop() = runComposeUiTest {
+    fun panelCanCloseWithoutResettingTheAgentOrHidingTheHeaderStop() = runComposeUiTest {
         val first = AgentMentionCandidate(AgentDefinition.Id("agent"), "First agent", "@first", connected = true)
         val second = AgentMentionCandidate(AgentDefinition.Id("second"), "Second agent", "@second", connected = true)
         val candidates = listOf(first, second)
@@ -126,10 +128,10 @@ class ThreadVoiceControlsLayoutTest {
             GromozekaTheme {
                 var selected by rememberThreadVoiceAgentSelection(conversation.id, candidates)
                 Column {
-                    ThreadVoiceGlobalIndicator(voice.value) {
+                    voice.value.recordingControl {
                         stopCount++
                         voice.value = idle
-                    }
+                    }?.let { ThreadVoiceGlobalIndicator(it) }
                     TextButton(onClick = { visible.value = !visible.value }) { Text("Toggle panel") }
                     if (visible.value) {
                         ThreadVoiceControl(

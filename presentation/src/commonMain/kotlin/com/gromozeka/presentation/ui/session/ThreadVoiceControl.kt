@@ -20,12 +20,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.gromozeka.domain.model.AgentDefinition
 import com.gromozeka.domain.model.AudioInput
 import com.gromozeka.domain.model.Conversation
 import com.gromozeka.presentation.services.ThreadVoiceControllerState
+import com.gromozeka.presentation.services.ThreadVoicePhase
 import com.gromozeka.presentation.services.ThreadVoiceTarget
+import com.gromozeka.presentation.services.translation.data.Translation
 import com.gromozeka.presentation.ui.AgentMentionCandidate
 import com.gromozeka.presentation.ui.LocalTranslation
 import com.gromozeka.presentation.ui.OptionalTooltip
@@ -55,6 +58,7 @@ internal fun ThreadVoiceControl(
     selectedAudioInputId: AudioInput.Id,
     onSelectAudioInput: (AudioInput.Id) -> Unit,
     onStart: (ThreadVoiceTarget) -> Unit,
+    actionError: String? = null,
 ) {
     val translation = LocalTranslation.current
     var agentMenu by remember { mutableStateOf(false) }
@@ -113,12 +117,12 @@ internal fun ThreadVoiceControl(
                 },
             ) { Text(translation.text("threadVoice.start")) }
         }
-        val diagnostic = state.error ?: state.unavailableReason
+        val diagnostic = actionError ?: state.unavailableReason?.resolve(translation)
         if (!state.isActive && diagnostic != null) {
             Text(
-                text = diagnostic.resolve(translation),
+                text = diagnostic,
                 modifier = Modifier.fillMaxWidth().padding(top = 4.dp).testTag("thread-voice-diagnostic"),
-                color = if (state.error != null) MaterialTheme.colorScheme.error
+                color = if (actionError != null) MaterialTheme.colorScheme.error
                 else MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall,
             )
@@ -126,22 +130,36 @@ internal fun ThreadVoiceControl(
     }
 }
 
-@Composable
-internal fun ThreadVoiceGlobalIndicator(
-    state: ThreadVoiceControllerState,
-    onStop: () -> Unit,
+internal data class ThreadVoiceRecordingControl(
+    val target: ThreadVoiceTarget,
+    val phase: ThreadVoicePhase,
+    val onStop: () -> Unit,
 ) {
-    if (!state.isActive) return
+    val stopping: Boolean get() = phase == ThreadVoicePhase.STOPPING
+
+    fun tooltip(translation: Translation): String {
+        val recording = translation.text(
+            "threadVoice.recording", "conversation" to target.conversationTitle, "agent" to target.agentName,
+        )
+        return "$recording\n${translation.text("threadVoice.stop")}"
+    }
+}
+
+internal fun ThreadVoiceControllerState.recordingControl(onStop: () -> Unit): ThreadVoiceRecordingControl? =
+    if (isActive) ThreadVoiceRecordingControl(checkNotNull(target), phase, onStop) else null
+
+@Composable
+internal fun ThreadVoiceGlobalIndicator(recording: ThreadVoiceRecordingControl) {
     val translation = LocalTranslation.current
-    val agent = state.target?.agentName ?: "—"
-    val recording = translation.text(
-        "threadVoice.recording",
-        "conversation" to (state.target?.conversationTitle ?: "—"),
-        "agent" to agent,
-    )
-    OptionalTooltip("$recording\n${translation.text("threadVoice.stop")}") {
-        OutlinedButton(onClick = onStop) {
-            Text(translation.text("threadVoice.globalIndicator", "agent" to agent))
+    OptionalTooltip(recording.tooltip(translation)) {
+        OutlinedButton(
+            onClick = recording.onStop, enabled = !recording.stopping,
+            modifier = Modifier.testTag("thread-voice-global-stop"),
+        ) {
+            Text(
+                translation.text("threadVoice.globalIndicator", "agent" to recording.target.agentName),
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

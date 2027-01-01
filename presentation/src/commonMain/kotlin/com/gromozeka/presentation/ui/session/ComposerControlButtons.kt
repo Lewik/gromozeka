@@ -16,6 +16,7 @@ import com.gromozeka.domain.model.MessageDelivery
 import com.gromozeka.presentation.services.PTTEvent
 import com.gromozeka.presentation.services.PttEventHandler
 import com.gromozeka.presentation.services.PttState
+import com.gromozeka.presentation.services.ThreadVoicePhase
 import com.gromozeka.presentation.ui.GromozekaLoadingIndicator
 import com.gromozeka.presentation.ui.LocalTranslation
 import com.gromozeka.presentation.ui.NavigationAction
@@ -31,7 +32,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
 
 @Composable
-internal fun PttControlButton(
+internal fun VoiceControlButton(
     pttEventHandler: PttEventHandler,
     coroutineScope: CoroutineScope,
     pttState: PttState,
@@ -40,12 +41,13 @@ internal fun PttControlButton(
     testTag: String,
     recordingIndicatorTestTag: String = "ptt-recording-indicator",
     modifier: Modifier = Modifier,
+    threadVoiceRecording: ThreadVoiceRecordingControl? = null,
 ) {
     val localization = LocalTranslation.current
-    val recording = pttState == PttState.RECORDING
-    val permissionRequired = pttEventHandler.microphonePermissionRequired
+    val recording = threadVoiceRecording?.let { it.phase == ThreadVoicePhase.ACTIVE } ?: (pttState == PttState.RECORDING)
+    val permissionRequired = threadVoiceRecording == null && pttEventHandler.microphonePermissionRequired
     val permissionHint = localization.text("client.voice.microphonePermissionRequired")
-    val tooltip = listOfNotNull(
+    val tooltip = threadVoiceRecording?.tooltip(localization) ?: listOfNotNull(
         when {
             permissionRequired -> permissionHint
             pttAvailable -> localization.text("chat.voice.control.hint")
@@ -53,22 +55,26 @@ internal fun PttControlButton(
         },
         pttUnavailableReason?.takeUnless { permissionRequired && it == permissionHint },
     ).joinToString("\n")
+    val sized = modifier.size(NavigationControlDefaults.size)
+    val buttonModifier = if (threadVoiceRecording == null) {
+        sized.advancedPttGestures(pttEventHandler, coroutineScope)
+    } else sized
+    val onDictationClick: () -> Unit = {
+        coroutineScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            if (pttEventHandler.microphonePermissionRequired) {
+                pttEventHandler.requestMicrophonePermission()
+            } else {
+                pttEventHandler.handlePTTEvent(PTTEvent.SINGLE_CLICK)
+            }
+        }
+    }
     OptionalTooltip(tooltip) {
         NavigationAction(
-            onClick = {
-                coroutineScope.launch(start = CoroutineStart.UNDISPATCHED) {
-                    if (pttEventHandler.microphonePermissionRequired) {
-                        pttEventHandler.requestMicrophonePermission()
-                    } else {
-                        pttEventHandler.handlePTTEvent(PTTEvent.SINGLE_CLICK)
-                    }
-                }
-            },
-            selected = recording,
+            onClick = threadVoiceRecording?.onStop ?: onDictationClick,
+            selected = threadVoiceRecording != null || recording,
+            enabled = threadVoiceRecording?.stopping != true,
             colors = NavigationActionDefaults.surfaceColors(),
-            modifier = modifier.size(NavigationControlDefaults.size)
-                .advancedPttGestures(pttEventHandler, coroutineScope)
-                .testTag(testTag),
+            modifier = buttonModifier.testTag(testTag),
         ) {
             BadgedBox(
                 badge = {
@@ -80,17 +86,18 @@ internal fun PttControlButton(
                     }
                 },
             ) {
-                if (pttState == PttState.PREPARING || pttState == PttState.FINALIZING) {
+                if (threadVoiceRecording == null && (pttState == PttState.PREPARING || pttState == PttState.FINALIZING)) {
                     GromozekaLoadingIndicator(Modifier.size(NavigationControlDefaults.iconSize))
                 } else {
                     Icon(
                         when {
-                            recording -> Icons.Default.Stop
+                            threadVoiceRecording != null || recording -> Icons.Default.Stop
                             permissionRequired -> Icons.Default.Mic
                             !pttAvailable -> Icons.Default.Stop
                             else -> Icons.Default.Mic
                         },
                         contentDescription = when {
+                            threadVoiceRecording != null -> localization.text("threadVoice.stop")
                             permissionRequired -> permissionHint
                             pttAvailable -> localization.pushToTalkText
                             else -> localization.runtime.stopButton
