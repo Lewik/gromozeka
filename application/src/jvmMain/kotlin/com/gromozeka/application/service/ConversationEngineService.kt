@@ -5,10 +5,13 @@ import com.gromozeka.domain.model.putSyntheticMessageMetadata
 import com.gromozeka.domain.model.syntheticKind
 
 import com.gromozeka.domain.model.AgentAddress
+import com.gromozeka.domain.model.AgentDelivery
+import com.gromozeka.domain.model.COLLABORATION_MESSAGE_KIND
 import com.gromozeka.domain.model.AgentResponseDecision
 import com.gromozeka.domain.model.AgentResponseDraft
 import com.gromozeka.domain.model.ai.AiModelConfiguration
 import com.gromozeka.domain.model.ai.AiStepOutcome
+import com.gromozeka.domain.model.ai.allowsSilentCompletion
 
 import com.gromozeka.domain.model.AgentDefinition
 import com.gromozeka.domain.model.Conversation
@@ -542,10 +545,10 @@ class ConversationEngineService(
             diagnosticId = diagnosticId,
             readOnlySnapshot = false,
         )
-        val runtimeRequest = assembledRequest.request
+        val baseRequest = assembledRequest.request
         var currentMessages = assembledRequest.rawMessages
 
-        val compacted = compactions.compactIfNeeded(task, conversation, context.agent, context.runtime, runtimeRequest,
+        val compacted = compactions.compactIfNeeded(task, conversation, context.agent, context.runtime, baseRequest,
             payload.afterCompaction,
             promptScope = context.runtimeSystemPrompts, unpinnedPrompts = assembledRequest.unpinnedPrompts) {
             ensureRuntimeTaskOwner(conversationId, task.id, executor)
@@ -555,6 +558,17 @@ class ConversationEngineService(
             return ConversationRuntimeTaskOutcome.Continue(llmCallTask(task, conversationId, payload.rootUserMessageId,
                 payload.agentDefinitionId, payload.iteration + 1, task.actorUserId, afterCompaction = true))
         }
+        val runtimeRequest = if (activeCollaboration != null && context.supportsSilentCompletion() &&
+            canFinishWithoutReply(activeCollaboration, task, payload, currentMessages)
+        ) {
+            val inlineSuggestions = context.suggestedRepliesSettings.mode == UserProfile.SuggestedRepliesSettings.Mode.INLINE
+            baseRequest.copy(
+                systemPrompts = baseRequest.systemPrompts + AssistantResponseFormatContract.silentCompletionInstruction(inlineSuggestions),
+                options = baseRequest.options.copy(responseFormat = AssistantResponseFormatContract.runtimeResponseFormat(
+                    context.assistantResponseFormat, inlineSuggestions, allowSilentCompletion = true,
+                )),
+            ).withFinalRuntimeTranslationControl()
+        } else baseRequest
         val generationStartedAt = Clock.System.now()
         log.debug {
             "AI_TURN_TRACE call=$diagnosticId phase=request_ready messages=${assembledRequest.runtimeMessageCount} " +
@@ -580,7 +594,19 @@ class ConversationEngineService(
             try {
                 log.info { "Calling LLM runtime: model=${context.modelName}, provider=${context.provider}, iteration=${payload.iteration}" }
                 ensureRuntimeTaskOwner(conversationId, task.id, executor)
-                AiConversationMessageMapper.prepareResponse(context.runtime.call(runtimeRequest))
+                AiConversationMessageMapper.prepareResponse(context.runtime.call(runtimeRequest)).also { response ->
+                    if (response.outcome == AiStepOutcome.SILENT) {
+                        check(runtimeRequest.options.responseFormat.allowsSilentCompletion && activeCollaboration != null) {
+                            "Model returned silent completion for a turn that requires a reply"
+                        }
+                        check(response.messages.all { it.content.singleOrNull() is ContentItem.ContextCompactionResult }) {
+                            "Silent completion included assistant output besides a provider checkpoint"
+                        }
+                        check(canFinishWithoutReply(activeCollaboration, task, payload, currentMessages)) {
+                            "A collaboration obligation changed during silent completion"
+                        }
+                    }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -722,9 +748,11 @@ class ConversationEngineService(
         if (outcome == AiStepOutcome.REFUSED) {
             return failAgentTurn(payload.rootUserMessageId, ConversationRuntimeCompletion.Reason.MODEL_REFUSED)
         }
-        conversation = afterCommittedModelResponse(task, executor, conversation, context,
-            runtimeRequest.copy(systemPrompts = assembledRequest.unpinnedPrompts,
-                messages = (if (nativeCheckpoints.isEmpty()) runtimeRequest.messages else currentMessages) + assistantMessages))
+        if (outcome != AiStepOutcome.SILENT) {
+            conversation = afterCommittedModelResponse(task, executor, conversation, context,
+                baseRequest.copy(systemPrompts = assembledRequest.unpinnedPrompts,
+                    messages = (if (nativeCheckpoints.isEmpty()) baseRequest.messages else currentMessages) + assistantMessages))
+        }
         // A model-only answer has no tool-result step. Do not strand human steering until a new turn.
         // If the model returned tool calls, keep their call/result pairs intact and use the existing tool boundary.
         if (allToolCalls.isEmpty()) {
@@ -830,8 +858,45 @@ class ConversationEngineService(
             actorUserId = task.actorUserId,
         )
         if (memoryRecallTask != null) return ConversationRuntimeTaskOutcome.Continue(memoryRecallTask)
+        if (outcome == AiStepOutcome.SILENT) {
+            log.info { "Agent turn completed without a message: task=${task.id.value}" }
+            return ConversationRuntimeTaskOutcome.CompleteWithoutNotification
+        }
         return ConversationRuntimeTaskOutcome.CompleteTurn
     }
+
+    private suspend fun canFinishWithoutReply(
+        collaboration: AgentCollaborationService,
+        task: ConversationRuntimeTask,
+        payload: ConversationRuntimeTask.Payload.LlmCall,
+        messages: List<Conversation.Message>,
+    ): Boolean {
+        val actor = task.actorUserId ?: return false
+        val rootIndex = messages.indexOfFirst { it.id == payload.rootUserMessageId }
+        if (rootIndex == -1 || messages[rootIndex].author !is Conversation.Message.Author.Agent) return false
+        // New input can require a reply even when the root activation did not.
+        val followingMessages = messages.drop(rootIndex + 1)
+        if (followingMessages.any { message ->
+                message.author is Conversation.Message.Author.User || message.error != null ||
+                    message.content.any {
+                        it is ContentItem.VisualInteraction || it is ContentItem.ToolResult && it.isError ||
+                            it is ContentItem.UserMessage && message.author !is Conversation.Message.Author.Agent
+                    }
+            }
+        ) return false
+        val peerResultMessageIds = followingMessages.filter {
+            it.providerMetadata[COLLABORATION_MESSAGE_KIND] == JsonPrimitive(AgentDelivery.Kind.RESULT.name)
+        }.map { it.id }
+        return collaboration.allowsSilentCompletion(
+            AgentAddress(task.conversationId, payload.agentDefinitionId), actor, payload.rootUserMessageId, peerResultMessageIds,
+        )
+    }
+
+    private fun ConversationRuntimeStepContext.supportsSilentCompletion(): Boolean =
+        assistantResponseFormat == AiModelConfiguration.AssistantResponseFormat.JSON_SCHEMA && when (connectionKind) {
+            AiConnection.Kind.OPENAI_API, AiConnection.Kind.OPENAI_SUBSCRIPTION, AiConnection.Kind.ANTHROPIC_API -> true
+            else -> false
+        }
 
     private suspend fun failAgentTurn(
         rootMessageId: Conversation.Message.Id,

@@ -745,6 +745,29 @@ class AgentCollaborationServiceTest {
         Mockito.verifyNoInteractions(coordinator)
     }
 
+    @Test fun `silence is allowed for an activation and a delivered successful peer reply but not an open request`() = runBlocking {
+        setup()
+        val activation = service.send(source, actor.id, "b", "bb", "Optional check", "activate", AgentSendMode.ACTIVATE, null)
+        val message = service.send(source, actor.id, "b", "bb", "Context only", "context", AgentSendMode.CONTEXT_ONLY, null)
+        val id = service.send(source, actor.id, "b", "bb", "Check this", "request", AgentSendMode.REQUEST, null)
+        val activationInput = Conversation.Message.Id("$activation:input")
+        val requestInput = Conversation.Message.Id("$id:input")
+        val resultInput = Conversation.Message.Id("$id:result")
+
+        assertFalse(service.allowsSilentCompletion(target.address, actor.id, requestInput))
+        assertFalse(service.allowsSilentCompletion(target.address, actor.id, activationInput))
+        service.reply(target.address, actor.id, id, "Checked")
+
+        assertTrue(service.allowsSilentCompletion(target.address, actor.id, requestInput))
+        assertTrue(service.allowsSilentCompletion(source.address, actor.id, resultInput))
+        assertTrue(service.allowsSilentCompletion(target.address, actor.id, activationInput))
+        assertFalse(service.allowsSilentCompletion(source.address, actor.id, requestInput))
+        assertFalse(service.allowsSilentCompletion(target.address, actor.id, Conversation.Message.Id("$message:input")))
+        assertFalse(service.allowsSilentCompletion(target.address, actor.id, Conversation.Message.Id("human")))
+        assertEquals("Checked", repo.items.getValue(id).result)
+        assertEquals("Checked", repo.deliveries.getValue(resultInput.value).text)
+    }
+
     @Test fun `activation queues one addressed turn without creating a reply obligation`(): Unit = runBlocking {
         setup()
         val scheduler = InMemoryConversationRuntimeCoordinator()

@@ -3,6 +3,8 @@ package com.gromozeka.infrastructure.ai.openai.subscription
 import com.gromozeka.domain.model.Conversation
 import com.gromozeka.domain.model.ai.AiConnection
 import com.gromozeka.domain.model.ai.AiModelConfiguration
+import com.gromozeka.domain.model.ai.AiResponseFormat
+import com.gromozeka.domain.model.ai.OPTIONAL_ASSISTANT_RESPONSE_SCHEMA_NAME
 import com.gromozeka.domain.model.ai.AiStepOutcome
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -15,11 +17,40 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
 class OpenAiSubscriptionResponseMapperTest {
     private val mapper = OpenAiSubscriptionResponseMapper()
+
+    @Test
+    fun onlyACompletedSubscriptionFinalCanBeSilent() {
+        val format = AiResponseFormat.JsonSchema(OPTIONAL_ASSISTANT_RESPONSE_SCHEMA_NAME, Json.parseToJsonElement("""{
+            "type":"object","additionalProperties":false,"required":["fullText","ttsText","voiceTone","attentionRequested"],
+            "properties":{"fullText":{"type":["string","null"]},"ttsText":{"type":"string"},"voiceTone":{"type":"string"},"attentionRequested":{"type":"boolean"}}
+        }""").jsonObject)
+        val silent = """{"fullText":null,"ttsText":"","voiceTone":"","attentionRequested":false}"""
+        fun native(text: String, phase: String) = Json.parseToJsonElement("""{
+            "type":"message","role":"assistant","phase":"$phase",
+            "content":[{"type":"output_text","text":${JsonPrimitive(text)}}]
+        }""").jsonObject
+        fun mapped(items: List<JsonObject>, status: String = "completed") = mapper.toRuntimeResponse(
+            items, OpenAiSubscriptionCompletedResponse("response", status),
+            "conversation", "connection", "model", "gpt-6.2-sol", AiModelConfiguration.AssistantResponseFormat.JSON_SCHEMA,
+            responseFormat = format,
+        )
+        val final = native(silent, "final_answer")
+        val noReply = mapped(listOf(final))
+        assertEquals(AiStepOutcome.SILENT, noReply.outcome)
+        assertTrue(noReply.messages.isEmpty())
+        assertEquals(AiStepOutcome.INCOMPLETE, mapped(listOf(final), "incomplete").outcome)
+        assertFailsWith<IllegalArgumentException> { mapped(listOf(native(silent, "commentary"))) }
+        assertFailsWith<IllegalArgumentException> { mapped(listOf(native("I will check.", "commentary"), final)) }
+        val reply = mapped(listOf(native(silent.replace(":null", ":\"OK\""), "final_answer")))
+        assertEquals(AiStepOutcome.COMPLETE, reply.outcome)
+        assertEquals("OK", assertIs<Conversation.Message.ContentItem.AssistantMessage>(reply.messages.single().content.single()).structured.fullText)
+    }
 
     @Test
     fun commentaryContinuesTheTurnButAFollowingFinalAnswerCompletesIt() {

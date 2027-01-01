@@ -78,6 +78,11 @@ sealed class AiResponseFormat {
     ) : AiResponseFormat()
 }
 
+const val OPTIONAL_ASSISTANT_RESPONSE_SCHEMA_NAME = "gromozeka_optional_assistant_response"
+
+val AiResponseFormat.allowsSilentCompletion: Boolean
+    get() = this is AiResponseFormat.JsonSchema && name == OPTIONAL_ASSISTANT_RESPONSE_SCHEMA_NAME
+
 data class AiRuntimeCapabilities(
     val supportsNativeCompaction: Boolean = false,
     /** Can compact a captured prefix without changing the live provider session. */
@@ -104,6 +109,7 @@ data class AiRuntimeResponse(
 @Serializable
 enum class AiStepOutcome {
     COMPLETE,
+    SILENT,
     TOOL_CALLS,
     CONTINUE,
     INCOMPLETE,

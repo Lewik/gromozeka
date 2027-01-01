@@ -161,6 +161,7 @@ private class Runtime(
                 modelConfigurationId = modelConfigurationId,
                 modelName = modelName,
                 assistantResponseFormat = request.options.assistantResponseFormat,
+                responseFormat = request.options.responseFormat,
             )
             compaction.recordContextUsage(
                 request,

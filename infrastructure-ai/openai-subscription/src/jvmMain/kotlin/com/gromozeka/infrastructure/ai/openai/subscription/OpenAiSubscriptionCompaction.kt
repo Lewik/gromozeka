@@ -116,6 +116,7 @@ class OpenAiSubscriptionCompaction(
         modelProfile: OpenAiSubscriptionModelProfile,
         tokenEstimator: AiRequestTokenEstimator,
     ): AiRuntimeResponse {
+        if (response.outcome == AiStepOutcome.SILENT) return response
         val usage = response.usage ?: return response
         if (parsed.outputItems.any { it["type"] in listOf(JsonPrimitive("compaction"), JsonPrimitive("compaction_summary")) }) {
             return response

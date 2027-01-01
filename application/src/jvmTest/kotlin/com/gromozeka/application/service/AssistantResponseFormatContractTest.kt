@@ -37,6 +37,27 @@ class AssistantResponseFormatContractTest {
     }
 
     @Test
+    fun onlyTheOptedInJsonContractAllowsAnExplicitNull() {
+        val optional = assertIs<AiResponseFormat.JsonSchema>(AssistantResponseFormatContract.runtimeResponseFormat(
+            AiModelConfiguration.AssistantResponseFormat.JSON_SCHEMA,
+            includeSuggestedReplies = false,
+            allowSilentCompletion = true,
+        ))
+        assertEquals(listOf("string", "null"), optional.schema.getValue("properties").jsonObject
+            .getValue("fullText").jsonObject.getValue("type").jsonArray.map { it.jsonPrimitive.content })
+        assertEquals(listOf("fullText", "ttsText", "voiceTone", "attentionRequested"),
+            optional.schema.getValue("required").jsonArray.map { it.jsonPrimitive.content })
+        val required = assertIs<AiResponseFormat.JsonSchema>(AssistantResponseFormatContract.runtimeResponseFormat(
+            AiModelConfiguration.AssistantResponseFormat.JSON_SCHEMA,
+        ))
+        assertEquals("string", required.schema.getValue("properties").jsonObject
+            .getValue("fullText").jsonObject.getValue("type").jsonPrimitive.content)
+        assertEquals(AiResponseFormat.Text, AssistantResponseFormatContract.runtimeResponseFormat(
+            AiModelConfiguration.AssistantResponseFormat.XML_INLINE, allowSilentCompletion = true,
+        ))
+    }
+
+    @Test
     fun everyTextFormatExplainsHowToRequestAttention() {
         AiModelConfiguration.AssistantResponseFormat.entries.forEach { format ->
             val instruction = requireNotNull(AssistantResponseFormatContract.instruction(format))

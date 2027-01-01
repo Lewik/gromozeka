@@ -6,11 +6,13 @@ import com.gromozeka.domain.model.ai.AI_PROVIDER_MANAGED_TOOL_METADATA_KEY
 import com.gromozeka.domain.model.ai.AiContextUsage
 import com.gromozeka.domain.model.ai.AiConnection
 import com.gromozeka.domain.model.ai.AiModelConfiguration
+import com.gromozeka.domain.model.ai.AiResponseFormat
 import com.gromozeka.domain.model.ai.AiRuntimeResponse
 import com.gromozeka.domain.model.ai.AiStepOutcome
 import com.gromozeka.domain.model.ai.AiUsage
 import com.gromozeka.infrastructure.ai.openai.OpenAiProviderStateTokenEstimate
 import com.gromozeka.infrastructure.ai.parsers.AssistantResponseParser
+import com.gromozeka.infrastructure.ai.parsers.OptionalAssistantFinalResponse
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -38,8 +40,9 @@ class OpenAiSubscriptionResponseMapper {
         modelName: String,
         assistantResponseFormat: AiModelConfiguration.AssistantResponseFormat,
         measureCompactionOutput: Boolean = true,
+        responseFormat: AiResponseFormat = AiResponseFormat.Text,
     ): AiRuntimeResponse {
-        val outcome = when {
+        val providerOutcome = when {
             completed?.status == "incomplete" -> AiStepOutcome.INCOMPLETE
             completed?.status != "completed" -> AiStepOutcome.FAILED
             outputItems.any { item -> (item["content"] as? JsonArray).orEmpty().any {
@@ -51,14 +54,43 @@ class OpenAiSubscriptionResponseMapper {
                 ?.get("phase")?.jsonPrimitive?.contentOrNull == "commentary" -> AiStepOutcome.CONTINUE
             else -> AiStepOutcome.COMPLETE
         }
+        val outcome = OptionalAssistantFinalResponse.classify(
+            responseFormat,
+            providerOutcome,
+            finalTexts = {
+                outputItems.filter { item ->
+                    item["type"] == JsonPrimitive("message") && item["role"] == JsonPrimitive("assistant") &&
+                        (providerOutcome != AiStepOutcome.COMPLETE || item["phase"] != JsonPrimitive("commentary"))
+                }.flatMap { it.outputTexts() }
+            },
+            hasOtherOutput = {
+                outputItems.any { item ->
+                    when (item["type"]?.jsonPrimitive?.contentOrNull) {
+                        "reasoning", "compaction_summary", "compaction" -> false
+                        "message" -> item["phase"] == JsonPrimitive("commentary") ||
+                            item["role"] != JsonPrimitive("assistant") || (item["content"] as? JsonArray).orEmpty().any {
+                                val part = it as? JsonObject
+                                part == null || part["type"]?.jsonPrimitive?.contentOrNull !in setOf("text", "output_text") ||
+                                    (part["annotations"] as? JsonArray).orEmpty().isNotEmpty()
+                            }
+                        else -> true
+                    }
+                }
+            },
+        )
         val usage = completed?.usage?.toAiUsage()
         val compactionOutputUpperBound = usage?.totalOutputTokens?.takeIf { measureCompactionOutput &&
             outputItems.count { item ->
                 item["type"] in listOf(JsonPrimitive("compaction"), JsonPrimitive("compaction_summary"))
             } == 1
         }
-        val messages = outputItems.filterNot {
-            (outcome.isFailure || outcome == AiStepOutcome.REFUSED) && it["type"]?.jsonPrimitive?.contentOrNull == "function_call"
+        val messages = outputItems.filter { item ->
+            val type = item["type"]?.jsonPrimitive?.contentOrNull
+            when {
+                outcome == AiStepOutcome.SILENT -> type == "compaction" || type == "compaction_summary"
+                outcome.isFailure || outcome == AiStepOutcome.REFUSED -> type != "function_call"
+                else -> true
+            }
         }.mapNotNull {
             toAssistantMessage(
                 item = it,
@@ -134,6 +166,17 @@ class OpenAiSubscriptionResponseMapper {
                 metadata = mapOf("openaiSubscriptionProviderItems" to JsonArray(listOf(item))),
             )
         }
+    }
+
+    private fun JsonObject.outputTexts(): List<String> = when (val content = this["content"]) {
+        is JsonPrimitive -> listOfNotNull(content.takeIf { it.isString }?.content)
+        is JsonArray -> content.filterIsInstance<JsonObject>().mapNotNull { part ->
+            when (part["type"]?.jsonPrimitive?.contentOrNull) {
+                "output_text", "text" -> (part["text"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+                else -> null
+            }
+        }
+        else -> emptyList()
     }
 
     private fun JsonObject.toOutputMessage(

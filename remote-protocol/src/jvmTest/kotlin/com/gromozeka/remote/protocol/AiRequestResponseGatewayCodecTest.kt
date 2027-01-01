@@ -71,6 +71,19 @@ class AiRequestResponseGatewayCodecTest {
     }
 
     @Test
+    fun silentOutcomeSurvivesWorkerResponseWithoutAnyAssistantMessage() = runBlocking<Unit> {
+        val fixture = TestHandler()
+        val silent = AiRuntimeResponse(emptyList(), outcome = AiStepOutcome.SILENT)
+        val handler = object : AiRequestResponseExecutionHandler by fixture {
+            override suspend fun call(runtime: ResolvedAiRuntime, workspaceRootPath: String?, request: AiRuntimeRequest) = silent
+        }
+        val result = AiRequestResponseGatewayCodec.execute(
+            AiRequestResponseGatewayCodec.encodeCallRequest(fixture.runtime, null, fixture.runtimeRequest), handler,
+        )
+        assertEquals(silent, AiRequestResponseGatewayCodec.decodeCallResponse(result))
+    }
+
+    @Test
     fun admissionUsesReservedRuntimeOriginNotTheProviderSessionConversation() {
         val fixture = TestHandler()
         val origin = com.gromozeka.domain.service.AiAdmissionOrigin(Conversation.Id("conversation"),

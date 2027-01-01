@@ -3,6 +3,7 @@ package com.gromozeka.application.service
 import com.gromozeka.domain.model.UserProfile
 import com.gromozeka.domain.model.ai.AiModelConfiguration
 import com.gromozeka.domain.model.ai.AiResponseFormat
+import com.gromozeka.domain.model.ai.OPTIONAL_ASSISTANT_RESPONSE_SCHEMA_NAME
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.put
@@ -13,12 +14,13 @@ internal object AssistantResponseFormatContract {
     fun runtimeResponseFormat(
         format: AiModelConfiguration.AssistantResponseFormat,
         includeSuggestedReplies: Boolean = true,
+        allowSilentCompletion: Boolean = false,
     ): AiResponseFormat =
         when (format) {
             AiModelConfiguration.AssistantResponseFormat.JSON_SCHEMA -> AiResponseFormat.JsonSchema(
-                name = "gromozeka_assistant_response",
+                name = if (allowSilentCompletion) OPTIONAL_ASSISTANT_RESPONSE_SCHEMA_NAME else "gromozeka_assistant_response",
                 description = "Structured assistant response for visual UI and optional text-to-speech.",
-                schema = jsonSchema(includeSuggestedReplies),
+                schema = jsonSchema(includeSuggestedReplies, allowSilentCompletion),
                 strict = true,
             )
 
@@ -80,13 +82,29 @@ internal object AssistantResponseFormatContract {
         return "$responseInstruction\n$progressInstruction\n$copyableBlockInstruction"
     }
 
-    private fun jsonSchema(includeSuggestedReplies: Boolean) = buildJsonObject {
+    fun silentCompletionInstruction(includeSuggestedReplies: Boolean): String = buildString {
+        append("For this turn only, if you have nothing useful to tell the user, finish with a structured final answer whose required fullText is JSON null. ")
+        append("Use empty strings for ttsText and voiceTone, and false for attentionRequested.")
+        if (includeSuggestedReplies) append(" Use an empty array for suggestedReplies.")
+        append(" Do not combine this final answer with progress text or tool calls. ")
+        append("Do not use null for an unanswered request, a decision or action needed from the user, or an important result or failure.")
+    }
+
+    private fun jsonSchema(includeSuggestedReplies: Boolean, allowSilentCompletion: Boolean) = buildJsonObject {
         put("type", "object")
         put("additionalProperties", false)
         putJsonObject("properties") {
             putJsonObject("fullText") {
-                put("type", "string")
-                put("description", "Complete visible answer. Markdown is allowed.")
+                if (allowSilentCompletion) {
+                    putJsonArray("type") {
+                        add(JsonPrimitive("string"))
+                        add(JsonPrimitive("null"))
+                    }
+                    put("description", "Complete visible answer, or JSON null for intentional silent completion. Markdown is allowed in an answer.")
+                } else {
+                    put("type", "string")
+                    put("description", "Complete visible answer. Markdown is allowed.")
+                }
             }
             putJsonObject("ttsText") {
                 put("type", "string")

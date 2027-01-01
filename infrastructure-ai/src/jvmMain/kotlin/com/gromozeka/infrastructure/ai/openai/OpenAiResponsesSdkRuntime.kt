@@ -28,6 +28,7 @@ import com.gromozeka.domain.service.AiRuntime
 import com.gromozeka.domain.tool.AiToolCallback
 import com.gromozeka.domain.tool.ProviderNativeTool
 import com.gromozeka.infrastructure.ai.parsers.AssistantResponseParser
+import com.gromozeka.infrastructure.ai.parsers.OptionalAssistantFinalResponse
 import com.openai.client.OpenAIClient
 import com.openai.core.JsonValue
 import com.openai.core.jsonMapper
@@ -221,9 +222,12 @@ internal class OpenAiResponsesSdkRuntime(
                             parameter = null,
                         )
                     }
-                    val mapped = messageMapper.toRuntimeResponse(response, request.options.assistantResponseFormat)
+                    val mapped = messageMapper.toRuntimeResponse(
+                        response, request.options.assistantResponseFormat, request.options.responseFormat,
+                    )
                     val replay = if (plan.store && response.status().orElse(null)?.asString() == "completed" &&
-                        !mapped.outcome.isFailure && mapped.outcome != AiStepOutcome.REFUSED && response.output().none { it.isCompaction() }) {
+                        !mapped.outcome.isFailure && mapped.outcome != AiStepOutcome.REFUSED && mapped.outcome != AiStepOutcome.SILENT &&
+                        response.output().none { it.isCompaction() }) {
                         response.output().map { item ->
                             jsonMapper().readValue(jsonMapper().writeValueAsString(item), ResponseInputItem::class.java)
                         }
@@ -367,6 +371,7 @@ internal class OpenAiResponsesMessageMapper(
     fun toRuntimeResponse(
         response: Response,
         assistantResponseFormat: AiModelConfiguration.AssistantResponseFormat,
+        responseFormat: AiResponseFormat = AiResponseFormat.Text,
     ): AiRuntimeResponse {
         val outputItems = response.output()
         val usage = response.usage().getOrNull()?.toAiUsage()
@@ -374,7 +379,7 @@ internal class OpenAiResponsesMessageMapper(
             ?.takeIf { outputItems.count { item -> item.isCompaction() } == 1 }
         val status = response.status().getOrNull()?.asString()
         val errorCode = response.error().getOrNull()?.code()?.asString()
-        val outcome = when {
+        val providerOutcome = when {
             status == "incomplete" -> AiStepOutcome.INCOMPLETE
             status != "completed" -> AiStepOutcome.FAILED
             outputItems.any { it.isMessage() && it.asMessage().content().any { part -> part.isRefusal() } } -> AiStepOutcome.REFUSED
@@ -383,7 +388,24 @@ internal class OpenAiResponsesMessageMapper(
             outputItems.any { it.isCompaction() } && outputItems.none { it.isMessage() } -> AiStepOutcome.CONTINUE
             else -> AiStepOutcome.COMPLETE
         }
-        val messages = outputItems.mapNotNull { item ->
+        val outcome = OptionalAssistantFinalResponse.classify(
+            responseFormat,
+            providerOutcome,
+            finalTexts = {
+                outputItems.filter { it.isMessage() }.map { it.asMessage() }
+                    .filter { providerOutcome != AiStepOutcome.COMPLETE || it.phase().getOrNull()?.asString() != "commentary" }
+                    .flatMap { it.content().filter { part -> part.isOutputText() }.map { part -> part.asOutputText().text() } }
+            },
+            hasOtherOutput = {
+                outputItems.any { item ->
+                    !item.isReasoning() && !item.isCompaction() && (!item.isMessage() ||
+                        item.asMessage().phase().getOrNull()?.asString() == "commentary" ||
+                        item.asMessage().content().any { !it.isOutputText() || it.asOutputText().annotations().isNotEmpty() })
+                }
+            },
+        )
+        // A native checkpoint still changes the retained prefix, even without a chat reply.
+        val messages = outputItems.filter { outcome != AiStepOutcome.SILENT || it.isCompaction() }.mapNotNull { item ->
             val mapped = when {
                 item.isMessage() -> item.asMessage().toAssistantMessage(assistantResponseFormat, outcome != AiStepOutcome.COMPLETE)
                 item.isFunctionCall() -> if (outcome == AiStepOutcome.TOOL_CALLS) item.asFunctionCall().toAssistantMessage() else null
