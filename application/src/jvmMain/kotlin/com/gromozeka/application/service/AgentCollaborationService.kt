@@ -348,6 +348,7 @@ class AgentCollaborationService(
         endpoint: AgentAddress,
         actor: User.Id,
         rootMessageId: Conversation.Message.Id,
+        peerResultMessageIds: List<Conversation.Message.Id> = emptyList(),
     ): Boolean {
         val delivery = repository.findDelivery(rootMessageId.value) ?: return false
         if (delivery.target.address != endpoint || delivery.actorUserId != actor ||
@@ -356,12 +357,12 @@ class AgentCollaborationService(
 
         val requests = context(endpoint, actor)
         if (requests.any { it.isOpen }) return false
-        return when (delivery.kind) {
-            AgentDelivery.Kind.ACTIVATION -> true
-            AgentDelivery.Kind.REQUEST, AgentDelivery.Kind.RESULT -> requests.any {
-                it.id == delivery.requestId && it.state == AgentRequest.State.COMPLETED
-            }
-            AgentDelivery.Kind.MESSAGE -> false
+        val successfulRequests = requests.filter { it.state == AgentRequest.State.COMPLETED }.mapTo(mutableSetOf()) { it.id }
+        if (delivery.kind != AgentDelivery.Kind.ACTIVATION && delivery.requestId !in successfulRequests) return false
+        return peerResultMessageIds.all { messageId ->
+            val result = repository.findDelivery(messageId.value) ?: return@all false
+            result.kind == AgentDelivery.Kind.RESULT && result.target.address == endpoint && result.actorUserId == actor &&
+                result.state != AgentDelivery.State.BLOCKED && result.requestId in successfulRequests
         }
     }
 

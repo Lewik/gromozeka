@@ -5,6 +5,8 @@ import com.gromozeka.domain.model.putSyntheticMessageMetadata
 import com.gromozeka.domain.model.syntheticKind
 
 import com.gromozeka.domain.model.AgentAddress
+import com.gromozeka.domain.model.AgentDelivery
+import com.gromozeka.domain.model.COLLABORATION_MESSAGE_KIND
 import com.gromozeka.domain.model.AgentResponseDecision
 import com.gromozeka.domain.model.AgentResponseDraft
 import com.gromozeka.domain.model.ai.AiModelConfiguration
@@ -872,16 +874,21 @@ class ConversationEngineService(
         val actor = task.actorUserId ?: return false
         val rootIndex = messages.indexOfFirst { it.id == payload.rootUserMessageId }
         if (rootIndex == -1 || messages[rootIndex].author !is Conversation.Message.Author.Agent) return false
-        // The root alone is insufficient: steering can add a human request to a peer-initiated turn.
-        if (messages.drop(rootIndex + 1).any { message ->
-                message.error != null || message.content.any {
-                    it is ContentItem.VisualInteraction || it is ContentItem.ToolResult && it.isError ||
-                        it is ContentItem.UserMessage && message.author !is Conversation.Message.Author.Agent
-                }
+        // New input can require a reply even when the root activation did not.
+        val followingMessages = messages.drop(rootIndex + 1)
+        if (followingMessages.any { message ->
+                message.author is Conversation.Message.Author.User || message.error != null ||
+                    message.content.any {
+                        it is ContentItem.VisualInteraction || it is ContentItem.ToolResult && it.isError ||
+                            it is ContentItem.UserMessage && message.author !is Conversation.Message.Author.Agent
+                    }
             }
         ) return false
+        val peerResultMessageIds = followingMessages.filter {
+            it.providerMetadata[COLLABORATION_MESSAGE_KIND] == JsonPrimitive(AgentDelivery.Kind.RESULT.name)
+        }.map { it.id }
         return collaboration.allowsSilentCompletion(
-            AgentAddress(task.conversationId, payload.agentDefinitionId), actor, payload.rootUserMessageId,
+            AgentAddress(task.conversationId, payload.agentDefinitionId), actor, payload.rootUserMessageId, peerResultMessageIds,
         )
     }
 
