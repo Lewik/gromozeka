@@ -8,6 +8,7 @@ import com.gromozeka.domain.model.memory.semantic.AssertionRepository
 import com.gromozeka.domain.model.memory.semantic.AssertionSearchRepository
 import com.gromozeka.domain.model.memory.semantic.Entity
 import com.gromozeka.domain.model.memory.semantic.Frame
+import com.gromozeka.domain.model.memory.semantic.FrameDefinition
 import com.gromozeka.domain.model.memory.semantic.Source
 import kotlinx.serialization.json.*
 
@@ -111,6 +112,14 @@ private fun assertionListJson(
 }
 
 private fun Assertion.Evidence.toToolJson() = buildJsonObject {
+    putQuote(this@toToolJson)
+    put("frame", frame.toToolJson())
+    put("definition", definition.toToolJson())
+}
+
+internal fun Assertion.Evidence.toQuoteToolJson() = buildJsonObject { putQuote(this@toQuoteToolJson) }
+
+private fun JsonObjectBuilder.putQuote(evidence: Assertion.Evidence) = with(evidence) {
     put("quote", quote)
     putJsonObject("assertion") {
         put("id", assertion.id.value)
@@ -127,27 +136,25 @@ private fun Assertion.Evidence.toToolJson() = buildJsonObject {
             put("external_id", locator.externalId)
         } }
     }
-    putJsonObject("frame") {
-        put("id", frame.id.value)
-        put("definition_id", frame.definitionId.value)
-        put("created_in_revision", frame.createdInRevision)
-        putJsonObject("role_values") {
-            frame.roleValues.forEach { (role, values) -> put(role.value, JsonArray(values.map(Frame.RoleValue::toToolJson))) }
-        }
-    }
-    putJsonObject("definition") {
-        put("id", definition.id.value)
-        put("name", definition.name)
-        put("description", definition.description)
-        put("created_in_revision", definition.createdInRevision)
-        putJsonObject("roles") { definition.roles.values.forEach { put(it.id.value, it.description) } }
-    }
 }
 
-private fun Frame.RoleValue.toToolJson(): JsonElement = when (this) {
-    is Frame.RoleValue.EntityReference -> JsonPrimitive(entityId.value)
-    is Frame.RoleValue.Text -> buildJsonObject { put("text", value) }
-    is Frame.RoleValue.Integer -> buildJsonObject { put("integer", value) }
+internal fun Frame.toToolJson() = buildJsonObject {
+    put("id", id.value)
+    put("definition_id", definitionId.value)
+    put("created_in_revision", createdInRevision)
+    put("role_values", roleValues.toRoleValuesToolJson())
+}
+
+internal fun FrameDefinition.toToolJson() = buildJsonObject {
+    put("id", id.value)
+    put("name", name)
+    put("description", description)
+    put("created_in_revision", createdInRevision)
+    putJsonObject("roles") { roles.values.forEach { put(it.id.value, it.description) } }
+}
+
+internal fun Map<FrameDefinition.Role.Id, List<Frame.RoleValue>>.toRoleValuesToolJson() = buildJsonObject {
+    forEach { (role, values) -> put(role.value, JsonArray(values.map(Frame.RoleValue::toToolJson))) }
 }
 
 private fun Source.Anchor.toToolJson() = buildJsonObject {

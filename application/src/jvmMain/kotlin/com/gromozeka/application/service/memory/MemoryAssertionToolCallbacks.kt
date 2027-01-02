@@ -50,10 +50,10 @@ class MemoryAssertionChangeToolCallback(private val assertions: AssertionApplica
                 put("type", "string")
                 put("enum", JsonArray(listOf(JsonPrimitive("revise"), JsonPrimitive("retract"))))
             }
-            put("replacement", objectSchema("source", "anchor", "frame", description = "Required for revise; omit for retract.") {
+            put("replacement", semanticMemoryObjectSchema("source", "anchor", "frame", description = "Required for revise; omit for retract.") {
                 assertionRecordingFields()
             })
-            put("evidence", objectSchema("source", "anchor", description = "Optional evidence for retract; omit for revise.") {
+            put("evidence", semanticMemoryObjectSchema("source", "anchor", description = "Optional evidence for retract; omit for revise.") {
                 assertionExcerptFields()
             })
         },
@@ -225,26 +225,11 @@ private data class NewFrameInput(
             val roles = schema.roles.map { (key, description) -> FrameDefinition.Role(FrameDefinition.Role.Id(key), description) }
             AssertionRepository.DefinitionInput.New(schema.name, schema.description, roles.associateBy(FrameDefinition.Role::id))
         }
-        val roles = roleValues.map { (role, values) -> FrameDefinition.Role.Id(role) to values.map(JsonElement::toFrameRoleValue) }
+        val roles = roleValues.map { (role, values) ->
+            FrameDefinition.Role.Id(role) to values.map { it.toFrameRoleValue("frame.role_values") }
+        }
         return AssertionRepository.FrameInput.New(input, roles.toMap())
     }
-}
-
-private fun JsonElement.toFrameRoleValue(): Frame.RoleValue {
-    if (this is JsonPrimitive && isString) return Frame.RoleValue.EntityReference(Entity.Id(content))
-    if (this is JsonObject && size == 1) {
-        this["text"]?.let { value ->
-            val text = (value as? JsonPrimitive)?.takeIf { it.isString }?.content
-                ?: invalidMemoryToolInput("frame.role_values.text", "expected a string")
-            return Frame.RoleValue.Text(text)
-        }
-        this["integer"]?.let { value ->
-            val integer = (value as? JsonPrimitive)?.takeUnless { it.isString }?.content?.toBigDecimalOrNull()
-            val exact = try { integer?.longValueExact() } catch (_: ArithmeticException) { null }
-            return Frame.RoleValue.Integer(exact ?: invalidMemoryToolInput("frame.role_values.integer", "expected a signed 64-bit integer"))
-        }
-    }
-    invalidMemoryToolInput("frame.role_values", "expected an Entity ID string, a text literal, or an integer literal")
 }
 
 @Serializable
@@ -260,24 +245,16 @@ private fun JsonObjectBuilder.assertionRecordingFields() {
     put("frame", alternatives(referenceSchema("Frame"), frameSchema))
 }
 
-private fun objectSchema(vararg required: String, description: String? = null, fields: JsonObjectBuilder.() -> Unit) = buildJsonObject {
-    put("type", "object")
-    description?.let { put("description", it) }
-    put("additionalProperties", false)
-    put("required", JsonArray(required.map(::JsonPrimitive)))
-    putJsonObject("properties", fields)
-}
-
 private fun alternatives(vararg alternatives: JsonObject) = buildJsonObject {
     put("type", "object")
     put("oneOf", JsonArray(alternatives.toList()))
 }
 
-private fun referenceSchema(record: String) = objectSchema("id") {
+private fun referenceSchema(record: String) = semanticMemoryObjectSchema("id") {
     put("id", semanticMemoryStringSchema(MEMORY_RECORD_ID_MAX_LENGTH, "Existing $record ID in this project bank."))
 }
 
-private val cursorSchema = objectSchema("project_id", "entity_id", "revision", "after_revision", "after_assertion_id",
+private val cursorSchema = semanticMemoryObjectSchema("project_id", "entity_id", "revision", "after_revision", "after_assertion_id",
     description = "Copy next_cursor from the preceding page. Keep the same entity_id; do not specify revision or known_at.",
 ) {
     put("project_id", semanticMemoryStringSchema(MEMORY_RECORD_ID_MAX_LENGTH, "Project from the preceding page."))
@@ -287,9 +264,9 @@ private val cursorSchema = objectSchema("project_id", "entity_id", "revision", "
     put("after_assertion_id", semanticMemoryStringSchema(MEMORY_RECORD_ID_MAX_LENGTH, "Last Assertion from the preceding page."))
 }
 
-private val sourceSchema = objectSchema("content") {
+private val sourceSchema = semanticMemoryObjectSchema("content") {
     put("content", semanticMemoryStringSchema(Source.MAX_CONTENT_LENGTH, "Original Source text, stored without rewriting."))
-    put("locator", objectSchema("kind", "external_id") {
+    put("locator", semanticMemoryObjectSchema("kind", "external_id") {
         put("kind", semanticMemoryStringSchema(Source.Locator.MAX_KIND_LENGTH, "Kind of source, such as document."))
         put("external_id", semanticMemoryStringSchema(Source.Locator.MAX_EXTERNAL_ID_LENGTH, "Reference in the original system."))
     })
@@ -300,11 +277,11 @@ private val sourceSchema = objectSchema("content") {
     }
 }
 
-private val quoteSchema = objectSchema("quote") {
+private val quoteSchema = semanticMemoryObjectSchema("quote") {
     put("quote", semanticMemoryStringSchema(Source.Anchor.MAX_QUOTE_LENGTH, "Exact excerpt appearing once in the Source."))
 }
 
-private val rangeSchema = objectSchema("start_offset", "end_offset") {
+private val rangeSchema = semanticMemoryObjectSchema("start_offset", "end_offset") {
     putJsonObject("start_offset") {
         put("type", "integer"); put("minimum", 0); put("description", "Zero-based inclusive UTF-16 offset.")
     }
@@ -321,27 +298,13 @@ private fun rolesSchema(values: JsonObject) = buildJsonObject {
     put("additionalProperties", values)
 }
 
-private val definitionSchema = objectSchema("name", "description", "roles") {
+private val definitionSchema = semanticMemoryObjectSchema("name", "description", "roles") {
     putJsonObject("name") { put("type", "string"); put("pattern", FrameDefinition.NAME_PATTERN) }
     put("description", semanticMemoryStringSchema(FrameDefinition.MAX_DESCRIPTION_LENGTH, "Source-independent meaning of the Frame."))
     put("roles", rolesSchema(semanticMemoryStringSchema(FrameDefinition.MAX_DESCRIPTION_LENGTH, "Meaning of this role.")))
 }
 
-private val frameRoleValueSchema = buildJsonObject {
-    putJsonArray("oneOf") {
-        add(semanticMemoryEntityIdSchema)
-        add(objectSchema("text", description = "Literal text, not an Entity reference.") {
-            put("text", semanticMemoryStringSchema(Frame.RoleValue.Text.MAX_CODE_POINTS, "Text stored as provided."))
-        })
-        add(objectSchema("integer", description = "Literal signed 64-bit integer.") {
-            putJsonObject("integer") {
-                put("type", "integer")
-            }
-        })
-    }
-}
-
-private val frameSchema = objectSchema("definition", "role_values") {
+private val frameSchema = semanticMemoryObjectSchema("definition", "role_values") {
     put("definition", alternatives(referenceSchema("FrameDefinition"), definitionSchema))
     put("role_values", rolesSchema(buildJsonObject {
         put("type", "array")

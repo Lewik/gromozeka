@@ -29,6 +29,7 @@ class PostgresSemanticMemoryStoreTest {
         const val FRAME_FINGERPRINTS_MIGRATION = "V122__semantic_memory_frame_content_fingerprints.sql"
         const val ASSERTION_SEARCH_MIGRATION = "V123__semantic_memory_assertion_search.sql"
         const val SYNCHRONOUS_SEARCH_MIGRATION = "V124__synchronous_assertion_search.sql"
+        const val EXACT_FRAME_READ_MIGRATION = "V125__semantic_memory_exact_frame_read.sql"
     }
 
     private val project = MemoryNamespace("project:atlas")
@@ -973,6 +974,42 @@ class PostgresSemanticMemoryStoreTest {
         frame = AssertionRepository.FrameInput.Existing(frameId),
     )
 
+    @Test
+    fun `exact Frame reads use existing data without reading Source rows unless requested`() = withDatabase(includeFrameRead = false) { source ->
+        val store = PostgresSemanticMemoryStore(source)
+        val tool = Entity.Id("entity:postgres")
+        store.create(project, atlas, "Atlas", emptySet(), actor)
+        store.create(project, tool, "PostgreSQL", emptySet(), actor)
+        val write = store.recordFixture(project, recording(tool), actor)
+        val head = write.snapshot
+        applyMemoryMigrations(source, EXACT_FRAME_READ_MIGRATION)
+
+        val inspectedSql = mutableListOf<String>()
+        val inspected = object : DataSource by source {
+            override fun getConnection(): Connection {
+                val connection = source.connection
+                return object : Connection by connection {
+                    override fun prepareStatement(sql: String): PreparedStatement {
+                        inspectedSql += sql
+                        return connection.prepareStatement(sql)
+                    }
+                }
+            }
+        }
+        val migrated = PostgresSemanticMemoryStore(inspected)
+        val selection = MemorySnapshot.Selection(revision = head.revision)
+        val exact = FrameReadRepository.Exact(filters = listOf(FrameReadRepository.RoleFilter(EntityReference(atlas))))
+        val expected = FrameReadRepository.Result(head, listOf(FrameReadRepository.Entry(write.evidence.frame, write.evidence.definition)))
+        val ids = listOf(write.evidence.frame.id)
+        assertEquals(expected, migrated.searchFrames(project, selection, exact, 4, null))
+        assertEquals(expected, migrated.getFrames(project, selection, ids, includeQuotes = false))
+        assertTrue(inspectedSql.none { "semantic_memory_sources" in it })
+        val withQuotes = migrated.getFrames(project, selection, ids, includeQuotes = true)
+        assertEquals(listOf(write.evidence), withQuotes.frames.single().quotes?.evidence)
+        assertTrue(inspectedSql.any { "semantic_memory_sources" in it })
+        assertEquals(listOf(write.evidence), migrated.searchAssertions(project, model, unitVector).assertions)
+    }
+
     private suspend fun PostgresSemanticMemoryStore.recordFixture(
         namespace: MemoryNamespace, input: AssertionRepository.Recording, actor: MemoryRevision.Actor,
     ) = record(namespace, input, actor, fixtureEmbedder)
@@ -1021,6 +1058,7 @@ class PostgresSemanticMemoryStoreTest {
     private fun withDatabase(
         includeRoleLiterals: Boolean = true,
         includeAssertionSearch: Boolean = includeRoleLiterals,
+        includeFrameRead: Boolean = includeAssertionSearch,
         block: suspend (PGSimpleDataSource) -> Unit,
     ) = runBlocking<Unit> {
         val schema = "semantic_memory_${UUID.randomUUID().toString().replace("-", "")}"
@@ -1037,6 +1075,7 @@ class PostgresSemanticMemoryStoreTest {
             )
             if (includeRoleLiterals) applyMemoryMigrations(source, ROLE_LITERALS_MIGRATION, FRAME_FINGERPRINTS_MIGRATION)
             if (includeAssertionSearch) applyMemoryMigrations(source, ASSERTION_SEARCH_MIGRATION, SYNCHRONOUS_SEARCH_MIGRATION)
+            if (includeFrameRead) applyMemoryMigrations(source, EXACT_FRAME_READ_MIGRATION)
             block(source)
         } finally {
             admin.connection.use { connection -> connection.createStatement().use { it.execute("DROP SCHEMA $schema CASCADE") } }

@@ -27,6 +27,7 @@ val semanticMemoryToolNames = setOf(
     MEMORY_ENTITY_CREATE_TOOL_NAME, MEMORY_ENTITY_GET_TOOL_NAME, MEMORY_ENTITY_SEARCH_TOOL_NAME, MEMORY_ENTITY_RENAME_TOOL_NAME,
     MEMORY_ASSERTION_RECORD_TOOL_NAME, MEMORY_ASSERTION_CHANGE_TOOL_NAME, MEMORY_ASSERTION_LIST_TOOL_NAME,
     MEMORY_ASSERTION_SEARCH_TOOL_NAME, MEMORY_ASSERTION_REINDEX_TOOL_NAME,
+    MEMORY_FRAME_SEARCH_TOOL_NAME, MEMORY_FRAME_GET_TOOL_NAME,
     MEMORY_REVISION_UNDO_TOOL_NAME,
 )
 
@@ -73,6 +74,14 @@ internal fun semanticMemoryStringSchema(maxLength: Int, description: String) = b
     put("minLength", 1)
     put("maxLength", maxLength)
     put("description", description)
+}
+
+internal fun semanticMemoryObjectSchema(vararg required: String, description: String? = null, fields: JsonObjectBuilder.() -> Unit) = buildJsonObject {
+    put("type", "object")
+    description?.let { put("description", it) }
+    put("additionalProperties", false)
+    put("required", JsonArray(required.map(::JsonPrimitive)))
+    putJsonObject("properties", fields)
 }
 
 internal fun semanticMemoryToolSchema(required: List<String>, snapshot: Boolean = false, fields: JsonObjectBuilder.() -> Unit): String =

@@ -71,6 +71,8 @@ class ProjectAgentSkillTemplatesTest {
                 assertTrue(seeded.values.all { it.materializationPlan.policy == AgentSkill.MaterializationPlan.Policy.NOT_REQUIRED })
                 assertTrue(seeded.values.all { it.materializationPlan.analyzedByModelConfigurationId == null })
                 assertTrue(seeded.getValue("memory-read").instructions.contains("memory_assertion_list"))
+                assertTrue(seeded.getValue("memory-read").instructions.contains("memory_frame_search"))
+                assertTrue(seeded.getValue("memory-read").instructions.contains("include_quotes"))
                 assertTrue(seeded.getValue("memory-write").instructions.contains("memory_assertion_change"))
                 val read = seeded.getValue("memory-read")
                 val edited = import.importDirectoryPackage(
