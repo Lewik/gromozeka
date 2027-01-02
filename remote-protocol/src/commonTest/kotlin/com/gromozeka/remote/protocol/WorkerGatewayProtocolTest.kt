@@ -14,8 +14,8 @@ import kotlin.test.assertEquals
 
 class WorkerGatewayProtocolTest {
     @Test
-    fun `Worker Gateway protocol advances for thread-bound agent invocation serialization`() {
-        assertEquals(44, WORKER_GATEWAY_PROTOCOL_VERSION)
+    fun `Worker Gateway protocol advances for typed embedding failures`() {
+        assertEquals(45, WORKER_GATEWAY_PROTOCOL_VERSION)
     }
 
     @Test

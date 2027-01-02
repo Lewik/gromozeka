@@ -50,6 +50,10 @@ data class MemorySnapshot(val namespace: MemoryNamespace, val revision: Long) {
 }
 
 fun interface MemoryRevisionUndoRepository {
-    /** Permanently remove the latest live revision only if it still matches [expected]. */
-    suspend fun undo(expected: MemorySnapshot, actor: MemoryRevision.Actor): MemoryRevision.UndoResult
+    /** Permanently remove the latest live revision if it matches [expected]. Reindex any reopened Assertion atomically. */
+    suspend fun undo(
+        expected: MemorySnapshot,
+        actor: MemoryRevision.Actor,
+        embedder: AssertionSearchRepository.QuoteEmbedder,
+    ): MemoryRevision.UndoResult
 }

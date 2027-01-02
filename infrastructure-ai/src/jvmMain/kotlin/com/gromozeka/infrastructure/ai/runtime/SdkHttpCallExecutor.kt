@@ -57,6 +57,7 @@ internal class SdkHttpCallExecutor<C>(
         timeoutSeconds: Int?,
         admission: AiCallAdmission,
         modelConfiguration: AiModelConfiguration? = null,
+        failureMapper: ((SdkInferenceClient<C>, AiCallFailure, Throwable, Long) -> AiCallFailure)? = null,
         clientFactory: suspend (deadlineNanos: Long) -> SdkInferenceClient<C>,
     ) : this(
         connection = connection,
@@ -64,7 +65,7 @@ internal class SdkHttpCallExecutor<C>(
         maxAttempts = SdkHttpSupport.settings(connection).maxAttempts,
         admission = admission,
         modelConfiguration = modelConfiguration,
-        failureMapper = null,
+        failureMapper = failureMapper,
         clientFactory = clientFactory,
     )
 

@@ -147,7 +147,11 @@ object AiRequestResponseGatewayCodec {
         )
 
     fun decodeEmbeddingResponse(payload: ByteArray): AiEmbeddingResponse =
-        decodePayload<AiRequestResponsePayload.Embed>(payload).response.toRuntime()
+        when (val decoded = json.decodeFromString(AiRequestResponsePayload.serializer(), payload.decodeToString())) {
+            is AiRequestResponsePayload.Embed -> decoded.response.toRuntime()
+            is AiRequestResponsePayload.CallFailure -> throw AiCallException(decoded.failure)
+            else -> error("Worker Gateway AI response payload type mismatch: expected embedding result")
+        }
 
     fun encodeTranscriptionRequest(
         target: SpeechTranscriptionTarget,
@@ -225,12 +229,10 @@ object AiRequestResponseGatewayCodec {
                 executeCall(handler, operation.runtime, operation.workspaceRootPath, request)
             }
 
-            is AiRequestResponseOperation.Embed -> AiRequestResponsePayload.Embed(
-                handler.embed(
-                    runtime = operation.runtime,
-                    request = operation.request.toRuntime(),
-                ).toWire()
-            )
+            is AiRequestResponseOperation.Embed -> {
+                try { AiRequestResponsePayload.Embed(handler.embed(operation.runtime, operation.request.toRuntime()).toWire()) }
+                catch (error: AiCallException) { AiRequestResponsePayload.CallFailure(error.failure) }
+            }
 
             is AiRequestResponseOperation.Transcribe -> AiRequestResponsePayload.Transcribe(
                 handler.transcribe(

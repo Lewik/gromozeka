@@ -4,6 +4,7 @@ import com.gromozeka.application.service.ConversationArtifactApplicationService
 import com.gromozeka.application.service.memory.MEMORY_ASSERTION_CHANGE_TOOL_NAME
 import com.gromozeka.application.service.memory.MEMORY_ASSERTION_LIST_TOOL_NAME
 import com.gromozeka.application.service.memory.MEMORY_ASSERTION_RECORD_TOOL_NAME
+import com.gromozeka.application.service.memory.MEMORY_ASSERTION_REINDEX_TOOL_NAME
 import com.gromozeka.application.service.memory.MEMORY_ASSERTION_SEARCH_TOOL_NAME
 import com.gromozeka.application.service.memory.MEMORY_ENTITY_CREATE_TOOL_NAME
 import com.gromozeka.application.service.memory.MEMORY_ENTITY_GET_TOOL_NAME
@@ -15,32 +16,66 @@ import com.gromozeka.domain.model.Conversation.Message.ContentItem
 import com.gromozeka.domain.model.Project
 import com.gromozeka.domain.model.Settings
 import com.gromozeka.domain.model.User
+import com.gromozeka.domain.model.ai.AiCallException
+import com.gromozeka.domain.model.ai.AiCallFailure
 import com.gromozeka.domain.model.ai.AiCatalog
 import com.gromozeka.domain.model.ai.AiConnection
+import com.gromozeka.domain.model.ai.AiExecutionTarget
 import com.gromozeka.domain.model.ai.AiRuntimeAssignment
 import com.gromozeka.domain.model.ai.resolveEmbeddingDimensions
 import com.gromozeka.domain.model.memory.MemoryNamespace
 import com.gromozeka.domain.model.memory.semantic.AssertionRepository
-import com.gromozeka.domain.model.memory.semantic.AssertionSearchRepository
 import com.gromozeka.domain.model.memory.semantic.Entity
 import com.gromozeka.domain.model.memory.semantic.MemorySnapshot
 import com.gromozeka.domain.model.safeToolOutputText
 import com.gromozeka.domain.repository.NamedSecretRepository
 import com.gromozeka.domain.repository.ProjectRepository
+import com.gromozeka.domain.service.AiConfigurationService
 import com.gromozeka.domain.service.AiEmbeddingRequest
 import com.gromozeka.domain.service.AiEmbeddingResponse
 import com.gromozeka.domain.service.AiEmbeddingVector
+import com.gromozeka.domain.service.AiRequestResponseExecutionHandler
 import com.gromozeka.domain.service.AuthenticationService
 import com.gromozeka.domain.service.DirectAiEmbeddingProvider
 import com.gromozeka.domain.service.ConversationDomainService
+import com.gromozeka.domain.service.ConversationRuntimeCapability
+import com.gromozeka.domain.service.ConversationRuntimeWorkerId
+import com.gromozeka.domain.service.ConversationRuntimeWorkerIdentity
+import com.gromozeka.domain.service.ConversationRuntimeWorkerRegistration
+import com.gromozeka.domain.service.ConversationRuntimeWorkerRegistry
+import com.gromozeka.domain.service.ConversationRuntimeWorkerSessionId
 import com.gromozeka.domain.service.FirstUserBootstrapToken
 import com.gromozeka.domain.service.ProjectAccessService
 import com.gromozeka.domain.service.ResolvedAiRuntime
+import com.gromozeka.domain.service.WorkerEnvironmentProfile
+import com.gromozeka.domain.service.WorkerNativeShell
+import com.gromozeka.domain.service.WorkerOperatingSystem
+import com.gromozeka.remote.protocol.AiRequestResponseGatewayCodec
+import com.gromozeka.remote.protocol.WorkerGatewayMessage
+import com.gromozeka.remote.protocol.WorkerGatewayOperation
 import com.gromozeka.server.testsupport.app.ServerTestHarness
+import com.gromozeka.worker.runtime.KtorWorkerGatewayTransport
+import com.gromozeka.worker.runtime.SnapshotWorkerRequestJournal
+import com.gromozeka.worker.runtime.WorkerGatewayOutbound
+import com.gromozeka.worker.runtime.WorkerGatewayRuntime
+import com.gromozeka.worker.runtime.WorkerRequestHandler
+import com.gromozeka.worker.runtime.WorkerRequestSnapshotStore
+import io.ktor.client.plugins.websocket.WebSockets as ClientWebSockets
+import io.ktor.http.HttpHeaders
+import io.ktor.server.application.install
+import io.ktor.server.routing.routing
+import io.ktor.server.testing.testApplication
+import io.ktor.server.websocket.WebSockets as ServerWebSockets
+import io.ktor.server.websocket.webSocket
 import java.sql.DriverManager
 import java.util.UUID
 import kotlin.test.*
+import kotlin.time.Clock
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.*
@@ -635,33 +670,32 @@ class PostgresSemanticMemoryMcpTest {
     }
 
     @Test
-    fun `MCP Assertion search is disabled without a manual memory model assignment`() = withGateway { api, _, _ ->
+    fun `MCP requires a manual memory model for embedding without blocking exact reads`() = withGateway(enableManualEmbeddings = false) { api, context, _ ->
+        val atlas = api.createEntity("Atlas")
+        val postgres = api.createEntity("PostgreSQL")
         val response = api.rawCall(MEMORY_ASSERTION_SEARCH_TOOL_NAME, """{"query":"parallel writes"}""")
         assertNull(response["result"])
         assertNotNull(response["error"]?.jsonObject)
+        val failure = api.call(MEMORY_ASSERTION_RECORD_TOOL_NAME, api.recordInput(atlas, postgres, "A synthetic quote."))
+        assertTrue(failure.getValue("isError").jsonPrimitive.boolean)
+        assertContains(failure.toString(), "Configure an enabled embedding model")
+        assertEquals(JsonPrimitive(2), api.page(atlas).body["revision"])
+        assertTrue(api.list(atlas).isEmpty())
+        assertTrue(context.getBean(SearchFixtureEmbeddingProvider::class.java).inputs.isEmpty())
     }
 
     @Test
-    fun `MCP Assertion search reads the background index and returns exact evidence on one revision`() = withGateway(
-        additionalSources = listOf(AssertionSearchTestConfiguration::class.java),
-        aiCatalogTransform = ::withManualSearchEmbeddings,
-        cassetteMode = "off",
-    ) { api, context, _ ->
+    fun `MCP Assertion search sees the quote immediately on its publication revision`() = withGateway { api, context, _ ->
         val atlas = api.createEntity("Atlas")
         val postgres = api.createEntity("PostgreSQL")
-        val quote = "Atlas uses PostgreSQL for parallel writes."
-        val recorded = api.recordSource(atlas, postgres, quote)
-        val store = context.getBean(AssertionSearchRepository::class.java)
+        val quote = longQuoteEndingWith("Atlas uses PostgreSQL for parallel writes.")
         val provider = context.getBean(SearchFixtureEmbeddingProvider::class.java)
-        val namespace = MemoryNamespace.forProject(api.project)
-        withTimeout(20_000) {
-            while (!provider.probeIndex(store, namespace).indexComplete) delay(80)
-        }
+        val recorded = api.recordSource(atlas, postgres, quote)
+        assertEquals(listOf(quote), provider.inputs.toList())
         val result = api.success(MEMORY_ASSERTION_SEARCH_TOOL_NAME, """{"query":"parallel writes"}""")
         assertEquals(recorded["revision"], result["revision"])
         assertEquals(JsonPrimitive(true), result["index_complete"])
         assertEquals(listOf(recorded.getValue("evidence")), result.getValue("matches").jsonArray.toList())
-        assertEquals(listOf(quote, "parallel writes"), provider.inputs.toList())
         val missingProject = api.rawCall(MEMORY_ASSERTION_SEARCH_TOOL_NAME,
             """{"query":"parallel writes"}""", includeProjectContext = false)
         assertTrue(missingProject["error"] != null ||
@@ -669,15 +703,224 @@ class PostgresSemanticMemoryMcpTest {
         assertEquals(listOf(quote, "parallel writes"), provider.inputs.toList())
     }
 
-    private fun withManualSearchEmbeddings(catalog: AiCatalog): AiCatalog {
+    @Test
+    fun `MCP embedding failure publishes no Assertion or correction and does not block withdrawal`() = withGateway { api, context, _ ->
+        val atlas = api.createEntity("Atlas")
+        val postgres = api.createEntity("PostgreSQL")
+        val provider = context.getBean(SearchFixtureEmbeddingProvider::class.java)
+        val original = longQuoteEndingWith("Atlas uses PostgreSQL for reporting.")
+        provider.failure = tokenLimitRejection
+        val initialFailure = api.call(MEMORY_ASSERTION_RECORD_TOOL_NAME, api.recordInput(atlas, postgres, original))
+        assertTrue(initialFailure.getValue("isError").jsonPrimitive.boolean)
+        assertQuoteLengthAdvice(initialFailure)
+        assertEquals(JsonPrimitive(2), api.page(atlas).body["revision"])
+        assertTrue(api.list(atlas).isEmpty())
+        assertEquals(listOf(original), provider.inputs.toList(), "The failed operation must not enqueue a retry")
+
+        provider.failure = null
+        val recorded = api.recordSource(atlas, postgres, original)
+        val evidence = recorded.getValue("evidence").jsonObject
+        val id = evidence.record("assertion", "id")
+        val frameId = evidence.record("frame", "id")
+        provider.failure = AiCallFailure(AiCallFailure.Kind.HTTP_ERROR, AiCallFailure.Outcome.UNKNOWN,
+            attempts = 1, httpStatus = 503)
+        val newQuote = longQuoteEndingWith("Atlas uses PostgreSQL for imports.")
+        val replacement = api.recordInput(atlas, postgres, newQuote, frameId)
+        val rejected = api.call(MEMORY_ASSERTION_CHANGE_TOOL_NAME,
+            """{"assertion_id":$id,"action":"revise","replacement":$replacement}""")
+        assertTrue(rejected.getValue("isError").jsonPrimitive.boolean)
+        assertContains(rejected.toString(), "AI endpoint returned an HTTP error")
+        assertFalse(rejected.toString().contains("shorter exact excerpt"))
+        assertEquals(newQuote, provider.inputs.last())
+        assertEquals(recorded["revision"], api.page(atlas).body["revision"])
+        assertEquals(listOf(evidence), api.list(atlas))
+
+        val callsBeforeWithdrawal = provider.inputs.toList()
+        val retracted = api.success(MEMORY_ASSERTION_CHANGE_TOOL_NAME, """{"assertion_id":$id,"action":"retract"}""")
+        assertEquals(callsBeforeWithdrawal, provider.inputs.toList())
+        val undo = """{"expected_revision":${retracted.getValue("revision")}}"""
+        provider.failure = tokenLimitRejection
+        assertQuoteLengthAdvice(api.call(MEMORY_REVISION_UNDO_TOOL_NAME, undo))
+        assertEquals(original, provider.inputs.last())
+        assertEquals(retracted["revision"], api.page(atlas).body["revision"])
+        assertTrue(api.list(atlas).isEmpty())
+        provider.failure = null
+        val restored = api.success(MEMORY_REVISION_UNDO_TOOL_NAME, undo)
+        assertEquals(original, provider.inputs.last())
+        val result = api.success(MEMORY_ASSERTION_SEARCH_TOOL_NAME, """{"query":"reporting"}""")
+        assertEquals(restored["revision"], result["revision"])
+        assertEquals(JsonPrimitive(true), result["index_complete"])
+        assertEquals(listOf(evidence), result.getValue("matches").jsonArray.toList())
+    }
+
+    @Test
+    fun `MCP exposes quote length advice without publishing when a Worker rejects the embedding`() = withGateway(
+        enableWorkerEnrollment = true,
+    ) { api, context, owner ->
+        val atlas = api.createEntity("Atlas")
+        val postgres = api.createEntity("PostgreSQL")
+        val quote = longQuoteEndingWith("Atlas uses PostgreSQL for reporting.")
+        val received = CompletableDeferred<AiEmbeddingRequest>()
+        val handler = object : AiRequestResponseExecutionHandler by Mockito.mock(AiRequestResponseExecutionHandler::class.java) {
+            override suspend fun embed(runtime: ResolvedAiRuntime, request: AiEmbeddingRequest): AiEmbeddingResponse {
+                check(runtime.connection.executionTarget is AiExecutionTarget.Worker)
+                check(received.complete(request)) { "Expected one Worker embedding request" }
+                throw AiCallException(tokenLimitRejection)
+            }
+        }
+        withEmbeddingWorker(context, owner, handler) { workerId ->
+            val configuration = context.getBean(AiConfigurationService::class.java)
+            val baseline = configuration.snapshot
+            val selection = assertNotNull(baseline.catalog.runtimeSelectionFor(AiRuntimeAssignment.Purpose.MANUAL_MEMORY_EMBEDDINGS))
+            val runtime = assertNotNull(baseline.resolveRuntimeIfAvailable(selection))
+            val connection = assertIs<AiConnection.OpenAiApi>(runtime.connection).copy(executionTarget = AiExecutionTarget.Worker(workerId.value))
+            configuration.replaceCatalog(baseline.catalog.copy(connections = baseline.catalog.connections.map {
+                if (it.id == connection.id) connection else it
+            }), baseline.revision)
+
+            val response = api.call(MEMORY_ASSERTION_RECORD_TOOL_NAME, api.recordInput(atlas, postgres, quote))
+            assertTrue(received.isCompleted, "The embedding did not reach the Worker: $response")
+            val request = received.await()
+            assertEquals(listOf(quote), request.inputs)
+            assertFalse(request.useCache)
+            assertTrue(context.getBean(SearchFixtureEmbeddingProvider::class.java).inputs.isEmpty())
+            assertQuoteLengthAdvice(response)
+            assertEquals(JsonPrimitive(2), api.page(atlas).body["revision"])
+            assertTrue(api.list(atlas).isEmpty())
+        }
+    }
+
+    @Test
+    fun `MCP explicitly reindexes one project when its embedding model changes`() = withGateway { api, context, _ ->
+        val atlas = api.createEntity("Atlas")
+        val postgres = api.createEntity("PostgreSQL")
+        val quote = longQuoteEndingWith("Atlas uses PostgreSQL for reports.")
+        val recorded = api.recordSource(atlas, postgres, quote)
+        val provider = context.getBean(SearchFixtureEmbeddingProvider::class.java)
+        val configuration = context.getBean(AiConfigurationService::class.java)
+        val baseline = configuration.snapshot
+        val replacement = baseline.catalog.modelConfigurations.single { it.providerModelId == "text-embedding-3-small" }
+        val newModel = baseline.catalog.copy(runtimeAssignments = baseline.catalog.runtimeAssignments.map {
+            if (it.purpose == AiRuntimeAssignment.Purpose.MANUAL_MEMORY_EMBEDDINGS) {
+                it.copy(selection = it.selection.copy(modelConfigurationId = replacement.id))
+            } else it
+        })
+        configuration.replaceCatalog(newModel, baseline.revision)
+
+        val query = """{"query":"reports"}"""
+        val before = api.success(MEMORY_ASSERTION_SEARCH_TOOL_NAME, query)
+        assertEquals(JsonPrimitive(false), before["index_complete"])
+        assertTrue(before.getValue("matches").jsonArray.isEmpty())
+
+        provider.failure = tokenLimitRejection
+        assertQuoteLengthAdvice(api.call(MEMORY_ASSERTION_REINDEX_TOOL_NAME, "{}"))
+        assertEquals(quote, provider.inputs.last())
+        provider.failure = null
+        configuration.replaceCatalog(baseline.catalog, configuration.snapshot.revision)
+        val unchanged = api.success(MEMORY_ASSERTION_SEARCH_TOOL_NAME, query)
+        assertEquals(JsonPrimitive(true), unchanged["index_complete"])
+        assertEquals(recorded["revision"], unchanged["revision"])
+        assertEquals(listOf(recorded.getValue("evidence")), unchanged.getValue("matches").jsonArray.toList())
+        configuration.replaceCatalog(newModel, configuration.snapshot.revision)
+
+        val rebuilt = api.success(MEMORY_ASSERTION_REINDEX_TOOL_NAME, "{}")
+        assertEquals(JsonPrimitive(1), rebuilt["indexed"])
+        assertEquals(JsonPrimitive(true), rebuilt["index_complete"])
+        val after = api.success(MEMORY_ASSERTION_SEARCH_TOOL_NAME, query)
+        assertEquals(recorded["revision"], after["revision"])
+        assertEquals(listOf(recorded.getValue("evidence")), after.getValue("matches").jsonArray.toList())
+        assertEquals(listOf(quote, "reports", quote, "reports", quote, "reports"), provider.inputs.toList())
+        val complete = api.success(MEMORY_ASSERTION_REINDEX_TOOL_NAME, "{}")
+        assertEquals(JsonPrimitive(0), complete["indexed"])
+        assertEquals(JsonPrimitive(true), complete["index_complete"])
+        assertEquals(6, provider.inputs.size)
+    }
+
+    private fun withEmbeddingWorker(
+        context: ConfigurableApplicationContext,
+        owner: User.Id,
+        handler: AiRequestResponseExecutionHandler,
+        block: suspend (ConversationRuntimeWorkerId) -> Unit,
+    ) = testApplication {
+        val enrollment = context.getBean(WorkerEnrollmentService::class.java)
+        val bootstrap = enrollment.consume(enrollment.create(owner).token, "semantic-memory-worker")
+        val workerId = ConversationRuntimeWorkerId(bootstrap.workerId)
+        val identity = ConversationRuntimeWorkerIdentity(workerId, ConversationRuntimeWorkerSessionId("semantic-memory-session"))
+        val capabilities = setOf(ConversationRuntimeCapability.AI_REQUEST_RESPONSE)
+        val now = Clock.System.now()
+        val registration = ConversationRuntimeWorkerRegistration(
+            identity, capabilities, tools = emptyList(),
+            environmentProfile = WorkerEnvironmentProfile(
+                observedAt = now,
+                operatingSystem = WorkerOperatingSystem(WorkerOperatingSystem.Family.LINUX, "Linux", "test"),
+                architecture = "x86_64",
+                nativeShell = WorkerNativeShell(WorkerNativeShell.Kind.POSIX_SH, "/bin/sh"),
+                timezoneId = "UTC", localeTag = "en-US", logicalProcessorCount = 1,
+                totalMemoryBytes = null, availableExecutables = emptyList(),
+            ),
+            version = "test", startedAt = now, lastHeartbeatAt = now,
+        )
+        val auth = context.getBean(WorkerGatewayAuthenticationService::class.java)
+        val gateway = context.getBean(WorkerGatewayService::class.java)
+        val workers = context.getBean(ConversationRuntimeWorkerRegistry::class.java)
+        application {
+            install(ServerWebSockets)
+            routing {
+                webSocket("/worker/ws") {
+                    gateway.handle(KtorPeerSocket(this), checkNotNull(auth.authenticate(call.request.headers[HttpHeaders.Authorization])))
+                }
+            }
+        }
+        val client = createClient { install(ClientWebSockets) }
+        val worker = WorkerGatewayRuntime(
+            transport = KtorWorkerGatewayTransport(client, "/worker/ws", bootstrap.gatewayCredential),
+            journal = SnapshotWorkerRequestJournal(object : WorkerRequestSnapshotStore {
+                private var snapshot: String? = null
+                override suspend fun read(): String? = snapshot
+                override suspend fun write(snapshot: String) { this.snapshot = snapshot }
+            }),
+            registration = { registration },
+            outbound = WorkerGatewayOutbound(capabilities),
+            handler = WorkerRequestHandler { request ->
+                check(request.operation == WorkerGatewayOperation.AI_REQUEST_RESPONSE)
+                val payload = AiRequestResponseGatewayCodec.execute(request.payload, handler, workerId)
+                WorkerGatewayMessage.Response(request.id, WorkerGatewayMessage.Response.Status.SUCCEEDED, payload)
+            },
+            prepare = { WorkerGatewayMessage.Ready(emptyList()) },
+            updateCatalog = {},
+            onFailure = { error, _ -> throw error },
+        )
+        coroutineScope {
+            val job = launch { worker.run() }
+            try {
+                withTimeout(5_000) { while (workers.find(workerId)?.identity != identity) delay(10) }
+                block(workerId)
+            } finally {
+                job.cancelAndJoin()
+            }
+        }
+    }
+
+    private val tokenLimitRejection = AiCallFailure(AiCallFailure.Kind.INPUT_TOKEN_LIMIT, AiCallFailure.Outcome.REJECTED,
+        attempts = 1, httpStatus = 400)
+
+    private fun longQuoteEndingWith(fact: String): String = "界".repeat(3_000) + " " + fact
+
+    private fun assertQuoteLengthAdvice(result: JsonObject) {
+        assertTrue(result.getValue("isError").jsonPrimitive.boolean)
+        assertContains(result.toString(), "too long for the selected embedding model")
+        assertContains(result.toString(), "shorter exact excerpt that preserves the key fact and important qualifications")
+    }
+
+    private fun withFixtureEmbeddings(catalog: AiCatalog, enableManualEmbeddings: Boolean): AiCatalog {
         val enabled = ServerTestHarness.openAiSubscriptionCatalog(catalog, "gpt-5.5")
         val selection = requireNotNull(enabled.runtimeSelectionFor(AiRuntimeAssignment.Purpose.MEMORY_EMBEDDINGS))
+        val assignment = AiRuntimeAssignment(AiRuntimeAssignment.Purpose.MANUAL_MEMORY_EMBEDDINGS, selection)
         return enabled.copy(
             connections = enabled.connections.map { connection ->
                 if (connection is AiConnection.OpenAiApi) connection.copy(baseUrl = "http://127.0.0.1:1") else connection
             },
-            runtimeAssignments = enabled.runtimeAssignments +
-                AiRuntimeAssignment(AiRuntimeAssignment.Purpose.MANUAL_MEMORY_EMBEDDINGS, selection),
+            runtimeAssignments = if (enableManualEmbeddings) enabled.runtimeAssignments + assignment else enabled.runtimeAssignments,
         )
     }
 
@@ -690,25 +933,18 @@ class PostgresSemanticMemoryMcpTest {
 
     class SearchFixtureEmbeddingProvider : DirectAiEmbeddingProvider {
         val inputs = java.util.concurrent.CopyOnWriteArrayList<String>()
-        private val model = kotlinx.coroutines.CompletableDeferred<AssertionSearchRepository.Model>()
+        @Volatile var failure: AiCallFailure? = null
 
         override suspend fun embed(runtime: ResolvedAiRuntime, request: AiEmbeddingRequest): AiEmbeddingResponse {
             assertFalse(request.useCache)
             inputs.addAll(request.inputs)
+            failure?.let { throw AiCallException(it) }
             val configuration = runtime.modelConfiguration
             val dimensions = configuration.resolveEmbeddingDimensions(runtime.modelSpec)
-            model.complete(AssertionSearchRepository.Model(configuration.id.value, runtime.connection.id.value,
-                configuration.providerModelId, dimensions))
+            val vector = List(dimensions) { if (it == 0) 1f else 0f }
             return AiEmbeddingResponse(configuration.providerModelId, dimensions,
-                request.inputs.mapIndexed { index, _ -> AiEmbeddingVector(index, unitVector(dimensions)) })
+                request.inputs.mapIndexed { index, _ -> AiEmbeddingVector(index, vector) })
         }
-
-        suspend fun probeIndex(store: AssertionSearchRepository, namespace: MemoryNamespace): AssertionSearchRepository.Result {
-            val current = model.await()
-            return store.searchAssertions(namespace, current, unitVector(current.dimensions))
-        }
-
-        private fun unitVector(dimensions: Int): List<Float> = List(dimensions) { if (it == 0) 1f else 0f }
     }
 
     @TestConfiguration(proxyBeanMethods = false)
@@ -720,8 +956,8 @@ class PostgresSemanticMemoryMcpTest {
 
     private fun withGateway(
         additionalSources: List<Class<*>> = emptyList(),
-        aiCatalogTransform: (AiCatalog) -> AiCatalog = { it },
-        cassetteMode: String = "replay-only",
+        enableManualEmbeddings: Boolean = true,
+        enableWorkerEnrollment: Boolean = false,
         block: suspend (Caller, ConfigurableApplicationContext, User.Id) -> Unit,
     ) = runBlocking<Unit> {
         val url = requireNotNull(System.getenv("GROMOZEKA_POSTGRES_URL"))
@@ -730,16 +966,18 @@ class PostgresSemanticMemoryMcpTest {
         val schema = "semantic_mcp_${UUID.randomUUID().toString().replace("-", "")}"
         try {
             ServerTestHarness(settings = Settings(), subscriptionSession = null, aiCatalogTransform = { it },
-                additionalSources = additionalSources, systemProperties = mapOf(
+                additionalSources = listOf(AssertionSearchTestConfiguration::class.java) + additionalSources,
+                systemProperties = mapOf(
                 "gromozeka.postgres.jdbc-url" to url, "gromozeka.postgres.username" to username,
                 "gromozeka.postgres.password" to password, "gromozeka.postgres.schema" to schema,
-                "gromozeka.llm.cassette.mode" to cassetteMode,
+                "gromozeka.llm.cassette.mode" to "off",
+                "gromozeka.worker-enrollment.enabled" to enableWorkerEnrollment.toString(),
             )).use { harness ->
                 val context = harness.context
-                val configuration = context.getBean(com.gromozeka.domain.service.AiConfigurationService::class.java)
+                val configuration = context.getBean(AiConfigurationService::class.java)
                 val baseline = configuration.snapshot
-                val catalog = aiCatalogTransform(baseline.catalog)
-                if (catalog != baseline.catalog) configuration.replaceCatalog(catalog, baseline.revision)
+                val catalog = withFixtureEmbeddings(baseline.catalog, enableManualEmbeddings)
+                configuration.replaceCatalog(catalog, baseline.revision)
                 val authentication = context.getBean(AuthenticationService::class.java)
                 val session = authentication.createFirstUser(
                     assertNotNull(context.getBean(FirstUserBootstrapToken::class.java).currentToken()),
@@ -800,7 +1038,10 @@ class PostgresSemanticMemoryMcpTest {
             buildJsonObject { put("canonical_name", name) }.toString()).record("entity", "id")
 
         suspend fun recordSource(atlas: JsonPrimitive, postgres: JsonPrimitive, quote: String, frameId: JsonPrimitive? = null) =
-            success(MEMORY_ASSERTION_RECORD_TOOL_NAME, buildJsonObject {
+            success(MEMORY_ASSERTION_RECORD_TOOL_NAME, recordInput(atlas, postgres, quote, frameId))
+
+        fun recordInput(atlas: JsonPrimitive, postgres: JsonPrimitive, quote: String, frameId: JsonPrimitive? = null) =
+            buildJsonObject {
                 putJsonObject("source") { put("content", quote) }
                 putJsonObject("anchor") { put("quote", quote) }
                 putJsonObject("frame") {
@@ -815,7 +1056,7 @@ class PostgresSemanticMemoryMcpTest {
                         }
                     }
                 }
-            }.toString())
+            }.toString()
 
         suspend fun list(entityId: JsonPrimitive, revision: Long? = null) = success(MEMORY_ASSERTION_LIST_TOOL_NAME,
             listInput(entityId, revision = revision)).getValue("assertions").jsonArray.toList()

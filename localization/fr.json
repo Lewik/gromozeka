@@ -387,7 +387,7 @@
     "ai.runtime.purpose.agent_skill_analysis.label": "Analyse des compétences d’agent",
     "ai.runtime.purpose.default_chat.description": "Modèle par défaut pour les nouveaux agents et les conversations ordinaires, sauf si un agent en définit un autre.",
     "ai.runtime.purpose.default_chat.label": "Conversation par défaut",
-    "ai.runtime.purpose.manual_memory_embeddings.description": "La connexion choisie reçoit les citations enregistrées et les requêtes pour créer des représentations vectorielles. Sans modèle sélectionné, la recherche sémantique reste désactivée.",
+    "ai.runtime.purpose.manual_memory_embeddings.description": "Modèle requis pour enregistrer, corriger ou rechercher des affirmations selon leur sens. La connexion choisie reçoit les citations et les requêtes pour créer des représentations vectorielles.",
     "ai.runtime.purpose.manual_memory_embeddings.label": "Mémoire manuelle / Recherche d’affirmations",
     "ai.runtime.purpose.memory_embeddings.description": "Modèle de plongements vectoriels utilisé pour les index vectoriels et la recherche sémantique en mémoire.",
     "ai.runtime.purpose.memory_embeddings.label": "Plongements vectoriels de la mémoire",

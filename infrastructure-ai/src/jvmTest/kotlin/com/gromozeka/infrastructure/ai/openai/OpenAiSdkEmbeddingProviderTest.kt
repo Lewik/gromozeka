@@ -15,7 +15,9 @@ import com.gromozeka.infrastructure.ai.runtime.TestAiAdmission
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class OpenAiSdkEmbeddingProviderTest {
@@ -41,6 +43,35 @@ class OpenAiSdkEmbeddingProviderTest {
                     assertEquals(2, cache.reads)
                     assertEquals(1, cache.writes)
                 }
+            }
+        }
+    }
+
+    @Test
+    fun `only confirmed HTTP input length rejections become a safe token limit error`() = runBlocking<Unit> {
+        val replies = listOf(
+            """{"error":{"message":"This model's maximum context length is 8192 tokens, however you requested 9000 tokens. private-provider-detail","type":"invalid_request_error","param":null,"code":null}}""",
+            """{"error":{"message":"private-provider-detail","type":"invalid_request_error","code":"context_length_exceeded"}}""",
+            """{"error":{"message":"Invalid embedding dimensions. private-provider-detail","type":"invalid_request_error","param":"dimensions","code":null}}""",
+        )
+        SdkHttpTestServer(replies.map { SdkHttpTestServer.Reply(it, 400) }).use { server ->
+            SdkHttpClientPool().use { clients ->
+                val cache = RecordingCache()
+                val provider = OpenAiSdkEmbeddingProvider(OpenAiSdkClientFactory(FixtureSettings, clients), cache, TestAiAdmission())
+                val runtime = runtime(AiConnection.OpenAiApi(AiConnection.Id("personal"), "Personal API", enabled = true,
+                    baseUrl = server.origin + "/v1", apiKey = fixtureToken))
+                val request = AiEmbeddingRequest(AiRuntimeSelection(runtime.modelConfiguration.id), listOf("synthetic quote"), useCache = false)
+                for (expectedKind in listOf(AiCallFailure.Kind.INPUT_TOKEN_LIMIT, AiCallFailure.Kind.INPUT_TOKEN_LIMIT, AiCallFailure.Kind.HTTP_ERROR)) {
+                    val error = assertFailsWith<AiCallException> { provider.embed(runtime, request) }
+                    assertEquals(expectedKind, error.failure.kind)
+                    assertEquals(AiCallFailure.Outcome.REJECTED, error.failure.outcome)
+                    assertEquals(1, error.failure.attempts)
+                    assertNull(error.cause)
+                    assertTrue(error.suppressed.isEmpty())
+                    assertFalse(error.stackTraceToString().contains("private-provider-detail"))
+                }
+                assertEquals(List(replies.size) { "/v1/embeddings" }, server.requests.map { it.target })
+                assertEquals(0, cache.writes)
             }
         }
     }

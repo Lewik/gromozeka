@@ -42,6 +42,7 @@ import com.gromozeka.domain.service.ConversationRuntimeWorkerSessionId
 import com.gromozeka.domain.service.WorkerEnvironmentProfile
 import com.gromozeka.domain.service.WorkerNativeShell
 import com.gromozeka.domain.service.WorkerOperatingSystem
+import com.gromozeka.remote.protocol.WORKER_GATEWAY_PROTOCOL_VERSION
 import com.gromozeka.remote.protocol.WorkerGatewayCodec
 import com.gromozeka.remote.protocol.WorkerGatewayMessage
 import com.gromozeka.remote.protocol.WorkerGatewayOperation
@@ -77,6 +78,7 @@ import java.time.Duration
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -129,7 +131,7 @@ class WorkerGatewayTest {
     }
 
     @Test
-    fun `user bound Android worker runs through the common gateway runtime`() = testApplication {
+    fun `gateway rejects the previous protocol before accepting a current user bound Worker`() = testApplication {
         val worker = worker("worker-1").copy(platform = "android", subjectUserId = User.Id("owner"))
         val credential = "gateway-credential-that-is-long-enough-for-validation"
         val repository = GatewayAuthenticationRepository(
@@ -183,6 +185,16 @@ class WorkerGatewayTest {
             startedAt = startedAt,
             lastHeartbeatAt = startedAt,
         )
+
+        client.webSocket("/worker/ws", request = { header(HttpHeaders.Authorization, "Bearer $credential") }) {
+            val hello = WorkerGatewayMessage.Hello(registration, protocolVersion = WORKER_GATEWAY_PROTOCOL_VERSION - 1)
+            send(Frame.Binary(true, WorkerGatewayCodec.encode(hello)))
+            val frame = assertIs<Frame.Binary>(withTimeout(5_000) { incoming.receive() })
+            val rejection = assertIs<WorkerGatewayMessage.Failure>(WorkerGatewayCodec.decode(frame.readBytes()))
+            assertEquals("UNSUPPORTED_PROTOCOL", rejection.code)
+        }
+        assertNull(sessionRegistry.find(identity.workerId))
+        assertNull(runtimeRegistry.find(identity.workerId))
 
         kotlinx.coroutines.coroutineScope {
             val outbound = com.gromozeka.worker.runtime.WorkerGatewayOutbound(registration.capabilities)
@@ -523,7 +535,7 @@ private class GatewayAuthenticationRepository(
 }
 
 /** Test-only fake network peer; it is not a production transport or compatibility path. */
-private class KtorPeerSocket(private val session: io.ktor.server.websocket.DefaultWebSocketServerSession) : ServerSocketConnection {
+internal class KtorPeerSocket(private val session: io.ktor.server.websocket.DefaultWebSocketServerSession) : ServerSocketConnection {
     override suspend fun receive(): ServerSocketMessage? {
         while (true) {
             when (val frame = session.incoming.receiveCatching().getOrNull() ?: return null) {

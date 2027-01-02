@@ -1,5 +1,6 @@
 package com.gromozeka.infrastructure.ai.openai
 
+import com.gromozeka.domain.model.ai.AiCallFailure
 import com.gromozeka.domain.model.ai.AiConnection
 import com.gromozeka.domain.model.ai.AiModelCapability
 import com.gromozeka.domain.model.ai.resolveEmbeddingDimensions
@@ -10,6 +11,9 @@ import com.gromozeka.domain.service.AiEmbeddingResponse
 import com.gromozeka.domain.service.AiEmbeddingVector
 import com.gromozeka.domain.service.DirectAiEmbeddingProvider
 import com.gromozeka.domain.service.ResolvedAiRuntime
+import com.openai.core.JsonObject
+import com.openai.core.JsonString
+import com.openai.errors.OpenAIServiceException
 import com.openai.models.embeddings.EmbeddingCreateParams
 import klog.KLoggers
 import kotlinx.coroutines.Dispatchers
@@ -61,7 +65,11 @@ class OpenAiSdkEmbeddingProvider(
         var promptTokens = 0
         if (missingInputs.isNotEmpty()) {
             val executor = com.gromozeka.infrastructure.ai.runtime.SdkHttpCallExecutor(
-                runtime.connection, runtime.modelConfiguration.defaultParameters.timeoutSeconds, admission = admission, modelConfiguration = runtime.modelConfiguration,
+                runtime.connection,
+                runtime.modelConfiguration.defaultParameters.timeoutSeconds,
+                admission = admission,
+                modelConfiguration = runtime.modelConfiguration,
+                failureMapper = { _, failure, cause, _ -> mapEmbeddingFailure(failure, cause) },
             ) { end -> clientFactory.createInferenceClient(runtime.connection, end) }
             val params = embeddingCreateParams(
                 modelId = runtime.modelConfiguration.providerModelId,
@@ -113,6 +121,23 @@ class OpenAiSdkEmbeddingProvider(
             promptTokens = promptTokens,
         )
     }
+}
+
+// OpenAI can report an embedding context limit in a documented error message with a null error code.
+private val embeddingContextLimitMessage =
+    Regex("""^This model's maximum context length is \d+ tokens, however you requested \d+ tokens\b""")
+
+private fun mapEmbeddingFailure(failure: AiCallFailure, cause: Throwable): AiCallFailure {
+    if (failure.outcome != AiCallFailure.Outcome.REJECTED || failure.httpStatus !in setOf(400, 422)) return failure
+    val error = generateSequence(cause) { it.cause }.take(16).filterIsInstance<OpenAIServiceException>().firstOrNull()
+        ?: return failure
+    val payload = (error.body() as? JsonObject)?.values ?: return failure
+    val code = (payload["code"] as? JsonString)?.value
+    val type = (payload["type"] as? JsonString)?.value
+    val message = (payload["message"] as? JsonString)?.value
+    return if (code == "context_length_exceeded" ||
+        (code == null && type == "invalid_request_error" && message != null && embeddingContextLimitMessage.containsMatchIn(message))
+    ) failure.copy(kind = AiCallFailure.Kind.INPUT_TOKEN_LIMIT) else failure
 }
 
 internal fun embeddingCreateParams(

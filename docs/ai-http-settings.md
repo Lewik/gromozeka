@@ -502,6 +502,9 @@ resolved while saving, serializing or displaying the catalog. They are resolved
 on the chosen Server or exact Worker during execution. The UI displays only
 source metadata such as the environment variable name or file path.
 
+Worker Gateway protocol 45 carries typed embedding failures. Upgrade Server and
+its Workers together; the handshake rejects older peers.
+
 Worker Gateway protocol 22 adds Server-owned AI admission callbacks and durable
 Worker leases. Protocol 20 added connection-scoped model listing on the exact Worker.
 Protocol 19 introduced HTTP execution settings, logical deadlines and typed AI

@@ -18,7 +18,7 @@ const val MEMORY_REVISION_UNDO_TOOL_NAME = "memory_revision_undo"
 class MemoryRevisionUndoToolCallback(private val revisions: MemoryRevisionUndoService) : SemanticMemoryToolCallback() {
     override val definition = AiToolDefinition(
         name = MEMORY_REVISION_UNDO_TOOL_NAME,
-        description = "Destructive and irreversible. Permanently remove the effects of the latest live revision from the selected project memory bank. There is no redo. Use only in an emergency when the user directly asks for this Undo after a mistaken write. Never call it on your own initiative. Do not use it for ordinary corrections or retractions.",
+        description = "Destructive and irreversible. Permanently remove the effects of the latest live revision from the selected project memory bank. There is no redo. Use only in an emergency when the user directly asks for this Undo after a mistaken write. Never call it on your own initiative. Do not use it for ordinary corrections or retractions. If Undo restores an Assertion, its quote must be embedded before Undo can publish.",
         inputSchema = semanticMemoryToolSchema(listOf("expected_revision")) {
             putJsonObject("expected_revision") {
                 put("type", "integer")
