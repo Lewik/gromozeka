@@ -16,7 +16,7 @@ data class FrameDefinition(
 ) {
     init {
         require(namespace.value.isNotBlank() && createdInRevision > 0) { "Invalid FrameDefinition publication" }
-        require(frameNamePattern.matches(name)) { "FrameDefinition name must be lower snake case (max $MAX_NAME_LENGTH characters)" }
+        requireValidName(name)
         description.requireMemoryText("FrameDefinition description", MAX_DESCRIPTION_LENGTH)
         require(roles.size in 1..MAX_ROLES) { "FrameDefinition needs between 1 and $MAX_ROLES roles" }
         require(roles.all { (id, role) -> id == role.id }) { "FrameDefinition role keys must match their IDs" }
@@ -44,6 +44,10 @@ data class FrameDefinition(
         const val MAX_DESCRIPTION_LENGTH = 512
         const val MAX_ROLES = 32
         const val NAME_PATTERN = "^[a-z][a-z0-9_]{0,63}$"
+
+        fun requireValidName(name: String) {
+            require(frameNamePattern.matches(name)) { "FrameDefinition name must be lower snake case (max $MAX_NAME_LENGTH characters)" }
+        }
     }
 }
 

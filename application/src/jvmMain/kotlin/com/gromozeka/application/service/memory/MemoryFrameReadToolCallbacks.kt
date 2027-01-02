@@ -19,6 +19,7 @@ import org.springframework.stereotype.Component
 
 const val MEMORY_FRAME_SEARCH_TOOL_NAME = "memory_frame_search"
 const val MEMORY_FRAME_GET_TOOL_NAME = "memory_frame_get"
+const val MEMORY_FRAME_DEFINITION_SEARCH_TOOL_NAME = "memory_frame_definition_search"
 
 @Component
 class MemoryFrameSearchToolCallback(
@@ -83,6 +84,44 @@ class MemoryFrameSearchToolCallback(
     ) {
         fun toCursor() = FrameReadApplicationService.Cursor(Project.Id(projectId), exact.toExact(), revision, Frame.Id(afterFrameId))
     }
+}
+
+@Component
+class MemoryFrameDefinitionSearchToolCallback(private val frames: FrameReadApplicationService) : SemanticMemoryToolCallback() {
+    override val definition = AiToolDefinition(
+        name = MEMORY_FRAME_DEFINITION_SEARCH_TOOL_NAME,
+        description = "Find reusable Frame definitions by exact name in the selected project, oldest first. Returns definition IDs, descriptions, and roles, including definitions with no active Frames. Several definitions may share a name; compare their meaning and roles before using an ID in memory_assertion_record. Use revision or known_at to read a past snapshot. No model call.",
+        inputSchema = semanticMemoryToolSchema(listOf("name"), snapshot = true) {
+            putJsonObject("name") {
+                put("type", "string")
+                put("pattern", FrameDefinition.NAME_PATTERN)
+                put("description", "Exact definition name in lower snake case, for example service_port.")
+            }
+            putJsonObject("limit") {
+                put("type", "integer")
+                put("minimum", 1)
+                put("maximum", FrameReadApplicationService.MAX_SEARCH_LIMIT)
+                put("default", FrameReadApplicationService.DEFAULT_SEARCH_LIMIT)
+            }
+        },
+        annotations = AiToolAnnotations(readOnlyHint = true),
+    )
+
+    override suspend fun invoke(toolInput: String, caller: SemanticMemoryCaller): JsonObject {
+        val input = decodeMemoryToolInput("Frame definition search", "expected a name and optional limit or snapshot selector") {
+            decodeFromString<Input>(toolInput)
+        }
+        val result = frames.searchDefinitions(caller, frameSnapshot(input.revision, input.knownAt), input.name, input.limit)
+        return frameDefinitionSearchJson(result, input.limit)
+    }
+
+    @Serializable
+    private data class Input(
+        val name: String,
+        val limit: Int = FrameReadApplicationService.DEFAULT_SEARCH_LIMIT,
+        val revision: Long? = null,
+        @SerialName("known_at") val knownAt: String? = null,
+    )
 }
 
 @Component

@@ -50,6 +50,23 @@ class FrameReadToolResultsTest {
         assertTrue(result.fitsToolPreview())
     }
 
+    @Test
+    fun `definition search reports results omitted by the tool budget`() {
+        val roles = (1..FrameDefinition.MAX_ROLES).associate { index ->
+            val id = FrameDefinition.Role.Id("role_$index")
+            id to FrameDefinition.Role(id, "x".repeat(FrameDefinition.MAX_DESCRIPTION_LENGTH))
+        }
+        val definitions = (1..8).map { number ->
+            definition.copy(id = FrameDefinition.Id("definition:fixture-$number"), roles = roles)
+        }
+        val result = frameDefinitionSearchJson(FrameReadRepository.DefinitionSearchResult(snapshot, definitions), limit = 20)
+        val returned = result.getValue("definitions").jsonArray
+        assertTrue(returned.size in 1 until definitions.size)
+        assertEquals(definitions.take(returned.size).map { it.toToolJson() }, returned.toList())
+        assertEquals(JsonPrimitive(true), result["has_more"])
+        assertTrue(result.fitsToolPreview())
+    }
+
     private fun entry(number: Int, valueCount: Int, withQuotes: Boolean = false): FrameReadRepository.Entry {
         val frame = Frame(namespace, Frame.Id("frame:fixture-$number"), definition.id,
             mapOf(entity to listOf(Frame.RoleValue.EntityReference(Entity.Id("entity:fixture"))),

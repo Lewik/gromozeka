@@ -10,6 +10,7 @@ import com.gromozeka.application.service.memory.MEMORY_ENTITY_CREATE_TOOL_NAME
 import com.gromozeka.application.service.memory.MEMORY_ENTITY_GET_TOOL_NAME
 import com.gromozeka.application.service.memory.MEMORY_ENTITY_RENAME_TOOL_NAME
 import com.gromozeka.application.service.memory.MEMORY_ENTITY_SEARCH_TOOL_NAME
+import com.gromozeka.application.service.memory.MEMORY_FRAME_DEFINITION_SEARCH_TOOL_NAME
 import com.gromozeka.application.service.memory.MEMORY_FRAME_GET_TOOL_NAME
 import com.gromozeka.application.service.memory.MEMORY_FRAME_REINDEX_TOOL_NAME
 import com.gromozeka.application.service.memory.MEMORY_FRAME_SEARCH_TOOL_NAME
@@ -673,6 +674,56 @@ class PostgresSemanticMemoryMcpTest {
     }
 
     @Test
+    fun `Frame definition search finds and reuses exact same-name definitions even after withdrawal`() = withGateway { api, context, owner ->
+        val atlas = api.createEntity("Atlas")
+        val first = api.recordServiceFrame(atlas, """{"integer":8765}""", """{"integer":600}""", "First service settings.")
+        val firstDefinition = first.getValue("definition").jsonObject
+        val firstId = first.record("definition", "id")
+        val firstRevision = first.record("assertion", "created_in_revision")
+        val second = api.success(MEMORY_ASSERTION_RECORD_TOOL_NAME, """{
+            "source":{"content":"Atlas dashboard uses port 9000."},"anchor":{"quote":"Atlas dashboard uses port 9000."},
+            "frame":{"definition":{"name":"service_settings","description":"Dashboard listener settings.",
+                "roles":{"service":"Dashboard service.","port":"Dashboard port."}},
+                "role_values":{"service":[$atlas],"port":[{"integer":9000}]}}
+        }""").getValue("evidence").jsonObject
+        val secondDefinition = second.getValue("definition").jsonObject
+        assertNotEquals(firstId, second.record("definition", "id"))
+        val firstAssertion = first.record("assertion", "id")
+        val retracted = api.success(MEMORY_ASSERTION_CHANGE_TOOL_NAME, """{"assertion_id":$firstAssertion,"action":"retract"}""")
+        assertTrue(api.success(MEMORY_FRAME_SEARCH_TOOL_NAME, """{"exact":{"definition_id":$firstId}}""").frameIds().isEmpty())
+
+        val provider = context.getBean(SearchFixtureEmbeddingProvider::class.java)
+        val beforeSearch = provider.inputs.toList()
+        val name = """{"name":"service_settings"}"""
+        val current = api.success(MEMORY_FRAME_DEFINITION_SEARCH_TOOL_NAME, name)
+        assertEquals(retracted["revision"], current["revision"])
+        assertEquals(JsonArray(listOf(firstDefinition, secondDefinition)), current["definitions"])
+        assertEquals(JsonPrimitive(false), current["has_more"])
+        val limited = api.success(MEMORY_FRAME_DEFINITION_SEARCH_TOOL_NAME, """{"name":"service_settings","limit":1}""")
+        assertEquals(JsonArray(listOf(firstDefinition)), limited["definitions"])
+        assertEquals(JsonPrimitive(true), limited["has_more"])
+        val historical = api.success(MEMORY_FRAME_DEFINITION_SEARCH_TOOL_NAME, """{"name":"service_settings","revision":$firstRevision}""")
+        assertEquals(firstRevision, historical["revision"])
+        assertEquals(JsonArray(listOf(firstDefinition)), historical["definitions"])
+        assertEquals(JsonPrimitive(false), historical["has_more"])
+        val prefix = api.success(MEMORY_FRAME_DEFINITION_SEARCH_TOOL_NAME, """{"name":"service"}""")
+        assertEquals(JsonArray(emptyList()), prefix["definitions"])
+        assertEquals(JsonPrimitive(false), prefix["has_more"])
+        for (invalid in listOf("""{"name":"Service settings"}""", """{"name":"service_settings","limit":0}""")) {
+            assertTrue(api.call(MEMORY_FRAME_DEFINITION_SEARCH_TOOL_NAME, invalid).getValue("isError").jsonPrimitive.boolean)
+        }
+        val other = context.getBean(ProjectAccessService::class.java).create(owner, "Another bank")
+        val foreign = Caller(api.http, api.token, other.id).success(MEMORY_FRAME_DEFINITION_SEARCH_TOOL_NAME, name)
+        assertEquals(JsonArray(emptyList()), foreign["definitions"])
+        assertEquals(beforeSearch, provider.inputs.toList(), "Definition search must not call embeddings")
+
+        val existingId = current.getValue("definitions").jsonArray.first().jsonObject.getValue("id").jsonPrimitive
+        val reused = api.recordServiceFrame(atlas, """{"integer":9443}""", """{"integer":650}""", "Updated service setting.", existingId)
+        assertEquals(firstDefinition, reused["definition"])
+        assertNotEquals(first.record("frame", "id"), reused.record("frame", "id"))
+    }
+
+    @Test
     fun `Frame search matches typed values in any role and returns one card per Frame`() = withGateway { api, context, _ ->
         val atlas = api.createEntity("Atlas")
         val boreal = api.createEntity("Boreal")
@@ -921,6 +972,8 @@ class PostgresSemanticMemoryMcpTest {
         assertEquals(JsonPrimitive(2), api.page(atlas).body["revision"])
         assertTrue(api.list(atlas).isEmpty())
         assertTrue(api.success(MEMORY_FRAME_SEARCH_TOOL_NAME, """{"exact":{"filters":[{"value":$atlas}]}}""").frameIds().isEmpty())
+        val definitions = api.success(MEMORY_FRAME_DEFINITION_SEARCH_TOOL_NAME, """{"name":"uses"}""")
+        assertEquals(JsonArray(emptyList()), definitions["definitions"])
         assertTrue(api.call(MEMORY_FRAME_SEARCH_TOOL_NAME, """{"context":"Atlas reports"}""").getValue("isError").jsonPrimitive.boolean)
         assertTrue(context.getBean(SearchFixtureEmbeddingProvider::class.java).inputs.isEmpty())
     }

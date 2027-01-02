@@ -74,6 +74,7 @@ class ProjectAgentSkillTemplatesTest {
                 assertTrue(seeded.getValue("memory-read").instructions.contains("memory_frame_search"))
                 assertTrue(seeded.getValue("memory-read").instructions.contains("include_quotes"))
                 assertTrue(seeded.getValue("memory-write").instructions.contains("memory_assertion_change"))
+                assertTrue(seeded.getValue("memory-write").instructions.contains("memory_frame_definition_search"))
                 val read = seeded.getValue("memory-read")
                 val edited = import.importDirectoryPackage(
                     fresh.id, readSource("My edited instructions."), read.contentHash, User.Id("synthetic-user"),

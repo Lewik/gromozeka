@@ -1760,6 +1760,20 @@ mixing vectors. Until that batch succeeds, new Assertions that would mix models
 fail with a reindex instruction. Existing vectors are kept on upgrade when the
 model does not change.
 
+#### Find a Frame definition before writing
+
+Call `memory_frame_definition_search` with an exact lower snake case `name`,
+for example `{"name":"service_port"}`. It returns definition IDs, descriptions,
+and roles for the selected project, oldest first, even when there are no active
+Frames using the definition. Use `revision` or `known_at` to read an earlier
+snapshot. This tool does not call a model. The default `limit` is 20, the maximum
+is 50, and `has_more` means the response did not contain every match.
+
+Definitions can share a name. Compare the descriptions and roles before reusing
+an ID in `frame.definition`. A name match alone does not make two definitions
+interchangeable. Create a new definition through `memory_assertion_record` only
+when no suitable one is available.
+
 #### Exact Frame reads
 
 In exact mode, `memory_frame_search` reads the roles of Frames with at least one

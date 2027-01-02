@@ -35,6 +35,26 @@ internal fun framePageJson(projectId: Project.Id, limit: Int, page: FrameReadApp
     return checkNotNull(accepted) { "A Frame card is too large for one tool result" }
 }
 
+internal fun frameDefinitionSearchJson(result: FrameReadRepository.DefinitionSearchResult, limit: Int): JsonObject {
+    fun render(definitions: List<JsonObject>) = buildJsonObject {
+        put("revision", result.snapshot.revision)
+        put("definitions", JsonArray(definitions))
+        put("has_more", definitions.size < result.definitions.size)
+    }
+    val definitions = mutableListOf<JsonObject>()
+    var accepted = render(emptyList())
+    for (definition in result.definitions.take(limit)) {
+        definitions += definition.toToolJson()
+        val candidate = render(definitions.toList())
+        if (!candidate.fitsToolPreview()) {
+            check(definitions.size > 1) { "A FrameDefinition is too large for one tool result" }
+            break
+        }
+        accepted = candidate
+    }
+    return accepted
+}
+
 internal fun frameContextJson(result: FrameSearchRepository.Result): JsonObject {
     fun render(cards: List<JsonObject>, truncated: Boolean) = buildJsonObject {
         put("revision", result.snapshot.revision)

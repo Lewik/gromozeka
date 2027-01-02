@@ -338,6 +338,15 @@ class PostgresSemanticMemoryStore internal constructor(
         PostgresSemanticFrameRead(this).search(snapshot, exact, limit, after)
     }
 
+    override suspend fun searchDefinitions(
+        namespace: MemoryNamespace,
+        selection: MemorySnapshot.Selection,
+        name: String,
+        limit: Int,
+    ): FrameReadRepository.DefinitionSearchResult = readSelectedSnapshot(namespace, selection) { snapshot ->
+        FrameReadRepository.DefinitionSearchResult(snapshot, PostgresSemanticFrameContent(this).searchDefinitions(snapshot, name, limit))
+    }
+
     override suspend fun getFrames(
         namespace: MemoryNamespace,
         selection: MemorySnapshot.Selection,

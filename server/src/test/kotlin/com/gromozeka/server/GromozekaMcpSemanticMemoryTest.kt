@@ -266,6 +266,8 @@ class GromozekaMcpSemanticMemoryTest {
             """{$context,"exact":{"filters":[{"value":{"integer":8765}}]}}""").isError)
         assertTrue(fixture.call(MEMORY_FRAME_GET_TOOL_NAME,
             """{$context,"frame_ids":["frame:test"]}""").isError)
+        assertTrue(fixture.call(MEMORY_FRAME_DEFINITION_SEARCH_TOOL_NAME,
+            """{$context,"name":"service_port"}""").isError)
         Mockito.verifyNoInteractions(frames)
     }
 
@@ -286,6 +288,7 @@ class GromozekaMcpSemanticMemoryTest {
             MemoryAssertionRecordToolCallback(assertionService), MemoryAssertionChangeToolCallback(assertionService),
             MemoryAssertionListToolCallback(assertionService),
             MemoryFrameSearchToolCallback(frameService, contextSearch), MemoryFrameGetToolCallback(frameService),
+            MemoryFrameDefinitionSearchToolCallback(frameService),
             MemoryFrameReindexToolCallback(contextSearch),
             MemoryRevisionUndoToolCallback(MemoryRevisionUndoService(undo, fixture.projects, embedder, frameEmbedder)),
             mcpTestTool("memory_remember"), mcpTestTool("memory_maintenance"))
