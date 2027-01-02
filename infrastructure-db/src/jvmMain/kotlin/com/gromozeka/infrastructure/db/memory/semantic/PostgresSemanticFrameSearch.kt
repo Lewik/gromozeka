@@ -17,6 +17,7 @@ internal class PostgresSemanticFrameSearch(private val connection: Connection, p
     private val generations = PostgresSemanticSearchGeneration(connection, namespace, PostgresSemanticSearchGeneration.Index.FRAME)
     private val names = PostgresSemanticEntityNames(connection)
     private val frames = PostgresSemanticFrameRead(connection)
+    private val definitions = PostgresSemanticFrameDefinitionSearch(connection, namespace)
 
     fun search(snapshot: MemorySnapshot, context: MemoryEmbedding, limit: Int): FrameSearchRepository.Result {
         require(limit in 1..FrameSearchRepository.CANDIDATE_LIMIT)
@@ -35,6 +36,12 @@ internal class PostgresSemanticFrameSearch(private val connection: Connection, p
         }
         val entries = activeFrames(snapshot, ids)
         return FrameSearchRepository.Result(snapshot, entries, canonicalNames(snapshot, entries), !hasMissingVectors(bank.generation))
+    }
+
+    fun searchDefinitions(snapshot: MemorySnapshot, context: MemoryEmbedding, limit: Int): FrameSearchRepository.DefinitionSearchResult {
+        require(limit in 1..FrameSearchRepository.CANDIDATE_LIMIT)
+        val bank = generations.current()?.takeIf { it.model == context.model }
+        return definitions.search(snapshot, bank, context, limit)
     }
 
     fun textIfMissing(snapshot: MemorySnapshot, evidence: Assertion.Evidence): String? {
@@ -62,8 +69,11 @@ internal class PostgresSemanticFrameSearch(private val connection: Connection, p
         return RenameDocuments(documents(snapshot, ids, mapOf(id to canonicalName)))
     }
 
-    fun put(frameId: Frame.Id, embedding: MemoryEmbedding) =
-        put(frameId, generations.forWrite(embedding.model), embedding, onlyMissing = false)
+    fun put(frameId: Frame.Id, embedding: MemoryEmbedding): Long {
+        val generation = generations.forWrite(embedding.model)
+        put(frameId, generation, embedding, onlyMissing = false)
+        return generation
+    }
 
     fun replace(documents: List<FrameSearchRepository.Document>, vectors: List<MemoryEmbedding>) {
         check(documents.size == vectors.size) { "Missing Frame vectors for publication" }
@@ -104,22 +114,34 @@ internal class PostgresSemanticFrameSearch(private val connection: Connection, p
             statement.setInt(3, FrameSearchRepository.REINDEX_BATCH_SIZE)
             statement.frameIds()
         }
-        return FrameSearchRepository.ReindexBatch(snapshot, bank?.generation, model, documents(snapshot, ids))
+        val indexedGeneration = bank?.takeIf { it.model == model }?.generation ?: 0L
+        val definitionDocuments = definitions.missingDocuments(snapshot, indexedGeneration, FrameSearchRepository.REINDEX_BATCH_SIZE)
+        return FrameSearchRepository.ReindexBatch(snapshot, bank?.generation, model, documents(snapshot, ids), definitionDocuments)
     }
 
-    fun publishReindexBatch(batch: FrameSearchRepository.ReindexBatch, vectors: List<MemoryEmbedding>): FrameSearchRepository.ReindexResult {
+    fun publishReindexBatch(
+        batch: FrameSearchRepository.ReindexBatch,
+        frameVectors: List<MemoryEmbedding>,
+        definitionVectors: List<MemoryEmbedding>,
+    ): FrameSearchRepository.ReindexResult {
         require(batch.snapshot.namespace == namespace && batch.documents.size <= FrameSearchRepository.REINDEX_BATCH_SIZE &&
-            vectors.size == batch.documents.size && vectors.all { it.model == batch.model }) { "Invalid Frame reindex batch" }
+            batch.definitionDocuments.size <= FrameSearchRepository.REINDEX_BATCH_SIZE &&
+            frameVectors.size == batch.documents.size && definitionVectors.size == batch.definitionDocuments.size &&
+            (frameVectors + definitionVectors).all { it.model == batch.model }) { "Invalid Frame reindex batch" }
         val current = generations.current()
         check(current?.generation == batch.expectedGeneration) { "Frame search index changed; start the reindex batch again" }
-        if (current == null && batch.documents.isEmpty()) {
-            return FrameSearchRepository.ReindexResult(0, !hasMissingVectors(Long.MAX_VALUE))
+        if (current == null && batch.documents.isEmpty() && batch.definitionDocuments.isEmpty()) {
+            return FrameSearchRepository.ReindexResult(0, 0, !hasMissingVectors(Long.MAX_VALUE) && !definitions.hasMissingVectors(0))
         }
         val bank = current?.takeIf { it.model == batch.model } ?: generations.rotate(current, batch.model)
-        val indexed = batch.documents.zip(vectors).sumOf { (document, vector) ->
+        val indexed = batch.documents.zip(frameVectors).sumOf { (document, vector) ->
             put(document.frameId, bank.generation, vector, onlyMissing = true)
         }
-        return FrameSearchRepository.ReindexResult(indexed, !hasMissingVectors(bank.generation))
+        val definitionsIndexed = batch.definitionDocuments.zip(definitionVectors).sumOf { (document, vector) ->
+            definitions.add(document.definitionId, bank.generation, vector, allowIndexed = true)
+        }
+        return FrameSearchRepository.ReindexResult(indexed, definitionsIndexed,
+            !hasMissingVectors(bank.generation) && !definitions.hasMissingVectors(bank.generation))
     }
 
     private fun documents(

@@ -7,6 +7,7 @@ import com.gromozeka.domain.model.memory.semantic.Frame
 import com.gromozeka.domain.model.memory.semantic.FrameDefinition
 import com.gromozeka.domain.model.memory.semantic.FrameReadRepository
 import com.gromozeka.domain.model.memory.semantic.FrameSearchRepository
+import com.gromozeka.domain.model.memory.semantic.MemorySnapshot
 import kotlinx.serialization.json.*
 
 private const val FRAME_CARD_VALUES = 8
@@ -35,15 +36,27 @@ internal fun framePageJson(projectId: Project.Id, limit: Int, page: FrameReadApp
     return checkNotNull(accepted) { "A Frame card is too large for one tool result" }
 }
 
-internal fun frameDefinitionSearchJson(result: FrameReadRepository.DefinitionSearchResult, limit: Int): JsonObject {
+internal fun frameDefinitionSearchJson(result: FrameReadRepository.DefinitionSearchResult, limit: Int): JsonObject =
+    frameDefinitionsJson(result.snapshot, result.definitions, limit)
+
+internal fun frameDefinitionContextJson(result: FrameSearchRepository.DefinitionSearchResult): JsonObject =
+    frameDefinitionsJson(result.snapshot, result.definitions, result.definitions.size, result.indexComplete)
+
+private fun frameDefinitionsJson(
+    snapshot: MemorySnapshot,
+    candidates: List<FrameDefinition>,
+    limit: Int,
+    indexComplete: Boolean? = null,
+): JsonObject {
     fun render(definitions: List<JsonObject>) = buildJsonObject {
-        put("revision", result.snapshot.revision)
+        put("revision", snapshot.revision)
         put("definitions", JsonArray(definitions))
-        put("has_more", definitions.size < result.definitions.size)
+        put("has_more", definitions.size < candidates.size)
+        indexComplete?.let { put("index_complete", it) }
     }
     val definitions = mutableListOf<JsonObject>()
     var accepted = render(emptyList())
-    for (definition in result.definitions.take(limit)) {
+    for (definition in candidates.take(limit)) {
         definitions += definition.toToolJson()
         val candidate = render(definitions.toList())
         if (!candidate.fitsToolPreview()) {

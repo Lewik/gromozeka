@@ -288,7 +288,7 @@ class GromozekaMcpSemanticMemoryTest {
             MemoryAssertionRecordToolCallback(assertionService), MemoryAssertionChangeToolCallback(assertionService),
             MemoryAssertionListToolCallback(assertionService),
             MemoryFrameSearchToolCallback(frameService, contextSearch), MemoryFrameGetToolCallback(frameService),
-            MemoryFrameDefinitionSearchToolCallback(frameService),
+            MemoryFrameDefinitionSearchToolCallback(frameService, contextSearch),
             MemoryFrameReindexToolCallback(contextSearch),
             MemoryRevisionUndoToolCallback(MemoryRevisionUndoService(undo, fixture.projects, embedder, frameEmbedder)),
             mcpTestTool("memory_remember"), mcpTestTool("memory_maintenance"))

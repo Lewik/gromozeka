@@ -16,8 +16,8 @@ const val MEMORY_FRAME_REINDEX_TOOL_NAME = "memory_frame_reindex"
 class MemoryFrameReindexToolCallback(private val search: FrameSearchApplicationService) : SemanticMemoryToolCallback() {
     override val definition = AiToolDefinition(
         name = MEMORY_FRAME_REINDEX_TOOL_NAME,
-        description = "On request, fill up to ${FrameSearchRepository.REINDEX_BATCH_SIZE} missing Frame embeddings in the selected project. " +
-            "Use after an upgrade or model change. A model change replaces only this project's Frame index, not its records or quote index. " +
+        description = "On request, fill missing Frame and definition embeddings in the selected project, up to ${FrameSearchRepository.REINDEX_BATCH_SIZE} of each per call. " +
+            "Use after an upgrade or model change. A model change replaces this project's Frame and definition vectors, not its records or quote index. " +
             "Call again while index_complete is false; stop on error. This does not refresh existing vectors after a large rename with the same model.",
         inputSchema = semanticMemoryToolSchema(emptyList()) {},
         annotations = AiToolAnnotations(readOnlyHint = false),
@@ -29,6 +29,7 @@ class MemoryFrameReindexToolCallback(private val search: FrameSearchApplicationS
         val result = search.reindex(caller)
         return buildJsonObject {
             put("indexed", result.indexed)
+            put("definitions_indexed", result.definitionsIndexed)
             put("index_complete", result.indexComplete)
         }
     }

@@ -244,24 +244,35 @@ class PostgresSemanticMemoryStore internal constructor(
     }
 
     private fun Connection.publicationTexts(snapshot: MemorySnapshot, evidence: Assertion.Evidence): PublicationTexts =
-        PublicationTexts(evidence.quote, PostgresSemanticFrameSearch(this, snapshot.namespace).textIfMissing(snapshot, evidence))
+        PublicationTexts(
+            quote = evidence.quote,
+            frame = PostgresSemanticFrameSearch(this, snapshot.namespace).textIfMissing(snapshot, evidence),
+            definition = evidence.definition.takeIf { it.createdInRevision > snapshot.revision }?.toDefinitionSearchText(),
+        )
 
     private suspend fun embedPublication(
         texts: PublicationTexts, quoteEmbedder: AssertionSearchRepository.QuoteEmbedder, frameEmbedder: FrameSearchRepository.Embedder,
     ): PublicationEmbeddings {
         val quote = quoteEmbedder.embedQuote(texts.quote)
-        val frame = texts.frame?.let { frameEmbedder.embedFrames(listOf(it)).single() }
-        check(frame == null || frame.model == quote.model) { "Manual memory embedding configuration changed; start the operation again" }
-        return PublicationEmbeddings(texts, quote, frame)
+        val inputs = listOfNotNull(texts.frame, texts.definition)
+        val vectors = if (inputs.isEmpty()) emptyList() else frameEmbedder.embedFrameTexts(inputs)
+        check(vectors.size == inputs.size) { "Missing Frame or definition embeddings" }
+        check(vectors.all { it.model == quote.model }) { "Manual memory embedding configuration changed; start the operation again" }
+        return PublicationEmbeddings(texts, quote,
+            frame = if (texts.frame != null) vectors.first() else null,
+            definition = if (texts.definition != null) vectors.last() else null,
+        )
     }
 
     private suspend fun FrameSearchRepository.Embedder.embedDocuments(documents: List<FrameSearchRepository.Document>): List<MemoryEmbedding> =
-        if (documents.isEmpty()) emptyList() else embedFrames(documents.map { it.text })
+        if (documents.isEmpty()) emptyList() else embedFrameTexts(documents.map { it.text })
 
     private fun Connection.verifyPublicationInputs(snapshot: MemorySnapshot, evidence: Assertion.Evidence, expected: PublicationTexts) {
         val current = publicationTexts(snapshot, evidence)
         check(current.quote == expected.quote) { "Assertion quote changed before publication" }
-        check(current.frame == expected.frame) { "Frame search input changed before publication; start the operation again" }
+        check(current.frame == expected.frame && current.definition == expected.definition) {
+            "Frame search input changed before publication; start the operation again"
+        }
     }
 
     private fun Connection.publishAssertion(
@@ -274,11 +285,20 @@ class PostgresSemanticMemoryStore internal constructor(
         val generation = quotes.generationForWrite(vectors.quote.model)
         records.insert(prepared)
         quotes.add(evidence.assertion.id, generation, vectors.quote)
-        vectors.frame?.let { PostgresSemanticFrameSearch(this, evidence.frame.namespace).put(evidence.frame.id, it) }
+        val frameGeneration = vectors.frame?.let { PostgresSemanticFrameSearch(this, evidence.frame.namespace).put(evidence.frame.id, it) }
+        vectors.definition?.let { vector ->
+            PostgresSemanticFrameDefinitionSearch(this, evidence.frame.namespace).add(evidence.definition.id,
+                checkNotNull(frameGeneration) { "A new FrameDefinition and Frame must be indexed together" }, vector)
+        }
     }
 
-    private data class PublicationTexts(val quote: String, val frame: String?)
-    private data class PublicationEmbeddings(val texts: PublicationTexts, val quote: MemoryEmbedding, val frame: MemoryEmbedding?)
+    private data class PublicationTexts(val quote: String, val frame: String?, val definition: String?)
+    private data class PublicationEmbeddings(
+        val texts: PublicationTexts,
+        val quote: MemoryEmbedding,
+        val frame: MemoryEmbedding?,
+        val definition: MemoryEmbedding?,
+    )
 
     private fun requireSameHead(expected: MemorySnapshot, head: MemoryRevision?, operation: String) {
         check(expected.revision == (head?.number ?: 0)) { "$operation: the memory bank changed; start the operation again" }
@@ -372,6 +392,14 @@ class PostgresSemanticMemoryStore internal constructor(
         PostgresSemanticFrameSearch(this, namespace).search(snapshot, context, limit)
     }
 
+    override suspend fun searchFrameDefinitionContext(
+        namespace: MemoryNamespace,
+        context: MemoryEmbedding,
+        limit: Int,
+    ): FrameSearchRepository.DefinitionSearchResult = readSearchSnapshot(namespace, PostgresSemanticSearchGeneration.Index.FRAME) { snapshot ->
+        PostgresSemanticFrameSearch(this, namespace).searchDefinitions(snapshot, context, limit)
+    }
+
     override suspend fun prepareFrameReindexBatch(namespace: MemoryNamespace, model: MemoryEmbedding.Model): FrameSearchRepository.ReindexBatch =
         readSelectedSnapshot(namespace, MemorySnapshot.Selection()) { snapshot ->
             PostgresSemanticFrameSearch(this, namespace).prepareReindexBatch(snapshot, model)
@@ -379,10 +407,11 @@ class PostgresSemanticMemoryStore internal constructor(
 
     override suspend fun publishFrameReindexBatch(
         batch: FrameSearchRepository.ReindexBatch,
-        vectors: List<MemoryEmbedding>,
+        frameVectors: List<MemoryEmbedding>,
+        definitionVectors: List<MemoryEmbedding>,
     ): FrameSearchRepository.ReindexResult = write(batch.snapshot.namespace) { head ->
         requireSameHead(batch.snapshot, head, "Frame reindex")
-        PostgresSemanticFrameSearch(this, batch.snapshot.namespace).publishReindexBatch(batch, vectors)
+        PostgresSemanticFrameSearch(this, batch.snapshot.namespace).publishReindexBatch(batch, frameVectors, definitionVectors)
     }
 
     private suspend fun <T> readSearchSnapshot(
