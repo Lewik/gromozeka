@@ -30,7 +30,8 @@ class MemoryFrameSearchToolCallback(
         name = MEMORY_FRAME_SEARCH_TOOL_NAME,
         description = "Find Frames with active Assertions in the selected project. Pass context as a short text fragment to enrich, " +
             "for example 'Atlas staging: connection parameters and deployment restrictions'. This uses the embedding model, " +
-            "returns up to 10 cards at the latest revision, and cannot be combined with exact, cursor, revision or known_at. " +
+            "returns up to ${FrameSearchRepository.CANDIDATE_LIMIT} cards at the latest revision, and cannot be combined with exact, cursor, revision or known_at. " +
+            "If index_complete is false, some active Frames are not indexed with the selected model. A semantic miss does not prove absence. " +
             "Use exact for typed values or a definition ID without any model call. Omit role_id to match a value in any role. " +
             "All filters must match the same Frame. Exact search accepts revision or known_at; pass next_cursor as cursor " +
             "instead of exact and snapshot selectors. No quotes or generated answer; read chosen IDs with memory_frame_get on the returned revision.",
@@ -94,9 +95,11 @@ class MemoryFrameDefinitionSearchToolCallback(
     override val definition = AiToolDefinition(
         name = MEMORY_FRAME_DEFINITION_SEARCH_TOOL_NAME,
         description = "Find reusable Frame definitions in the selected project, even if they have no active Frames. " +
-            "Use name for an exact lookup, oldest first, without a model. Use context for a short description of the schema you need " +
-            "when you do not know its name. Context search uses embeddings and only the latest revision, up to 10 matches. " +
-            "Pass either name or context. Compare the returned descriptions and roles before reusing an ID in memory_assertion_record.",
+            "Pass either name or context. Use name for an exact lookup without a model, oldest first. Only name accepts revision or known_at. " +
+            "Use context when the name is unknown or exact lookup found no suitable schema. Describe the relation and roles. " +
+            "Context uses embeddings and returns up to ${FrameSearchRepository.CANDIDATE_LIMIT} candidates at the latest revision. " +
+            "If index_complete is false, some definitions are not indexed with the selected model. A semantic miss does not prove absence. " +
+            "Compare the returned descriptions and roles before reusing an ID in memory_assertion_record.",
         inputSchema = semanticMemoryToolSchema(emptyList(), snapshot = true) {
             put("context", semanticMemoryStringSchema(FrameSearchApplicationService.MAX_CONTEXT_LENGTH,
                 "Describe the relation and roles you are looking for, not examples from the Source. Latest revision only."))
