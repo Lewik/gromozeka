@@ -27,6 +27,7 @@ class VoiceAndTranslationPanelE2eTest {
             clientPlatform = if (compact) ClientPlatform.WEB_TOUCH else ClientPlatform.DESKTOP,
             viewportWidth = if (compact) 390 else 1280,
             viewportHeight = 844,
+            isolatedServer = true,
         ) { client ->
             val project = runBlocking {
                 client.components.projectService.create(
