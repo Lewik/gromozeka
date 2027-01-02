@@ -4,22 +4,24 @@ import com.gromozeka.domain.model.memory.MemoryNamespace
 import kotlin.time.Instant
 
 interface AssertionRepository {
-    /** Resolve and validate against the bank head, then publish in one revision or reject [DuplicateMemoryRecordException]. */
+    /** Validate, embed the quote outside a transaction, then publish both or reject [DuplicateMemoryRecordException]. */
     suspend fun record(
         namespace: MemoryNamespace,
         recording: Recording,
         actor: MemoryRevision.Actor,
+        embedder: AssertionSearchRepository.QuoteEmbedder,
         validateEvidence: (Assertion.Evidence) -> Unit = {},
     ): WriteResult
 
     /**
      * Replace or retract an active Assertion. A repeated retraction returns its original change.
-     * [DuplicateMemoryRecordException] leaves the target active.
+     * Only a replacement requires a new embedding. A duplicate leaves the target active.
      */
     suspend fun change(
         namespace: MemoryNamespace,
         request: ChangeRequest,
         actor: MemoryRevision.Actor,
+        embedder: AssertionSearchRepository.QuoteEmbedder,
         validateEvidence: (Assertion.Evidence) -> Unit = {},
     ): ChangeResult
 

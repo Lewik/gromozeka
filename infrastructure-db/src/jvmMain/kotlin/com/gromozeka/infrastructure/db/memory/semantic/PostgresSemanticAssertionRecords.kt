@@ -173,6 +173,19 @@ internal class PostgresSemanticAssertionRecords(private val connection: Connecti
         }
     }
 
+    fun restoredByUndo(snapshot: MemorySnapshot): Assertion.Id? = connection.prepareStatement("""
+        SELECT target_assertion_id FROM semantic_memory_assertion_changes WHERE namespace = ? AND created_in_revision = ?
+        LIMIT 2
+    """.trimIndent()).use { statement ->
+        statement.setString(1, snapshot.namespace.value)
+        statement.setLong(2, snapshot.revision)
+        statement.executeQuery().use { rows ->
+            if (!rows.next()) null else Assertion.Id(rows.getString(1)).also {
+                check(!rows.next()) { "A revision may change at most one Assertion" }
+            }
+        }
+    }
+
     fun insertChange(change: Assertion.Change, excerpt: PreparedExcerpt?) {
         check(change.sourceAnchor == excerpt?.anchor && (excerpt == null || excerpt.source.namespace == change.namespace)) {
             "Assertion change must use its prepared evidence"

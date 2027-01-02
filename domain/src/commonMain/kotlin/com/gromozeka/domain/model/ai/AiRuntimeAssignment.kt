@@ -156,7 +156,7 @@ data class AiRuntimeAssignment(
         MANUAL_MEMORY_EMBEDDINGS(
             requiredCapabilities = setOf(AiModelCapability.EMBEDDINGS),
             displayName = "Manual memory / Assertion search",
-            description = "Opt in to embedding saved Assertion quotes and search queries for manual memory search.",
+            description = "Embedding model required to record, revise, or search manual memory Assertions by meaning.",
             assignmentOptional = true,
             allowedConnectionKinds = setOf(AiConnection.Kind.OPENAI_API, AiConnection.Kind.OPENAI_COMPATIBLE),
         ),

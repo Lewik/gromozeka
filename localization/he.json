@@ -387,7 +387,7 @@
     "ai.runtime.purpose.agent_skill_analysis.label": "ניתוח מיומנויות סוכן",
     "ai.runtime.purpose.default_chat.description": "מודל ברירת המחדל לסוכנים חדשים ולצ׳אט רגיל, אלא אם הסוכן מגדיר מודל אחר.",
     "ai.runtime.purpose.default_chat.label": "צ׳אט ברירת מחדל",
-    "ai.runtime.purpose.manual_memory_embeddings.description": "החיבור שנבחר מקבל ציטוטים שמורים ושאילתות כדי ליצור ייצוגים וקטוריים. כדי להשאיר את החיפוש הסמנטי כבוי, אין לבחור מודל.",
+    "ai.runtime.purpose.manual_memory_embeddings.description": "המודל נדרש לתיעוד טענות, לתיקונן ולחיפוש שלהן לפי משמעות. החיבור שנבחר מקבל ציטוטים ושאילתות כדי ליצור ייצוגים וקטוריים.",
     "ai.runtime.purpose.manual_memory_embeddings.label": "זיכרון ידני / חיפוש טענות",
     "ai.runtime.purpose.memory_embeddings.description": "מודל לייצוגים וקטוריים המשמש לאינדקסים וקטוריים ולאחזור סמנטי מהזיכרון.",
     "ai.runtime.purpose.memory_embeddings.label": "ייצוגים וקטוריים לזיכרון",

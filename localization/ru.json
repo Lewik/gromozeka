@@ -391,7 +391,7 @@
     "ai.runtime.purpose.agent_skill_analysis.label": "Анализ навыков агента",
     "ai.runtime.purpose.default_chat.description": "Модель по умолчанию для новых агентов и обычного чата, если агент не задаёт другую.",
     "ai.runtime.purpose.default_chat.label": "Чат по умолчанию",
-    "ai.runtime.purpose.manual_memory_embeddings.description": "Выбранное подключение получает сохранённые цитаты и запросы для построения эмбеддингов. Если модель не выбрана, поиск по смыслу выключен.",
+    "ai.runtime.purpose.manual_memory_embeddings.description": "Нужна для записи, исправления и поиска утверждений по смыслу. Выбранное подключение получает цитаты и поисковые запросы для построения эмбеддингов.",
     "ai.runtime.purpose.manual_memory_embeddings.label": "Ручная память / Поиск утверждений",
     "ai.runtime.purpose.memory_embeddings.description": "Модель эмбеддингов для векторных индексов и семантического поиска в памяти.",
     "ai.runtime.purpose.memory_embeddings.label": "Эмбеддинги памяти",

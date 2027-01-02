@@ -4,6 +4,7 @@ import com.gromozeka.domain.model.Project
 import com.gromozeka.domain.model.ProjectPermission
 import com.gromozeka.domain.model.memory.semantic.Assertion
 import com.gromozeka.domain.model.memory.semantic.AssertionRepository
+import com.gromozeka.domain.model.memory.semantic.AssertionSearchRepository
 import com.gromozeka.domain.model.memory.semantic.Entity
 import com.gromozeka.domain.model.memory.semantic.MemorySnapshot
 import com.gromozeka.domain.service.ProjectAccessService
@@ -13,20 +14,21 @@ import org.springframework.stereotype.Service
 class AssertionApplicationService(
     private val assertions: AssertionRepository,
     private val projects: ProjectAccessService,
+    private val embeddings: AssertionSearchRepository.QuoteEmbedder,
 ) {
     suspend fun record(
         caller: SemanticMemoryCaller,
         recording: AssertionRepository.Recording,
         validateEvidence: (Assertion.Evidence) -> Unit,
     ): AssertionRepository.WriteResult =
-        assertions.record(caller.bank(projects, ProjectPermission.WRITE), recording, caller.actor, validateEvidence)
+        assertions.record(caller.bank(projects, ProjectPermission.WRITE), recording, caller.actor, embeddings, validateEvidence)
 
     suspend fun change(
         caller: SemanticMemoryCaller,
         request: AssertionRepository.ChangeRequest,
         validateEvidence: (Assertion.Evidence) -> Unit,
     ): AssertionRepository.ChangeResult =
-        assertions.change(caller.bank(projects, ProjectPermission.WRITE), request, caller.actor, validateEvidence)
+        assertions.change(caller.bank(projects, ProjectPermission.WRITE), request, caller.actor, embeddings, validateEvidence)
 
     suspend fun list(
         caller: SemanticMemoryCaller,

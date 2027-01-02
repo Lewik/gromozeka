@@ -379,7 +379,7 @@
     "ai.runtime.purpose.agent_skill_analysis.label": "智能体技能分析",
     "ai.runtime.purpose.default_chat.description": "新建智能体和普通聊天使用的默认模型，除非智能体另有指定。",
     "ai.runtime.purpose.default_chat.label": "默认聊天",
-    "ai.runtime.purpose.manual_memory_embeddings.description": "所选连接会接收已保存的引文和查询，以生成嵌入向量。未选择模型时，语义搜索保持关闭。",
+    "ai.runtime.purpose.manual_memory_embeddings.description": "记录、修订断言或按含义搜索断言时需要模型。所选连接会接收引文和搜索查询，以生成嵌入向量。",
     "ai.runtime.purpose.manual_memory_embeddings.label": "手动记忆 / 断言搜索",
     "ai.runtime.purpose.memory_embeddings.description": "用于向量索引和记忆语义检索的嵌入模型。",
     "ai.runtime.purpose.memory_embeddings.label": "记忆嵌入",

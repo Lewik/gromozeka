@@ -84,70 +84,134 @@ class PostgresSemanticMemoryStore internal constructor(
         namespace: MemoryNamespace,
         recording: AssertionRepository.Recording,
         actor: MemoryRevision.Actor,
+        embedder: AssertionSearchRepository.QuoteEmbedder,
         validateEvidence: (Assertion.Evidence) -> Unit,
-    ): AssertionRepository.WriteResult = write(namespace) { head ->
-        val current = MemorySnapshot(namespace, head?.number ?: 0)
-        val revisions = PostgresSemanticRevisions(this, namespace)
-        val revision = revisions.next(clock.now(), actor)
-        val snapshot = MemorySnapshot(namespace, revision.number)
-        val records = PostgresSemanticAssertionRecords(this)
-        val prepared = records.prepare(current, snapshot.revision, recording)
-        validateEvidence(prepared.evidence)
-        records.rejectDuplicateEvidence(current, prepared)
-        revisions.publish(revision)
-        records.insert(prepared)
-        AssertionRepository.WriteResult(snapshot, prepared.evidence)
+    ): AssertionRepository.WriteResult {
+        val quote = quoteForPublication(namespace, recording, validateEvidence)
+        val embedding = embedder.embedQuote(quote)
+        return write(namespace) { head ->
+            val current = MemorySnapshot(namespace, head?.number ?: 0)
+            val revisions = PostgresSemanticRevisions(this, namespace)
+            val revision = revisions.next(clock.now(), actor)
+            val records = PostgresSemanticAssertionRecords(this)
+            val prepared = records.preparePublication(current, revision.number, recording, validateEvidence)
+            check(prepared.evidence.quote == quote) { "Assertion quote changed before publication" }
+            val search = PostgresSemanticAssertionSearch(this, namespace)
+            val generation = search.generationForWrite(embedding.model)
+            revisions.publish(revision)
+            records.insert(prepared)
+            search.add(prepared.evidence.assertion.id, generation, embedding)
+            AssertionRepository.WriteResult(MemorySnapshot(namespace, revision.number), prepared.evidence)
+        }
     }
 
     override suspend fun change(
         namespace: MemoryNamespace,
         request: AssertionRepository.ChangeRequest,
         actor: MemoryRevision.Actor,
+        embedder: AssertionSearchRepository.QuoteEmbedder,
         validateEvidence: (Assertion.Evidence) -> Unit,
-    ): AssertionRepository.ChangeResult = write(namespace) { head ->
-        val current = MemorySnapshot(namespace, head?.number ?: 0)
-        val records = PostgresSemanticAssertionRecords(this)
-        records.changeFor(current, request.targetAssertionId)?.let { previous ->
-            if (request is AssertionRepository.ChangeRequest.Retract && previous.replacementAssertionId == null) {
-                return@write AssertionRepository.ChangeResult(previous, applied = false)
-            }
-            throw IllegalArgumentException("Assertion is no longer active in this memory bank")
+    ): AssertionRepository.ChangeResult {
+        val quote = (request as? AssertionRepository.ChangeRequest.Revise)?.let {
+            quoteForPublication(namespace, it.replacement, validateEvidence, it.targetAssertionId)
         }
-        val revisions = PostgresSemanticRevisions(this, namespace)
-        val publication = revisions.next(clock.now(), actor)
-        val revision = publication.number
-        val replacement = (request as? AssertionRepository.ChangeRequest.Revise)?.let {
-            records.prepare(current, revision, it.replacement).also { prepared ->
-                validateEvidence(prepared.evidence)
-                records.rejectDuplicateEvidence(current, prepared)
+        val embedding = quote?.let { embedder.embedQuote(it) }
+        return write(namespace) { head ->
+            val current = MemorySnapshot(namespace, head?.number ?: 0)
+            val records = PostgresSemanticAssertionRecords(this)
+            records.changeFor(current, request.targetAssertionId)?.let { previous ->
+                if (request is AssertionRepository.ChangeRequest.Retract && previous.replacementAssertionId == null) {
+                    return@write AssertionRepository.ChangeResult(previous, applied = false)
+                }
+                throw IllegalArgumentException("Assertion is no longer active in this memory bank")
             }
-        }
-        val excerpt = (request as? AssertionRepository.ChangeRequest.Retract)?.evidence?.let {
-            records.prepareExcerpt(current, revision, it).also { excerpt ->
-                records.rejectDuplicateSource(current, excerpt.source)
+            val revisions = PostgresSemanticRevisions(this, namespace)
+            val publication = revisions.next(clock.now(), actor)
+            val revision = publication.number
+            val replacement = (request as? AssertionRepository.ChangeRequest.Revise)?.let {
+                records.preparePublication(current, revision, it.replacement, validateEvidence).also { prepared ->
+                    check(prepared.evidence.quote == quote) { "Replacement quote changed before publication" }
+                }
             }
+            val excerpt = (request as? AssertionRepository.ChangeRequest.Retract)?.evidence?.let {
+                records.prepareExcerpt(current, revision, it).also { excerpt ->
+                    records.rejectDuplicateSource(current, excerpt.source)
+                }
+            }
+            val change = Assertion.Change(
+                namespace, request.targetAssertionId, revision,
+                replacementAssertionId = replacement?.evidence?.assertion?.id, sourceAnchor = excerpt?.anchor,
+            )
+            val search = PostgresSemanticAssertionSearch(this, namespace)
+            revisions.publish(publication)
+            if (replacement != null) {
+                val vector = checkNotNull(embedding)
+                val generation = search.generationForWrite(vector.model)
+                records.insert(replacement)
+                search.add(replacement.evidence.assertion.id, generation, vector)
+            }
+            records.insertChange(change, excerpt)
+            search.remove(change.targetAssertionId)
+            AssertionRepository.ChangeResult(change, applied = true)
         }
-        val change = Assertion.Change(
-            namespace, request.targetAssertionId, revision,
-            replacementAssertionId = replacement?.evidence?.assertion?.id, sourceAnchor = excerpt?.anchor,
-        )
-        revisions.publish(publication)
-        replacement?.let(records::insert)
-        records.insertChange(change, excerpt)
-        AssertionRepository.ChangeResult(change, applied = true)
     }
 
-    override suspend fun undo(expected: MemorySnapshot, actor: MemoryRevision.Actor): MemoryRevision.UndoResult =
-        write(expected.namespace) { head ->
-            require(expected.revision > 0 && head?.number == expected.revision) {
-                "Undo requires the current live revision of this memory bank"
+    override suspend fun undo(
+        expected: MemorySnapshot,
+        actor: MemoryRevision.Actor,
+        embedder: AssertionSearchRepository.QuoteEmbedder,
+    ): MemoryRevision.UndoResult {
+        val restored = readSelectedSnapshot(expected.namespace, MemorySnapshot.Selection()) { current ->
+            requireUndoHead(expected, current.revision)
+            val records = PostgresSemanticAssertionRecords(this)
+            records.restoredByUndo(expected)?.let { id ->
+                AssertionSearchRepository.Excerpt(id, records.loadById(current, listOf(id)).single().quote)
             }
+        }
+        val embedding = restored?.let { embedder.embedQuote(it.quote) }
+        return write(expected.namespace) { head ->
+            requireUndoHead(expected, head?.number ?: 0)
             val revisions = PostgresSemanticRevisions(this, expected.namespace)
+            val records = PostgresSemanticAssertionRecords(this)
+            val search = PostgresSemanticAssertionSearch(this, expected.namespace)
+            check(records.restoredByUndo(expected) == restored?.assertionId) { "Undo target changed before publication" }
+            val generation = embedding?.let { search.generationForWrite(it.model) }
             removeRevisionContents(expected)
             revisions.markUndone(expected, clock.now(), actor)
+            if (restored != null) search.add(restored.assertionId, checkNotNull(generation), checkNotNull(embedding))
             val current = revisions.find(MemorySnapshot.Selection())?.number ?: 0
             MemoryRevision.UndoResult(expected.revision, MemorySnapshot(expected.namespace, current))
         }
+    }
+
+    private fun requireUndoHead(expected: MemorySnapshot, currentRevision: Long) {
+        require(expected.revision > 0 && currentRevision == expected.revision) {
+            "Undo requires the current live revision of this memory bank"
+        }
+    }
+
+    private suspend fun quoteForPublication(
+        namespace: MemoryNamespace,
+        recording: AssertionRepository.Recording,
+        validateEvidence: (Assertion.Evidence) -> Unit,
+        revisedId: Assertion.Id? = null,
+    ): String = readSelectedSnapshot(namespace, MemorySnapshot.Selection()) { head ->
+        val records = PostgresSemanticAssertionRecords(this)
+        if (revisedId != null) {
+            require(records.changeFor(head, revisedId) == null) { "Assertion is no longer active in this memory bank" }
+        }
+        records.preparePublication(head, Math.incrementExact(head.revision), recording, validateEvidence).evidence.quote
+    }
+
+    private fun PostgresSemanticAssertionRecords.preparePublication(
+        head: MemorySnapshot,
+        revision: Long,
+        recording: AssertionRepository.Recording,
+        validateEvidence: (Assertion.Evidence) -> Unit,
+    ) = prepare(head, revision, recording).also {
+        validateEvidence(it.evidence)
+        rejectDuplicateEvidence(head, it)
+    }
 
     override suspend fun list(
         namespace: MemoryNamespace,
@@ -195,15 +259,18 @@ class PostgresSemanticMemoryStore internal constructor(
         PostgresSemanticAssertionSearch(connection, namespace).search(snapshot, model, query)
     }
 
-    override suspend fun nextAssertionSearchBatch(
+    override suspend fun prepareReindexBatch(
         namespace: MemoryNamespace,
         model: AssertionSearchRepository.Model,
-    ): AssertionSearchRepository.Batch? = write(namespace) {
-        PostgresSemanticAssertionSearch(this, namespace).nextBatch(model)
+    ): AssertionSearchRepository.ReindexBatch = transaction(Connection.TRANSACTION_REPEATABLE_READ, readOnly = true) { connection ->
+        PostgresSemanticAssertionSearch(connection, namespace).prepareReindexBatch(model)
     }
 
-    override suspend fun publishAssertionSearchBatch(batch: AssertionSearchRepository.Batch, vectors: List<List<Float>>) {
-        write(batch.namespace) { PostgresSemanticAssertionSearch(this, batch.namespace).publish(batch, vectors) }
+    override suspend fun publishReindexBatch(
+        batch: AssertionSearchRepository.ReindexBatch,
+        vectors: List<List<Float>>,
+    ): AssertionSearchRepository.ReindexResult = write(batch.namespace) {
+        PostgresSemanticAssertionSearch(this, batch.namespace).publishReindexBatch(batch, vectors)
     }
 
     private suspend fun <T> readSelectedSnapshot(

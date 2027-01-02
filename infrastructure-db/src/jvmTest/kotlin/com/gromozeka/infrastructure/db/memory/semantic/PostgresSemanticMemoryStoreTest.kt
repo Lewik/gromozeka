@@ -28,6 +28,7 @@ class PostgresSemanticMemoryStoreTest {
         const val ROLE_LITERALS_MIGRATION = "V120__semantic_memory_frame_role_literals.sql"
         const val FRAME_FINGERPRINTS_MIGRATION = "V122__semantic_memory_frame_content_fingerprints.sql"
         const val ASSERTION_SEARCH_MIGRATION = "V123__semantic_memory_assertion_search.sql"
+        const val SYNCHRONOUS_SEARCH_MIGRATION = "V124__synchronous_assertion_search.sql"
     }
 
     private val project = MemoryNamespace("project:atlas")
@@ -35,6 +36,9 @@ class PostgresSemanticMemoryStoreTest {
     private val actor = MemoryRevision.Actor(User.Id("operator"))
     private val agent = actor.copy(agentDefinitionId = AgentDefinition.Id("memory-editor"))
     private val atlas = Entity.Id("entity:atlas")
+    private val model = AssertionSearchRepository.Model("embedding", "local", "test", 3)
+    private val unitVector = listOf(1f, 0f, 0f)
+    private val fixtureEmbedder = AssertionSearchRepository.QuoteEmbedder { AssertionSearchRepository.Embedding(model, unitVector) }
 
     @BeforeTest
     fun requirePostgresOptIn() {
@@ -260,7 +264,7 @@ class PostgresSemanticMemoryStoreTest {
         store.create(project, atlas, "Atlas", emptySet(), actor)
         store.create(project, postgres, "PostgreSQL", emptySet(), actor)
         val laterQuote = "PostgreSQL is required by Atlas."
-        val original = store.record(project, recording(postgres).copy(source = AssertionRepository.SourceInput.New(
+        val original = store.recordFixture(project, recording(postgres).copy(source = AssertionRepository.SourceInput.New(
             "Atlas uses PostgreSQL. $laterQuote", null, null,
         )), actor)
         val sameExcerpt = AssertionRepository.Recording(
@@ -269,7 +273,7 @@ class PostgresSemanticMemoryStoreTest {
             AssertionRepository.FrameInput.Existing(original.evidence.frame.id),
         )
         val writes = coroutineScope {
-            List(6) { async { runCatching { store.record(project, sameExcerpt, actor) } } }.awaitAll()
+            List(6) { async { runCatching { store.recordFixture(project, sameExcerpt, actor) } } }.awaitAll()
         }
         val recorded = writes.single { it.isSuccess }.getOrThrow()
         assertEquals(original.snapshot.revision + 1, recorded.snapshot.revision)
@@ -291,7 +295,7 @@ class PostgresSemanticMemoryStoreTest {
         val first = reader.create(project, atlas, "Atlas", emptySet(), actor)
         val byTime = MemorySnapshot.Selection(knownAt = renameTime + 1.seconds)
         val byNumber = MemorySnapshot.Selection(revision = 2)
-        val writer = PostgresSemanticMemoryStore(source.beforeCommit {
+        val writer = PostgresSemanticMemoryStore(source.beforeWriteCommit {
             runBlocking {
                 assertEquals(first.snapshot.revision, reader.findRevision(project, byTime)?.number)
                 assertNull(reader.findRevision(project, byNumber))
@@ -326,7 +330,7 @@ class PostgresSemanticMemoryStoreTest {
                 return object : Connection by connection {
                     override fun prepareStatement(sql: String): PreparedStatement {
                         if (sql.startsWith("WITH requested_entity AS MATERIALIZED")) {
-                            undo = runBlocking { writer.undo(renamed.snapshot, actor) }
+                            undo = runBlocking { writer.undoFixture(renamed.snapshot, actor) }
                         }
                         return connection.prepareStatement(sql)
                     }
@@ -365,8 +369,8 @@ class PostgresSemanticMemoryStoreTest {
         entities.create(project, atlas, "Atlas", emptySet(), actor)
         val basis = entities.create(project, postgres, "PostgreSQL", emptySet(), actor).snapshot
         val recording = recording(postgres)
-        val first = PostgresSemanticMemoryStore(source, fixedClock(firstAt)).record(project, recording, agent)
-        val second = PostgresSemanticMemoryStore(source, fixedClock(secondAt)).record(project, recording.copy(
+        val first = PostgresSemanticMemoryStore(source, fixedClock(firstAt)).recordFixture(project, recording, agent)
+        val second = PostgresSemanticMemoryStore(source, fixedClock(secondAt)).recordFixture(project, recording.copy(
             source = AssertionRepository.SourceInput.New("Second source: Atlas runs on PostgreSQL.", null, before - 200.seconds),
             anchor = AssertionRepository.AnchorInput.Quote("Atlas runs on PostgreSQL."),
             frame = AssertionRepository.FrameInput.Existing(first.evidence.frame.id),
@@ -398,8 +402,8 @@ class PostgresSemanticMemoryStoreTest {
         val postgres = Entity.Id("entity:postgres")
         store.create(project, atlas, "Atlas", emptySet(), actor)
         store.create(project, postgres, "PostgreSQL", emptySet(), actor)
-        val first = store.record(project, recording(postgres), actor)
-        val second = store.record(project, AssertionRepository.Recording(
+        val first = store.recordFixture(project, recording(postgres), actor)
+        val second = store.recordFixture(project, AssertionRepository.Recording(
             AssertionRepository.SourceInput.Existing(first.evidence.source.id),
             AssertionRepository.AnchorInput.Range(first.evidence.assertion.sourceAnchor.startOffset, first.evidence.assertion.sourceAnchor.endOffset),
             AssertionRepository.FrameInput.New(AssertionRepository.DefinitionInput.Existing(first.evidence.definition.id),
@@ -429,16 +433,16 @@ class PostgresSemanticMemoryStoreTest {
             input.copy(anchor = AssertionRepository.AnchorInput.Range(1, 2)),
             input.copy(source = AssertionRepository.SourceInput.New("Malformed\uD800", null, null)),
         )
-        for (record in invalid) assertFailsWith<IllegalArgumentException> { store.record(project, record, actor) }
+        for (record in invalid) assertFailsWith<IllegalArgumentException> { store.recordFixture(project, record, actor) }
         assertNull(store.findRevision(project, MemorySnapshot.Selection(revision = basis.revision + 1)))
         assertTrue(store.list(basis, atlas, 10).isEmpty())
-        val valid = store.record(project, input, actor)
+        val valid = store.recordFixture(project, input, actor)
         assertEquals(basis.revision + 1, valid.snapshot.revision)
         val existingSource = AssertionRepository.SourceInput.Existing(valid.evidence.source.id)
         val existingFrame = AssertionRepository.FrameInput.Existing(valid.evidence.frame.id)
-        assertFailsWith<IllegalArgumentException> { store.record(otherProject, input.copy(frame = existingFrame), actor) }
-        assertFailsWith<IllegalArgumentException> { store.record(otherProject, input.copy(source = existingSource), actor) }
-        assertFailsWith<IllegalArgumentException> { store.record(otherProject, input.copy(frame = frame.copy(
+        assertFailsWith<IllegalArgumentException> { store.recordFixture(otherProject, input.copy(frame = existingFrame), actor) }
+        assertFailsWith<IllegalArgumentException> { store.recordFixture(otherProject, input.copy(source = existingSource), actor) }
+        assertFailsWith<IllegalArgumentException> { store.recordFixture(otherProject, input.copy(frame = frame.copy(
             definition = AssertionRepository.DefinitionInput.Existing(valid.evidence.definition.id))), actor) }
         val otherHead = assertNotNull(store.findRevision(otherProject, MemorySnapshot.Selection()))
         assertEquals(otherBasis.revision + 1, otherHead.number)
@@ -451,8 +455,10 @@ class PostgresSemanticMemoryStoreTest {
         val postgres = Entity.Id("entity:postgres")
         store.create(project, atlas, "Atlas", emptySet(), actor)
         val basis = store.create(project, postgres, "PostgreSQL", emptySet(), actor).snapshot
-        val failing = PostgresSemanticMemoryStore(source.beforeCommit { error("Synthetic late failure") }, Clock.System)
-        assertFailsWith<IllegalStateException> { failing.record(project, recording(postgres), actor) }
+        val failing = PostgresSemanticMemoryStore(source.beforeWriteCommit { error("Synthetic late failure") }, Clock.System)
+        val failure = assertFailsWith<IllegalStateException> { failing.recordFixture(project, recording(postgres), actor) }
+        assertEquals("Synthetic late failure", failure.message)
+        assertEquals(AssertionSearchRepository.Result(basis, emptyList(), true), store.searchAssertions(project, model, unitVector))
         assertNull(store.findRevision(project, MemorySnapshot.Selection(revision = basis.revision + 1)))
         source.connection.use { connection ->
             for (table in listOf("sources", "frame_definitions", "frame_definition_roles", "frames", "frame_role_values", "assertions", "entity_assertions")) {
@@ -464,7 +470,7 @@ class PostgresSemanticMemoryStoreTest {
                 }
             }
         }
-        assertEquals(basis.revision + 1, store.record(project, recording(postgres), actor).snapshot.revision)
+        assertEquals(basis.revision + 1, store.recordFixture(project, recording(postgres), actor).snapshot.revision)
     }
 
     @Test
@@ -475,7 +481,7 @@ class PostgresSemanticMemoryStoreTest {
         val postgres = Entity.Id("entity:postgres")
         store.create(project, atlas, "Atlas", emptySet(), actor)
         store.create(project, postgres, "PostgreSQL", emptySet(), actor)
-        val original = store.record(project, recording(postgres), actor)
+        val original = store.recordFixture(project, recording(postgres), actor)
         val id = original.evidence.assertion.id
         val content = "Update: The Atlas team withdrew the database note."
         val quote = "The Atlas team withdrew the database note."
@@ -484,7 +490,7 @@ class PostgresSemanticMemoryStoreTest {
             AssertionRepository.AnchorInput.Quote(quote),
         )
         val writer = PostgresSemanticMemoryStore(source, fixedClock(retractedAt))
-        val withdrawal = writer.change(project, AssertionRepository.ChangeRequest.Retract(id, evidence), agent)
+        val withdrawal = writer.changeFixture(project, AssertionRepository.ChangeRequest.Retract(id, evidence), agent)
         val change = withdrawal.change
         assertTrue(withdrawal.applied)
         assertNull(change.replacementAssertionId)
@@ -528,16 +534,16 @@ class PostgresSemanticMemoryStoreTest {
         store.create(project, postgres, "PostgreSQL", emptySet(), actor)
         val other = store.create(otherProject, atlas, "Other Atlas", emptySet(), actor)
         val input = recording(postgres)
-        val original = store.record(project, input, actor)
+        val original = store.recordFixture(project, input, actor)
         val id = original.evidence.assertion.id
         val retract = AssertionRepository.ChangeRequest.Retract(id)
-        assertFailsWith<IllegalArgumentException> { store.change(otherProject, retract, actor) }
+        assertFailsWith<IllegalArgumentException> { store.changeFixture(otherProject, retract, actor) }
         assertFailsWith<IllegalArgumentException> {
-            store.change(project, AssertionRepository.ChangeRequest.Revise(id,
+            store.changeFixture(project, AssertionRepository.ChangeRequest.Revise(id,
                 input.copy(anchor = AssertionRepository.AnchorInput.Quote("Not an excerpt"))), actor)
         }
         assertFailsWith<IllegalArgumentException> {
-            store.change(project, retract.copy(evidence = AssertionRepository.ExcerptInput(input.source,
+            store.changeFixture(project, retract.copy(evidence = AssertionRepository.ExcerptInput(input.source,
                 AssertionRepository.AnchorInput.Range(1, 2))), actor)
         }
         val correction = "Atlas runs on PostgreSQL for now."
@@ -546,15 +552,15 @@ class PostgresSemanticMemoryStoreTest {
             AssertionRepository.AnchorInput.Quote(correction),
             AssertionRepository.FrameInput.Existing(original.evidence.frame.id),
         )
-        val failing = PostgresSemanticMemoryStore(source.beforeCommit { error("Synthetic late change failure") }, Clock.System)
+        val failing = PostgresSemanticMemoryStore(source.beforeWriteCommit { error("Synthetic late change failure") }, Clock.System)
         val failure = assertFailsWith<IllegalStateException> {
-            failing.change(project, AssertionRepository.ChangeRequest.Revise(id, replacement), actor)
+            failing.changeFixture(project, AssertionRepository.ChangeRequest.Revise(id, replacement), actor)
         }
         assertEquals("Synthetic late change failure", failure.message)
         assertEquals(other.snapshot.revision, store.findRevision(otherProject, MemorySnapshot.Selection())?.number)
         assertEquals(original.snapshot.revision, store.findRevision(project, MemorySnapshot.Selection())?.number)
         assertEquals(listOf(original.evidence), store.list(original.snapshot, atlas, 10))
-        val published = store.change(project, retract, actor)
+        val published = store.changeFixture(project, retract, actor)
         assertEquals(original.snapshot.revision + 1, published.change.createdInRevision)
         assertTrue(store.list(MemorySnapshot(project, published.change.createdInRevision), atlas, 10).isEmpty())
     }
@@ -569,11 +575,11 @@ class PostgresSemanticMemoryStoreTest {
         val renamed = store.rename(project, atlas, "Orion", actor)
         store.create(otherProject, atlas, "Other Atlas", emptySet(), actor)
         val other = store.rename(otherProject, atlas, "Other Orion", actor)
-        assertFailsWith<IllegalArgumentException> { store.undo(original.snapshot, actor) }
+        assertFailsWith<IllegalArgumentException> { store.undoFixture(original.snapshot, actor) }
         assertEquals(renamed.entity, store.find(renamed.snapshot, atlas))
 
         val writer = PostgresSemanticMemoryStore(source, fixedClock(undoneAt))
-        val undone = writer.undo(renamed.snapshot, agent)
+        val undone = writer.undoFixture(renamed.snapshot, agent)
         assertEquals(renamed.snapshot.revision, undone.undoneRevision)
         assertEquals(original.snapshot, undone.snapshot)
         assertEquals(original.entity, store.find(undone.snapshot, atlas))
@@ -588,7 +594,7 @@ class PostgresSemanticMemoryStoreTest {
         assertFailsWith<IllegalArgumentException> { store.find(renamed.snapshot, atlas) }
         assertFailsWith<IllegalArgumentException> { store.findRevision(project, MemorySnapshot.Selection(revision = renamed.snapshot.revision)) }
         assertFailsWith<IllegalArgumentException> { store.findRevision(project, MemorySnapshot.Selection(knownAt = undoneAt - 1.nanoseconds)) }
-        assertFailsWith<IllegalArgumentException> { store.undo(renamed.snapshot, actor) }
+        assertFailsWith<IllegalArgumentException> { store.undoFixture(renamed.snapshot, actor) }
 
         val later = store.rename(project, atlas, "Vega", actor)
         assertEquals(renamed.snapshot.revision + 1, later.snapshot.revision)
@@ -603,14 +609,14 @@ class PostgresSemanticMemoryStoreTest {
         val postgres = Entity.Id("entity:postgres")
         val first = store.create(project, atlas, "Atlas", emptySet(), actor)
         val head = store.create(project, postgres, "PostgreSQL", emptySet(), actor)
-        val mistake = store.record(project, recording(postgres), actor)
-        val failing = PostgresSemanticMemoryStore(source.beforeCommit { error("Synthetic Undo commit failure") }, Clock.System)
-        val failure = assertFailsWith<IllegalStateException> { failing.undo(mistake.snapshot, actor) }
+        val mistake = store.recordFixture(project, recording(postgres), actor)
+        val failing = PostgresSemanticMemoryStore(source.beforeWriteCommit { error("Synthetic Undo commit failure") }, Clock.System)
+        val failure = assertFailsWith<IllegalStateException> { failing.undoFixture(mistake.snapshot, actor) }
         assertEquals("Synthetic Undo commit failure", failure.message)
         assertEquals(listOf(mistake.evidence), store.list(mistake.snapshot, atlas, 10))
         assertEquals(mistake.snapshot.revision, store.findRevision(project, MemorySnapshot.Selection())?.number)
 
-        assertEquals(head.snapshot, store.undo(mistake.snapshot, actor).snapshot)
+        assertEquals(head.snapshot, store.undoFixture(mistake.snapshot, actor).snapshot)
         assertTrue(store.list(head.snapshot, atlas, 10).isEmpty())
         source.connection.use { connection ->
             for (table in listOf("sources", "frame_definitions", "frame_definition_roles", "frames", "frame_role_values", "assertions", "entity_assertions")) {
@@ -622,10 +628,10 @@ class PostgresSemanticMemoryStoreTest {
                 }
             }
         }
-        assertEquals(first.snapshot, store.undo(head.snapshot, actor).snapshot)
+        assertEquals(first.snapshot, store.undoFixture(head.snapshot, actor).snapshot)
         assertEquals(first.entity, store.find(first.snapshot, atlas))
         assertNull(store.find(first.snapshot, postgres))
-        assertEquals(MemorySnapshot(project, 0), store.undo(first.snapshot, actor).snapshot)
+        assertEquals(MemorySnapshot(project, 0), store.undoFixture(first.snapshot, actor).snapshot)
         assertNull(store.findRevision(project, MemorySnapshot.Selection()))
         assertEquals(mistake.snapshot.revision + 1, store.create(project, atlas, "Atlas", emptySet(), actor).snapshot.revision)
     }
@@ -661,11 +667,12 @@ class PostgresSemanticMemoryStoreTest {
                 """.trimIndent())
             }
         }
-        applyMemoryMigrations(source, ROLE_LITERALS_MIGRATION, FRAME_FINGERPRINTS_MIGRATION)
+        applyMemoryMigrations(source, ROLE_LITERALS_MIGRATION, FRAME_FINGERPRINTS_MIGRATION,
+            ASSERTION_SEARCH_MIGRATION, SYNCHRONOUS_SEARCH_MIGRATION)
         val originalFrameId = Frame.Id("frame:existing")
         val input = recording(atlas)
         val duplicate = assertFailsWith<DuplicateMemoryRecordException> {
-            store.record(project, input.copy(frame = AssertionRepository.FrameInput.New(
+            store.recordFixture(project, input.copy(frame = AssertionRepository.FrameInput.New(
                 AssertionRepository.DefinitionInput.Existing(FrameDefinition.Id("definition:existing")),
                 mapOf(usersRole to listOf(EntityReference(atlas))),
             )), actor)
@@ -674,7 +681,7 @@ class PostgresSemanticMemoryStoreTest {
         assertEquals(originalFrameId.value, duplicate.existingId)
         assertEquals(MemorySnapshot(project, 1), duplicate.snapshot)
 
-        val recorded = store.record(project, input.copy(frame = AssertionRepository.FrameInput.Existing(originalFrameId)), actor)
+        val recorded = store.recordFixture(project, input.copy(frame = AssertionRepository.FrameInput.Existing(originalFrameId)), actor)
         assertEquals(originalFrameId, recorded.evidence.frame.id)
         assertEquals(1L, recorded.evidence.frame.createdInRevision)
         assertEquals(listOf<Frame.RoleValue>(EntityReference(atlas)), recorded.evidence.frame.roleValues[usersRole])
@@ -688,7 +695,7 @@ class PostgresSemanticMemoryStoreTest {
         store.create(project, atlas, "Atlas", emptySet(), actor)
         val input = recording(atlas)
         val initial = input.source as AssertionRepository.SourceInput.New
-        val first = store.record(project, input, actor)
+        val first = store.recordFixture(project, input, actor)
         val meta = first.evidence.source
         val original = Source(meta.namespace, meta.id, initial.content, meta.locator, meta.observedAt, meta.createdInRevision)
         val observedAt = assertNotNull(initial.observedAt)
@@ -697,11 +704,11 @@ class PostgresSemanticMemoryStoreTest {
         ))
         val independent = initial.copy(locator = Source.Locator("document", "atlas-notes-mirror"))
         val next = input.copy(source = independent, frame = AssertionRepository.FrameInput.Existing(first.evidence.frame.id))
-        val second = store.record(project, next, actor)
+        val second = store.recordFixture(project, next, actor)
         source.simulateFingerprintMatch("semantic_memory_sources", "source_id", original.id.value, second.evidence.source.id.value)
 
         val duplicate = assertFailsWith<DuplicateMemoryRecordException> {
-            store.record(project, next.copy(source = independent.copy(observedAt = observedAt + 999.nanoseconds)), actor)
+            store.recordFixture(project, next.copy(source = independent.copy(observedAt = observedAt + 999.nanoseconds)), actor)
         }
         assertEquals(DuplicateMemoryRecordException.RecordType.SOURCE, duplicate.recordType)
         assertEquals(second.evidence.source.id.value, duplicate.existingId)
@@ -714,7 +721,7 @@ class PostgresSemanticMemoryStoreTest {
         val store = PostgresSemanticMemoryStore(source)
         store.create(project, atlas, "Atlas", emptySet(), actor)
         val input = recording(atlas)
-        val first = store.record(project, input, actor)
+        val first = store.recordFixture(project, input, actor)
         val frame = input.frame as AssertionRepository.FrameInput.New
         val definition = frame.definition as AssertionRepository.DefinitionInput.New
         val roles = definition.roles.mapValues { (id, role) ->
@@ -722,13 +729,13 @@ class PostgresSemanticMemoryStoreTest {
         }
         val next = input.copy(source = AssertionRepository.SourceInput.Existing(first.evidence.source.id),
             frame = frame.copy(definition = definition.copy(roles = roles)))
-        val second = store.record(project, next, actor)
+        val second = store.recordFixture(project, next, actor)
         source.simulateFingerprintMatch("semantic_memory_frame_definitions", "definition_id",
             first.evidence.definition.id.value, second.evidence.definition.id.value)
 
         val reordered = linkedMapOf(toolRole to roles.getValue(toolRole), usersRole to roles.getValue(usersRole))
         val duplicate = assertFailsWith<DuplicateMemoryRecordException> {
-            store.record(project, next.copy(frame = frame.copy(definition = definition.copy(roles = reordered))), actor)
+            store.recordFixture(project, next.copy(frame = frame.copy(definition = definition.copy(roles = reordered))), actor)
         }
         assertEquals(DuplicateMemoryRecordException.RecordType.FRAME_DEFINITION, duplicate.recordType)
         assertEquals(second.evidence.definition.id.value, duplicate.existingId)
@@ -746,20 +753,20 @@ class PostgresSemanticMemoryStoreTest {
         val firstDraft = (input.frame as AssertionRepository.FrameInput.New).copy(roleValues = mapOf(
             usersRole to listOf(EntityReference(atlas)), toolRole to typedValues,
         ))
-        val first = store.record(project, input.copy(frame = firstDraft), actor)
+        val first = store.recordFixture(project, input.copy(frame = firstDraft), actor)
         val reversed = listOf(typedValues[1], typedValues[0], typedValues[2])
         val secondDraft = AssertionRepository.FrameInput.New(
             AssertionRepository.DefinitionInput.Existing(first.evidence.definition.id),
             mapOf(usersRole to listOf(EntityReference(atlas)), toolRole to reversed),
         )
         val next = input.copy(source = AssertionRepository.SourceInput.Existing(first.evidence.source.id), frame = secondDraft)
-        val second = store.record(project, next, actor)
+        val second = store.recordFixture(project, next, actor)
         assertNotEquals(first.evidence.frame.id, second.evidence.frame.id)
 
         source.simulateFingerprintMatch("semantic_memory_frames", "frame_id", first.evidence.frame.id.value, second.evidence.frame.id.value)
         val mapInDifferentOrder = mapOf(toolRole to reversed, usersRole to listOf(EntityReference(atlas)))
         val duplicate = assertFailsWith<DuplicateMemoryRecordException> {
-            store.record(project, next.copy(frame = secondDraft.copy(roleValues = mapInDifferentOrder)), actor)
+            store.recordFixture(project, next.copy(frame = secondDraft.copy(roleValues = mapInDifferentOrder)), actor)
         }
         assertEquals(DuplicateMemoryRecordException.RecordType.FRAME, duplicate.recordType)
         assertEquals(second.evidence.frame.id.value, duplicate.existingId)
@@ -785,111 +792,197 @@ class PostgresSemanticMemoryStoreTest {
     }
 
     @Test
-    fun `Assertion search follows the latest active evidence and never crosses banks`() = database { store ->
-        val model = AssertionSearchRepository.Model("embedding", "local", "test", 3)
-        val close = listOf(1f, 0f, 0f)
-        val distant = listOf(0f, 1f, 0f)
+    fun `Assertion search follows active evidence immediately and never crosses banks`() = database { store ->
         val tool = Entity.Id("entity:postgres")
         for (bank in listOf(project, otherProject)) {
             store.create(bank, atlas, "Atlas", emptySet(), actor)
             store.create(bank, tool, "PostgreSQL", emptySet(), actor)
         }
-        val local = store.record(project, recording(tool), actor)
-        val foreign = store.record(otherProject, recording(tool), actor)
-        val pending = store.searchAssertions(project, model, close)
-        assertEquals(local.snapshot, pending.snapshot)
-        assertTrue(pending.assertions.isEmpty())
-        assertFalse(pending.indexComplete)
-        val batch = assertNotNull(store.nextAssertionSearchBatch(project, model))
-        assertEquals(listOf(AssertionSearchRepository.Excerpt(local.evidence.assertion.id, local.evidence.quote)), batch.excerpts)
-        val otherBatch = assertNotNull(store.nextAssertionSearchBatch(otherProject, model))
-        store.publishAssertionSearchBatch(batch, listOf(distant))
-        store.publishAssertionSearchBatch(otherBatch, listOf(close))
-        assertEquals(listOf(local.evidence), store.searchAssertions(project, model, close).assertions)
-        assertEquals(listOf(foreign.evidence), store.searchAssertions(otherProject, model, close).assertions)
-        assertTrue(store.searchAssertions(project, model, close).indexComplete)
+        val local = store.record(project, recording(tool), actor, AssertionSearchRepository.QuoteEmbedder {
+            AssertionSearchRepository.Embedding(model, listOf(0f, 1f, 0f))
+        })
+        val foreign = store.recordFixture(otherProject, recording(tool), actor)
+        assertEquals(AssertionSearchRepository.Result(local.snapshot, listOf(local.evidence), true),
+            store.searchAssertions(project, model, unitVector))
+        assertEquals(listOf(foreign.evidence), store.searchAssertions(otherProject, model, unitVector).assertions)
+        assertTrue(store.prepareReindexBatch(project, model).excerpts.isEmpty())
 
         val revisedQuote = "Atlas runs PostgreSQL for reporting."
         val revise = store.change(project, AssertionRepository.ChangeRequest.Revise(local.evidence.assertion.id,
-            recording(tool).copy(source = AssertionRepository.SourceInput.New(revisedQuote, locator = null, observedAt = null),
-                anchor = AssertionRepository.AnchorInput.Quote(revisedQuote),
-                frame = AssertionRepository.FrameInput.Existing(local.evidence.frame.id))), actor)
+            recording(tool).withQuote(revisedQuote, local.evidence.frame.id)), actor, AssertionSearchRepository.QuoteEmbedder { quote ->
+            assertEquals(revisedQuote, quote)
+            AssertionSearchRepository.Embedding(model, unitVector)
+        })
         val replacement = assertNotNull(revise.change.replacementAssertionId)
-        assertTrue(store.searchAssertions(project, model, close).assertions.isEmpty())
-        assertFalse(store.searchAssertions(project, model, close).indexComplete)
-        val replacing = assertNotNull(store.nextAssertionSearchBatch(project, model))
-        assertEquals(listOf(AssertionSearchRepository.Excerpt(replacement, revisedQuote)), replacing.excerpts)
-        store.publishAssertionSearchBatch(replacing, listOf(close))
-        assertEquals(replacement, store.searchAssertions(project, model, close).assertions.single().assertion.id)
+        assertEquals(replacement, store.searchAssertions(project, model, unitVector).assertions.single().assertion.id)
+        val restoredEmbedder = AssertionSearchRepository.QuoteEmbedder { quote ->
+            assertEquals(local.evidence.quote, quote)
+            AssertionSearchRepository.Embedding(model, unitVector)
+        }
+        store.undo(MemorySnapshot(project, revise.change.createdInRevision), actor, restoredEmbedder)
+        assertEquals(listOf(local.evidence), store.searchAssertions(project, model, unitVector).assertions)
 
-        store.undo(MemorySnapshot(project, revise.change.createdInRevision), actor)
-        val reopening = assertNotNull(store.nextAssertionSearchBatch(project, model))
-        assertEquals(listOf(local.evidence.assertion.id), reopening.excerpts.map { it.assertionId })
-        val retracted = store.change(project, AssertionRepository.ChangeRequest.Retract(local.evidence.assertion.id), actor)
-        store.publishAssertionSearchBatch(reopening, listOf(close))
-        assertEquals(AssertionSearchRepository.Result(MemorySnapshot(project, retracted.change.createdInRevision),
-            emptyList(), true), store.searchAssertions(project, model, close))
-        assertNull(store.nextAssertionSearchBatch(project, model))
+        val retracted = store.change(project, AssertionRepository.ChangeRequest.Retract(local.evidence.assertion.id), actor,
+            AssertionSearchRepository.QuoteEmbedder { error("Retraction must not call the embedding model") })
+        val withdrawnSnapshot = MemorySnapshot(project, retracted.change.createdInRevision)
+        assertEquals(AssertionSearchRepository.Result(withdrawnSnapshot, emptyList(), true), store.searchAssertions(project, model, unitVector))
+        assertEquals(listOf(local.evidence), store.list(local.snapshot, atlas, 1))
+        assertTrue(store.prepareReindexBatch(project, model).excerpts.isEmpty())
+
+        val failure = assertFailsWith<IllegalStateException> {
+            store.undo(withdrawnSnapshot, actor, AssertionSearchRepository.QuoteEmbedder { error("Synthetic provider failure") })
+        }
+        assertEquals("Synthetic provider failure", failure.message)
+        assertEquals(withdrawnSnapshot, store.searchAssertions(project, model, unitVector).snapshot)
+        assertTrue(store.searchAssertions(project, model, unitVector).assertions.isEmpty())
+        store.undo(withdrawnSnapshot, actor, restoredEmbedder)
+        assertEquals(AssertionSearchRepository.Result(local.snapshot, listOf(local.evidence), true),
+            store.searchAssertions(project, model, unitVector))
     }
 
     @Test
-    fun `Assertion search limits batches and excludes results from another model generation`() = database { store ->
-        val oldModel = AssertionSearchRepository.Model("embedding-v1", "local", "test-v1", 3)
+    fun `quote embedding runs outside the bank lock and publication rechecks the draft`() = withDatabase { source ->
+        val store = PostgresSemanticMemoryStore(source)
+        store.create(project, atlas, "Atlas", emptySet(), actor)
+        val basis = store.create(project, Entity.Id("entity:postgres"), "PostgreSQL", emptySet(), actor).snapshot
+        val input = recording(Entity.Id("entity:postgres"))
+        val recorded = store.record(project, input, actor, AssertionSearchRepository.QuoteEmbedder {
+            source.connection.use { connection ->
+                connection.prepareStatement("SELECT pg_try_advisory_xact_lock(hashtextextended(?, 0))").use { statement ->
+                    statement.setString(1, "semantic-memory:${project.value}")
+                    statement.executeQuery().use { rows ->
+                        assertTrue(rows.next())
+                        assertTrue(rows.getBoolean(1), "Embedding must not hold the bank write lock")
+                    }
+                }
+            }
+            assertEquals(basis, store.searchAssertions(project, model, unitVector).snapshot)
+            assertTrue(store.searchAssertions(project, model, unitVector).assertions.isEmpty())
+            AssertionSearchRepository.Embedding(model, unitVector)
+        })
+        val secondQuote = "Atlas schedules maintenance at dawn."
+        val draft = input.withQuote(secondQuote, recorded.evidence.frame.id)
+        val conflict = assertFailsWith<DuplicateMemoryRecordException> {
+            store.record(project, draft, actor, AssertionSearchRepository.QuoteEmbedder {
+                store.recordFixture(project, draft, actor)
+                AssertionSearchRepository.Embedding(model, unitVector)
+            })
+        }
+        assertEquals(DuplicateMemoryRecordException.RecordType.SOURCE, conflict.recordType)
+        val result = store.searchAssertions(project, model, unitVector)
+        assertEquals(recorded.snapshot.revision + 1, result.snapshot.revision)
+        assertEquals(setOf(recorded.evidence.quote, secondQuote), result.assertions.map { it.quote }.toSet())
+    }
+
+    @Test
+    fun `explicit reindex fills bounded batches without mixing generations`() = database { store ->
         val newModel = AssertionSearchRepository.Model("embedding-v2", "local", "test-v2", 2)
-        val oldVector = listOf(1f, 0f, 0f)
         val newVector = listOf(1f, 0f)
         val tool = Entity.Id("entity:postgres")
         store.create(project, atlas, "Atlas", emptySet(), actor)
         store.create(project, tool, "PostgreSQL", emptySet(), actor)
-        val first = store.record(project, recording(tool), actor)
-        repeat(AssertionSearchRepository.INDEX_BATCH_SIZE) { i ->
-            val quote = "Atlas Postgres note $i."
-            store.record(project, recording(tool).copy(source = AssertionRepository.SourceInput.New(quote, locator = null, observedAt = null),
-                anchor = AssertionRepository.AnchorInput.Quote(quote),
-                frame = AssertionRepository.FrameInput.Existing(first.evidence.frame.id)), actor)
+        val first = store.recordFixture(project, recording(tool), actor)
+        repeat(AssertionSearchRepository.REINDEX_BATCH_SIZE) { i ->
+            store.recordFixture(project, recording(tool).withQuote("Atlas Postgres note $i.", first.evidence.frame.id), actor)
         }
-        val firstBatch = assertNotNull(store.nextAssertionSearchBatch(project, oldModel))
-        assertEquals(AssertionSearchRepository.INDEX_BATCH_SIZE, firstBatch.excerpts.size)
-        store.publishAssertionSearchBatch(firstBatch, List(firstBatch.excerpts.size) { oldVector })
-        val oldResult = store.searchAssertions(project, oldModel, oldVector)
-        assertEquals(AssertionSearchRepository.CANDIDATE_LIMIT, oldResult.assertions.size)
-        assertFalse(oldResult.indexComplete)
-        val obsolete = assertNotNull(store.nextAssertionSearchBatch(project, oldModel))
-        assertEquals(1, obsolete.excerpts.size)
-        val beforeSwitch = store.searchAssertions(project, newModel, newVector)
-        assertTrue(beforeSwitch.assertions.isEmpty())
-        assertFalse(beforeSwitch.indexComplete)
-        val switched = assertNotNull(store.nextAssertionSearchBatch(project, newModel))
-        assertNotEquals(firstBatch.generation, switched.generation)
-        store.publishAssertionSearchBatch(obsolete, listOf(oldVector))
-        assertTrue(store.searchAssertions(project, newModel, newVector).assertions.isEmpty())
-        store.publishAssertionSearchBatch(switched, List(switched.excerpts.size) { newVector })
-        val last = assertNotNull(store.nextAssertionSearchBatch(project, newModel))
+        val old = store.searchAssertions(project, model, unitVector)
+        assertEquals(AssertionSearchRepository.CANDIDATE_LIMIT, old.assertions.size)
+        assertTrue(old.indexComplete)
+        val obsolete = store.prepareReindexBatch(project, model)
+        assertTrue(obsolete.excerpts.isEmpty())
+        val changeWithoutReindex = assertFailsWith<IllegalStateException> {
+            store.record(project, recording(tool).withQuote("Must not mix models.", first.evidence.frame.id), actor,
+                AssertionSearchRepository.QuoteEmbedder { AssertionSearchRepository.Embedding(newModel, newVector) })
+        }
+        assertContains(changeWithoutReindex.message.orEmpty(), "memory_assertion_reindex")
+        assertEquals(old.snapshot, store.searchAssertions(project, model, unitVector).snapshot)
+        assertEquals(AssertionSearchRepository.Result(old.snapshot, emptyList(), false), store.searchAssertions(project, newModel, newVector))
+
+        val switched = store.prepareReindexBatch(project, newModel)
+        assertEquals(AssertionSearchRepository.REINDEX_BATCH_SIZE, switched.excerpts.size)
+        assertEquals(old, store.searchAssertions(project, model, unitVector), "Preparing a batch must not rotate the index")
+        assertEquals(AssertionSearchRepository.ReindexResult(switched.excerpts.size, false),
+            store.publishReindexBatch(switched, List(switched.excerpts.size) { newVector }))
+        assertFailsWith<IllegalStateException> { store.publishReindexBatch(obsolete, emptyList()) }
+        assertTrue(store.searchAssertions(project, model, unitVector).assertions.isEmpty())
+        val last = store.prepareReindexBatch(project, newModel)
+        assertNotEquals(switched.expectedGeneration, last.expectedGeneration)
         assertEquals(1, last.excerpts.size)
-        store.publishAssertionSearchBatch(last, listOf(newVector))
+        assertEquals(AssertionSearchRepository.ReindexResult(1, true), store.publishReindexBatch(last, listOf(newVector)))
         assertTrue(store.searchAssertions(project, newModel, newVector).indexComplete)
-        assertNull(store.nextAssertionSearchBatch(project, newModel))
+        assertTrue(store.prepareReindexBatch(project, newModel).excerpts.isEmpty())
     }
 
     @Test
-    fun `Assertion search migration queues existing active evidence without loading full Sources`() =
+    fun `upgrade keeps indexed quotes and explicitly fills only missing active excerpts`() =
         withDatabase(includeAssertionSearch = false) { source ->
             val store = PostgresSemanticMemoryStore(source)
-            val model = AssertionSearchRepository.Model("embedding", "local", "test", 3)
             val tool = Entity.Id("entity:postgres")
             store.create(project, atlas, "Atlas", emptySet(), actor)
             store.create(project, tool, "PostgreSQL", emptySet(), actor)
-            val old = store.record(project, recording(tool), actor)
+
+            // Seed records as they were written before V123 provided an index.
+            fun legacyWrite(recording: AssertionRepository.Recording): Assertion.Evidence = source.connection.use { connection ->
+                connection.autoCommit = false
+                val revisions = PostgresSemanticRevisions(connection, project)
+                val head = MemorySnapshot(project, checkNotNull(revisions.find(MemorySnapshot.Selection())).number)
+                val revision = revisions.next(Clock.System.now(), actor)
+                val records = PostgresSemanticAssertionRecords(connection)
+                val prepared = records.prepare(head, revision.number, recording)
+                revisions.publish(revision)
+                records.insert(prepared)
+                connection.commit()
+                prepared.evidence
+            }
+            val withdrawn = legacyWrite(recording(tool))
+            source.connection.use { connection ->
+                connection.autoCommit = false
+                val revisions = PostgresSemanticRevisions(connection, project)
+                val revision = revisions.next(Clock.System.now(), actor)
+                revisions.publish(revision)
+                PostgresSemanticAssertionRecords(connection).insertChange(Assertion.Change(project, withdrawn.assertion.id, revision.number), null)
+                connection.commit()
+            }
+            val indexed = legacyWrite(recording(tool).withQuote("An already indexed quote.", withdrawn.frame.id))
             val quote = "Atlas will keep PostgreSQL."
-            val active = store.record(project, recording(tool).copy(
-                source = AssertionRepository.SourceInput.New("Header\n$quote\nFooter", locator = null, observedAt = null),
-                anchor = AssertionRepository.AnchorInput.Quote(quote),
-                frame = AssertionRepository.FrameInput.Existing(old.evidence.frame.id)), actor)
-            store.change(project, AssertionRepository.ChangeRequest.Retract(old.evidence.assertion.id), actor)
+            val missing = legacyWrite(recording(tool).withQuote(quote, withdrawn.frame.id).copy(
+                source = AssertionRepository.SourceInput.New("📌 Header\n$quote\nFooter", locator = null, observedAt = null),
+            ))
             applyMemoryMigrations(source, ASSERTION_SEARCH_MIGRATION)
-            val batch = assertNotNull(store.nextAssertionSearchBatch(project, model))
-            assertEquals(listOf(AssertionSearchRepository.Excerpt(active.evidence.assertion.id, quote)), batch.excerpts)
+            val before = store.prepareReindexBatch(project, model)
+            assertEquals(setOf(indexed.assertion.id, missing.assertion.id), before.excerpts.map { it.assertionId }.toSet())
+            val ready = before.copy(excerpts = before.excerpts.filter { it.assertionId == indexed.assertion.id })
+            assertEquals(AssertionSearchRepository.ReindexResult(1, false), store.publishReindexBatch(ready, listOf(unitVector)))
+            val searchBefore = store.searchAssertions(project, model, unitVector)
+            assertEquals(listOf(indexed), searchBefore.assertions)
+
+            applyMemoryMigrations(source, SYNCHRONOUS_SEARCH_MIGRATION)
+            assertEquals(searchBefore, store.searchAssertions(project, model, unitVector))
+            val backfill = store.prepareReindexBatch(project, model)
+            assertEquals(listOf(AssertionSearchRepository.Excerpt(missing.assertion.id, quote)), backfill.excerpts)
+            assertEquals(AssertionSearchRepository.ReindexResult(1, true), store.publishReindexBatch(backfill, listOf(unitVector)))
+            val result = store.searchAssertions(project, model, unitVector)
+            assertEquals(searchBefore.snapshot, result.snapshot, "Index maintenance does not publish a memory revision")
+            assertTrue(result.indexComplete)
+            assertEquals(setOf(indexed, missing), result.assertions.toSet())
         }
+
+    private fun AssertionRepository.Recording.withQuote(quote: String, frameId: Frame.Id) = copy(
+        source = AssertionRepository.SourceInput.New(quote, locator = null, observedAt = null),
+        anchor = AssertionRepository.AnchorInput.Quote(quote),
+        frame = AssertionRepository.FrameInput.Existing(frameId),
+    )
+
+    private suspend fun PostgresSemanticMemoryStore.recordFixture(
+        namespace: MemoryNamespace, input: AssertionRepository.Recording, actor: MemoryRevision.Actor,
+    ) = record(namespace, input, actor, fixtureEmbedder)
+
+    private suspend fun PostgresSemanticMemoryStore.changeFixture(
+        namespace: MemoryNamespace, input: AssertionRepository.ChangeRequest, actor: MemoryRevision.Actor,
+    ) = change(namespace, input, actor, fixtureEmbedder)
+
+    private suspend fun PostgresSemanticMemoryStore.undoFixture(expected: MemorySnapshot, actor: MemoryRevision.Actor) =
+        undo(expected, actor, fixtureEmbedder)
 
     private fun Entity.State.nameHit(match: EntitySearchHit.Match = EntitySearchHit.Match.EXACT_CANONICAL_NAME) =
         EntitySearchHit(entity.id, canonicalName, match)
@@ -943,7 +1036,7 @@ class PostgresSemanticMemoryStoreTest {
                 "V118__semantic_memory_assertion_changes.sql", "V119__semantic_memory_revision_undos.sql",
             )
             if (includeRoleLiterals) applyMemoryMigrations(source, ROLE_LITERALS_MIGRATION, FRAME_FINGERPRINTS_MIGRATION)
-            if (includeAssertionSearch) applyMemoryMigrations(source, ASSERTION_SEARCH_MIGRATION)
+            if (includeAssertionSearch) applyMemoryMigrations(source, ASSERTION_SEARCH_MIGRATION, SYNCHRONOUS_SEARCH_MIGRATION)
             block(source)
         } finally {
             admin.connection.use { connection -> connection.createStatement().use { it.execute("DROP SCHEMA $schema CASCADE") } }
@@ -963,12 +1056,12 @@ class PostgresSemanticMemoryStoreTest {
         override fun now(): Instant = at
     }
 
-    private fun DataSource.beforeCommit(assertions: () -> Unit): DataSource = object : DataSource by this {
+    private fun DataSource.beforeWriteCommit(assertions: () -> Unit): DataSource = object : DataSource by this {
         override fun getConnection(): Connection {
-            val delegate = this@beforeCommit.connection
+            val delegate = this@beforeWriteCommit.connection
             return object : Connection by delegate {
                 override fun commit() {
-                    assertions()
+                    if (!delegate.isReadOnly) assertions()
                     delegate.commit()
                 }
             }

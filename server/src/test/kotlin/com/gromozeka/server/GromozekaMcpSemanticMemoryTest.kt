@@ -26,11 +26,13 @@ import org.slf4j.LoggerFactory
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post
 
 class GromozekaMcpSemanticMemoryTest {
+    private val embedder = AssertionSearchRepository.QuoteEmbedder { error("Unexpected model call") }
+
     @Test
     fun `only manual semantic memory tools are listed and require a project`() = runBlocking<Unit> {
         val (fixture, _) = fixture()
         val tools = fixture.service.list(fixture.caller)
-        assertEquals(semanticMemoryToolNames - MEMORY_ASSERTION_SEARCH_TOOL_NAME, tools.map { it.name }.toSet())
+        assertEquals(semanticMemoryToolNames - setOf(MEMORY_ASSERTION_SEARCH_TOOL_NAME, MEMORY_ASSERTION_REINDEX_TOOL_NAME), tools.map { it.name }.toSet())
         for (tool in tools) {
             val properties = Json.parseToJsonElement(tool.inputSchema).jsonObject.getValue("properties").jsonObject
             val envelope = properties.getValue("_grz").jsonObject
@@ -243,11 +245,11 @@ class GromozekaMcpSemanticMemoryTest {
         val namespace = MemoryNamespace.forProject(fixture.project.id)
         val expected = MemorySnapshot(namespace, 7)
         val actor = MemoryRevision.Actor(fixture.user.id)
-        Mockito.`when`(undo.undo(expected, actor)).thenReturn(MemoryRevision.UndoResult(7, MemorySnapshot(namespace, 6)))
+        Mockito.`when`(undo.undo(expected, actor, embedder)).thenReturn(MemoryRevision.UndoResult(7, MemorySnapshot(namespace, 6)))
         val result = fixture.call(MEMORY_REVISION_UNDO_TOOL_NAME, input)
         assertFalse(result.isError, result.renderText())
         assertEquals(JsonPrimitive(6), result.structuredContent?.get("revision"))
-        Mockito.verify(undo).undo(expected, actor)
+        Mockito.verify(undo).undo(expected, actor, embedder)
     }
 
     private suspend fun fixture(
@@ -258,12 +260,12 @@ class GromozekaMcpSemanticMemoryTest {
         val fixture = UnifiedMcpTestFixture(object : AiToolProvider { override fun getTools() = callbacks }).initialize()
         val repository = UnifiedMcpTestFixture.mock<EntityRepository>()
         val service = EntityApplicationService(repository, fixture.projects)
-        val assertionService = AssertionApplicationService(assertions, fixture.projects)
+        val assertionService = AssertionApplicationService(assertions, fixture.projects, embedder)
         callbacks = listOf(MemoryEntityCreateToolCallback(service), MemoryEntityGetToolCallback(service),
             MemoryEntitySearchToolCallback(service), MemoryEntityRenameToolCallback(service),
             MemoryAssertionRecordToolCallback(assertionService), MemoryAssertionChangeToolCallback(assertionService),
             MemoryAssertionListToolCallback(assertionService),
-            MemoryRevisionUndoToolCallback(MemoryRevisionUndoService(undo, fixture.projects)),
+            MemoryRevisionUndoToolCallback(MemoryRevisionUndoService(undo, fixture.projects, embedder)),
             mcpTestTool("memory_remember"), mcpTestTool("memory_maintenance"))
         return fixture to repository
     }

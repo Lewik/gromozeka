@@ -1729,22 +1729,32 @@ Recording or revising also rejects an active Assertion with the same Source ID,
 exact range, and Frame ID. A rejected revision does not close its target.
 An inactive Assertion does not block a later recording of that passage.
 
-`memory_assertion_search` is a separate entry point for an approximate clue.
-It is disabled until the owner selects a model configuration under **Settings →
-AI → Runtime → Manual memory / Assertion search** and saves the catalog. The
-configuration picks an OpenAI API or OpenAI-compatible connection with an
-embedding model. Select **Not configured** to turn this search off. This is
-separate from the old memory embedding assignment. The chosen provider receives
-the query and saved quote excerpts, not the surrounding Source text.
+To record, revise, or search Assertions by meaning, select an embedding model
+under **Settings → AI → Runtime → Manual memory / Assertion search**. This uses
+an OpenAI API or OpenAI-compatible connection, separate from the old memory
+assignment. The connection receives exact quote excerpts and search queries,
+not the surrounding Source text. Exact reads work without the assignment.
 
-The background job indexes active quote excerpts in bounded batches, outside
-memory publication transactions. A model change starts a new search index for
-that bank. PostgreSQL ranks at most five candidates from the bank's own HNSW
-partition, then hydrates only those Assertions. Results describe the current
-bank revision and carry `index_complete`; an incomplete index can miss records.
-Search ranks candidates, not facts. Verify the quote and follow Entity IDs at
-the returned revision. Revise, retract, and Undo update active search visibility
-transactionally; historical reads still use the existing snapshot tools.
+Recording and revising generate an embedding before taking the bank write lock.
+The server rechecks the evidence under the lock and publishes the revision and
+vector in one transaction. An embedding error leaves the bank unchanged. A
+retraction needs no model call; an Undo that reopens an Assertion embeds its
+original quote before restoring it. Undo of an ordinary write needs no embedding.
+
+`memory_assertion_search` ranks up to five active Assertions by their saved
+quotes in the bank's own HNSW partition. Check the quotes and follow Entity IDs at
+the returned revision. The result carries `index_complete`: an incomplete index
+can miss evidence, and even a close result is only a candidate.
+
+There is no background indexing queue. For an existing bank with missing vectors
+or a changed model, use `memory_assertion_reindex` in that project. It requires
+project `WRITE`, embeds up to 32 active quotes per call, and returns `indexed`
+and `index_complete` without publishing a memory revision. Repeat while the
+index is incomplete; a failed batch is not automatically retried. When the model
+changes, the first successful batch starts a new index for that bank rather than
+mixing vectors. Until that batch succeeds, new Assertions that would mix models
+fail with a reindex instruction. Existing vectors are kept on upgrade when the
+model does not change.
 
 `memory_assertion_list` finds Assertions that reference an Entity in any role
 on the selected revision. It returns each Assertion once even if more than one

@@ -4,6 +4,7 @@ import com.gromozeka.application.service.ConversationArtifactApplicationService
 import com.gromozeka.application.service.memory.MEMORY_ASSERTION_CHANGE_TOOL_NAME
 import com.gromozeka.application.service.memory.MEMORY_ASSERTION_LIST_TOOL_NAME
 import com.gromozeka.application.service.memory.MEMORY_ASSERTION_RECORD_TOOL_NAME
+import com.gromozeka.application.service.memory.MEMORY_ASSERTION_REINDEX_TOOL_NAME
 import com.gromozeka.application.service.memory.MEMORY_ASSERTION_SEARCH_TOOL_NAME
 import com.gromozeka.application.service.memory.MEMORY_ENTITY_CREATE_TOOL_NAME
 import com.gromozeka.application.service.memory.MEMORY_ENTITY_GET_TOOL_NAME
@@ -15,18 +16,20 @@ import com.gromozeka.domain.model.Conversation.Message.ContentItem
 import com.gromozeka.domain.model.Project
 import com.gromozeka.domain.model.Settings
 import com.gromozeka.domain.model.User
+import com.gromozeka.domain.model.ai.AiCallException
+import com.gromozeka.domain.model.ai.AiCallFailure
 import com.gromozeka.domain.model.ai.AiCatalog
 import com.gromozeka.domain.model.ai.AiConnection
 import com.gromozeka.domain.model.ai.AiRuntimeAssignment
 import com.gromozeka.domain.model.ai.resolveEmbeddingDimensions
 import com.gromozeka.domain.model.memory.MemoryNamespace
 import com.gromozeka.domain.model.memory.semantic.AssertionRepository
-import com.gromozeka.domain.model.memory.semantic.AssertionSearchRepository
 import com.gromozeka.domain.model.memory.semantic.Entity
 import com.gromozeka.domain.model.memory.semantic.MemorySnapshot
 import com.gromozeka.domain.model.safeToolOutputText
 import com.gromozeka.domain.repository.NamedSecretRepository
 import com.gromozeka.domain.repository.ProjectRepository
+import com.gromozeka.domain.service.AiConfigurationService
 import com.gromozeka.domain.service.AiEmbeddingRequest
 import com.gromozeka.domain.service.AiEmbeddingResponse
 import com.gromozeka.domain.service.AiEmbeddingVector
@@ -40,9 +43,7 @@ import com.gromozeka.server.testsupport.app.ServerTestHarness
 import java.sql.DriverManager
 import java.util.UUID
 import kotlin.test.*
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.*
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable
 import org.mockito.Mockito
@@ -635,33 +636,32 @@ class PostgresSemanticMemoryMcpTest {
     }
 
     @Test
-    fun `MCP Assertion search is disabled without a manual memory model assignment`() = withGateway { api, _, _ ->
+    fun `MCP requires a manual memory model for embedding without blocking exact reads`() = withGateway(enableManualEmbeddings = false) { api, context, _ ->
+        val atlas = api.createEntity("Atlas")
+        val postgres = api.createEntity("PostgreSQL")
         val response = api.rawCall(MEMORY_ASSERTION_SEARCH_TOOL_NAME, """{"query":"parallel writes"}""")
         assertNull(response["result"])
         assertNotNull(response["error"]?.jsonObject)
+        val failure = api.call(MEMORY_ASSERTION_RECORD_TOOL_NAME, api.recordInput(atlas, postgres, "A synthetic quote."))
+        assertTrue(failure.getValue("isError").jsonPrimitive.boolean)
+        assertContains(failure.toString(), "Configure an enabled embedding model")
+        assertEquals(JsonPrimitive(2), api.page(atlas).body["revision"])
+        assertTrue(api.list(atlas).isEmpty())
+        assertTrue(context.getBean(SearchFixtureEmbeddingProvider::class.java).inputs.isEmpty())
     }
 
     @Test
-    fun `MCP Assertion search reads the background index and returns exact evidence on one revision`() = withGateway(
-        additionalSources = listOf(AssertionSearchTestConfiguration::class.java),
-        aiCatalogTransform = ::withManualSearchEmbeddings,
-        cassetteMode = "off",
-    ) { api, context, _ ->
+    fun `MCP Assertion search sees the quote immediately on its publication revision`() = withGateway { api, context, _ ->
         val atlas = api.createEntity("Atlas")
         val postgres = api.createEntity("PostgreSQL")
         val quote = "Atlas uses PostgreSQL for parallel writes."
-        val recorded = api.recordSource(atlas, postgres, quote)
-        val store = context.getBean(AssertionSearchRepository::class.java)
         val provider = context.getBean(SearchFixtureEmbeddingProvider::class.java)
-        val namespace = MemoryNamespace.forProject(api.project)
-        withTimeout(20_000) {
-            while (!provider.probeIndex(store, namespace).indexComplete) delay(80)
-        }
+        val recorded = api.recordSource(atlas, postgres, quote)
+        assertEquals(listOf(quote), provider.inputs.toList())
         val result = api.success(MEMORY_ASSERTION_SEARCH_TOOL_NAME, """{"query":"parallel writes"}""")
         assertEquals(recorded["revision"], result["revision"])
         assertEquals(JsonPrimitive(true), result["index_complete"])
         assertEquals(listOf(recorded.getValue("evidence")), result.getValue("matches").jsonArray.toList())
-        assertEquals(listOf(quote, "parallel writes"), provider.inputs.toList())
         val missingProject = api.rawCall(MEMORY_ASSERTION_SEARCH_TOOL_NAME,
             """{"query":"parallel writes"}""", includeProjectContext = false)
         assertTrue(missingProject["error"] != null ||
@@ -669,15 +669,90 @@ class PostgresSemanticMemoryMcpTest {
         assertEquals(listOf(quote, "parallel writes"), provider.inputs.toList())
     }
 
-    private fun withManualSearchEmbeddings(catalog: AiCatalog): AiCatalog {
+    @Test
+    fun `MCP embedding failure publishes no Assertion or correction and does not block withdrawal`() = withGateway { api, context, _ ->
+        val atlas = api.createEntity("Atlas")
+        val postgres = api.createEntity("PostgreSQL")
+        val provider = context.getBean(SearchFixtureEmbeddingProvider::class.java)
+        val original = "Atlas uses PostgreSQL for reporting."
+        provider.rejectCalls = true
+        val initialFailure = api.call(MEMORY_ASSERTION_RECORD_TOOL_NAME, api.recordInput(atlas, postgres, original))
+        assertTrue(initialFailure.getValue("isError").jsonPrimitive.boolean)
+        assertContains(initialFailure.toString(), "AI endpoint returned an HTTP error")
+        assertEquals(JsonPrimitive(2), api.page(atlas).body["revision"])
+        assertTrue(api.list(atlas).isEmpty())
+        assertEquals(listOf(original), provider.inputs.toList(), "The failed operation must not enqueue a retry")
+
+        provider.rejectCalls = false
+        val recorded = api.recordSource(atlas, postgres, original)
+        val evidence = recorded.getValue("evidence").jsonObject
+        val id = evidence.record("assertion", "id")
+        val frameId = evidence.record("frame", "id")
+        provider.rejectCalls = true
+        val replacement = api.recordInput(atlas, postgres, "Atlas uses PostgreSQL for imports.", frameId)
+        val rejected = api.call(MEMORY_ASSERTION_CHANGE_TOOL_NAME,
+            """{"assertion_id":$id,"action":"revise","replacement":$replacement}""")
+        assertTrue(rejected.getValue("isError").jsonPrimitive.boolean)
+        assertEquals(recorded["revision"], api.page(atlas).body["revision"])
+        assertEquals(listOf(evidence), api.list(atlas))
+
+        val callsBeforeWithdrawal = provider.inputs.toList()
+        val retracted = api.success(MEMORY_ASSERTION_CHANGE_TOOL_NAME, """{"assertion_id":$id,"action":"retract"}""")
+        assertEquals(callsBeforeWithdrawal, provider.inputs.toList())
+        val undo = """{"expected_revision":${retracted.getValue("revision")}}"""
+        assertTrue(api.call(MEMORY_REVISION_UNDO_TOOL_NAME, undo).getValue("isError").jsonPrimitive.boolean)
+        assertEquals(retracted["revision"], api.page(atlas).body["revision"])
+        assertTrue(api.list(atlas).isEmpty())
+        provider.rejectCalls = false
+        val restored = api.success(MEMORY_REVISION_UNDO_TOOL_NAME, undo)
+        val result = api.success(MEMORY_ASSERTION_SEARCH_TOOL_NAME, """{"query":"reporting"}""")
+        assertEquals(restored["revision"], result["revision"])
+        assertEquals(JsonPrimitive(true), result["index_complete"])
+        assertEquals(listOf(evidence), result.getValue("matches").jsonArray.toList())
+    }
+
+    @Test
+    fun `MCP explicitly reindexes one project when its embedding model changes`() = withGateway { api, context, _ ->
+        val atlas = api.createEntity("Atlas")
+        val postgres = api.createEntity("PostgreSQL")
+        val quote = "Atlas uses PostgreSQL for reports."
+        val recorded = api.recordSource(atlas, postgres, quote)
+        val provider = context.getBean(SearchFixtureEmbeddingProvider::class.java)
+        val configuration = context.getBean(AiConfigurationService::class.java)
+        val baseline = configuration.snapshot
+        val replacement = baseline.catalog.modelConfigurations.single { it.providerModelId == "text-embedding-3-small" }
+        configuration.replaceCatalog(baseline.catalog.copy(runtimeAssignments = baseline.catalog.runtimeAssignments.map {
+            if (it.purpose == AiRuntimeAssignment.Purpose.MANUAL_MEMORY_EMBEDDINGS) {
+                it.copy(selection = it.selection.copy(modelConfigurationId = replacement.id))
+            } else it
+        }), baseline.revision)
+
+        val query = """{"query":"reports"}"""
+        val before = api.success(MEMORY_ASSERTION_SEARCH_TOOL_NAME, query)
+        assertEquals(JsonPrimitive(false), before["index_complete"])
+        assertTrue(before.getValue("matches").jsonArray.isEmpty())
+        val rebuilt = api.success(MEMORY_ASSERTION_REINDEX_TOOL_NAME, "{}")
+        assertEquals(JsonPrimitive(1), rebuilt["indexed"])
+        assertEquals(JsonPrimitive(true), rebuilt["index_complete"])
+        val after = api.success(MEMORY_ASSERTION_SEARCH_TOOL_NAME, query)
+        assertEquals(recorded["revision"], after["revision"])
+        assertEquals(listOf(recorded.getValue("evidence")), after.getValue("matches").jsonArray.toList())
+        assertEquals(listOf(quote, "reports", quote, "reports"), provider.inputs.toList())
+        val complete = api.success(MEMORY_ASSERTION_REINDEX_TOOL_NAME, "{}")
+        assertEquals(JsonPrimitive(0), complete["indexed"])
+        assertEquals(JsonPrimitive(true), complete["index_complete"])
+        assertEquals(4, provider.inputs.size)
+    }
+
+    private fun withFixtureEmbeddings(catalog: AiCatalog, enableManualEmbeddings: Boolean): AiCatalog {
         val enabled = ServerTestHarness.openAiSubscriptionCatalog(catalog, "gpt-5.5")
         val selection = requireNotNull(enabled.runtimeSelectionFor(AiRuntimeAssignment.Purpose.MEMORY_EMBEDDINGS))
+        val assignment = AiRuntimeAssignment(AiRuntimeAssignment.Purpose.MANUAL_MEMORY_EMBEDDINGS, selection)
         return enabled.copy(
             connections = enabled.connections.map { connection ->
                 if (connection is AiConnection.OpenAiApi) connection.copy(baseUrl = "http://127.0.0.1:1") else connection
             },
-            runtimeAssignments = enabled.runtimeAssignments +
-                AiRuntimeAssignment(AiRuntimeAssignment.Purpose.MANUAL_MEMORY_EMBEDDINGS, selection),
+            runtimeAssignments = if (enableManualEmbeddings) enabled.runtimeAssignments + assignment else enabled.runtimeAssignments,
         )
     }
 
@@ -690,25 +765,19 @@ class PostgresSemanticMemoryMcpTest {
 
     class SearchFixtureEmbeddingProvider : DirectAiEmbeddingProvider {
         val inputs = java.util.concurrent.CopyOnWriteArrayList<String>()
-        private val model = kotlinx.coroutines.CompletableDeferred<AssertionSearchRepository.Model>()
+        @Volatile var rejectCalls = false
 
         override suspend fun embed(runtime: ResolvedAiRuntime, request: AiEmbeddingRequest): AiEmbeddingResponse {
             assertFalse(request.useCache)
             inputs.addAll(request.inputs)
+            if (rejectCalls) throw AiCallException(AiCallFailure(AiCallFailure.Kind.HTTP_ERROR, AiCallFailure.Outcome.REJECTED,
+                attempts = 1, httpStatus = 503))
             val configuration = runtime.modelConfiguration
             val dimensions = configuration.resolveEmbeddingDimensions(runtime.modelSpec)
-            model.complete(AssertionSearchRepository.Model(configuration.id.value, runtime.connection.id.value,
-                configuration.providerModelId, dimensions))
+            val vector = List(dimensions) { if (it == 0) 1f else 0f }
             return AiEmbeddingResponse(configuration.providerModelId, dimensions,
-                request.inputs.mapIndexed { index, _ -> AiEmbeddingVector(index, unitVector(dimensions)) })
+                request.inputs.mapIndexed { index, _ -> AiEmbeddingVector(index, vector) })
         }
-
-        suspend fun probeIndex(store: AssertionSearchRepository, namespace: MemoryNamespace): AssertionSearchRepository.Result {
-            val current = model.await()
-            return store.searchAssertions(namespace, current, unitVector(current.dimensions))
-        }
-
-        private fun unitVector(dimensions: Int): List<Float> = List(dimensions) { if (it == 0) 1f else 0f }
     }
 
     @TestConfiguration(proxyBeanMethods = false)
@@ -720,8 +789,7 @@ class PostgresSemanticMemoryMcpTest {
 
     private fun withGateway(
         additionalSources: List<Class<*>> = emptyList(),
-        aiCatalogTransform: (AiCatalog) -> AiCatalog = { it },
-        cassetteMode: String = "replay-only",
+        enableManualEmbeddings: Boolean = true,
         block: suspend (Caller, ConfigurableApplicationContext, User.Id) -> Unit,
     ) = runBlocking<Unit> {
         val url = requireNotNull(System.getenv("GROMOZEKA_POSTGRES_URL"))
@@ -730,16 +798,17 @@ class PostgresSemanticMemoryMcpTest {
         val schema = "semantic_mcp_${UUID.randomUUID().toString().replace("-", "")}"
         try {
             ServerTestHarness(settings = Settings(), subscriptionSession = null, aiCatalogTransform = { it },
-                additionalSources = additionalSources, systemProperties = mapOf(
+                additionalSources = listOf(AssertionSearchTestConfiguration::class.java) + additionalSources,
+                systemProperties = mapOf(
                 "gromozeka.postgres.jdbc-url" to url, "gromozeka.postgres.username" to username,
                 "gromozeka.postgres.password" to password, "gromozeka.postgres.schema" to schema,
-                "gromozeka.llm.cassette.mode" to cassetteMode,
+                "gromozeka.llm.cassette.mode" to "off",
             )).use { harness ->
                 val context = harness.context
-                val configuration = context.getBean(com.gromozeka.domain.service.AiConfigurationService::class.java)
+                val configuration = context.getBean(AiConfigurationService::class.java)
                 val baseline = configuration.snapshot
-                val catalog = aiCatalogTransform(baseline.catalog)
-                if (catalog != baseline.catalog) configuration.replaceCatalog(catalog, baseline.revision)
+                val catalog = withFixtureEmbeddings(baseline.catalog, enableManualEmbeddings)
+                configuration.replaceCatalog(catalog, baseline.revision)
                 val authentication = context.getBean(AuthenticationService::class.java)
                 val session = authentication.createFirstUser(
                     assertNotNull(context.getBean(FirstUserBootstrapToken::class.java).currentToken()),
@@ -800,7 +869,10 @@ class PostgresSemanticMemoryMcpTest {
             buildJsonObject { put("canonical_name", name) }.toString()).record("entity", "id")
 
         suspend fun recordSource(atlas: JsonPrimitive, postgres: JsonPrimitive, quote: String, frameId: JsonPrimitive? = null) =
-            success(MEMORY_ASSERTION_RECORD_TOOL_NAME, buildJsonObject {
+            success(MEMORY_ASSERTION_RECORD_TOOL_NAME, recordInput(atlas, postgres, quote, frameId))
+
+        fun recordInput(atlas: JsonPrimitive, postgres: JsonPrimitive, quote: String, frameId: JsonPrimitive? = null) =
+            buildJsonObject {
                 putJsonObject("source") { put("content", quote) }
                 putJsonObject("anchor") { put("quote", quote) }
                 putJsonObject("frame") {
@@ -815,7 +887,7 @@ class PostgresSemanticMemoryMcpTest {
                         }
                     }
                 }
-            }.toString())
+            }.toString()
 
         suspend fun list(entityId: JsonPrimitive, revision: Long? = null) = success(MEMORY_ASSERTION_LIST_TOOL_NAME,
             listInput(entityId, revision = revision)).getValue("assertions").jsonArray.toList()
