@@ -1737,9 +1737,12 @@ not the surrounding Source text. Exact reads work without the assignment.
 
 Recording and revising generate an embedding before taking the bank write lock.
 The server rechecks the evidence under the lock and publishes the revision and
-vector in one transaction. An embedding error leaves the bank unchanged. A
-retraction needs no model call; an Undo that reopens an Assertion embeds its
-original quote before restoring it. Undo of an ordinary write needs no embedding.
+vector in one transaction. The quote goes to the model in full, without
+truncation. An embedding error leaves the bank unchanged. If the model rejects
+the length, choose a shorter exact excerpt that preserves the key fact and
+important qualifications. A retraction needs no model call; an Undo that reopens
+an Assertion embeds its original quote before restoring it. Undo of an ordinary
+write needs no embedding.
 
 `memory_assertion_search` ranks up to five active Assertions by their saved
 quotes in the bank's own HNSW partition. Check the quotes and follow Entity IDs at

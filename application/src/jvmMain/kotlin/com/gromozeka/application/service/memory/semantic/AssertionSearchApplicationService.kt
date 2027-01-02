@@ -1,6 +1,8 @@
 package com.gromozeka.application.service.memory.semantic
 
 import com.gromozeka.domain.model.ProjectPermission
+import com.gromozeka.domain.model.ai.AiCallException
+import com.gromozeka.domain.model.ai.AiCallFailure
 import com.gromozeka.domain.model.ai.AiCatalogSnapshot
 import com.gromozeka.domain.model.ai.AiRuntimeAssignment
 import com.gromozeka.domain.model.ai.AiRuntimeSelection
@@ -31,13 +33,13 @@ class AssertionSearchApplicationService(
         val namespace = caller.bank(projects, ProjectPermission.READ)
         require(query.isNotBlank() && query.length <= MAX_QUERY_LENGTH) { "Invalid Assertion search query length" }
         val runtime = requireRuntime()
-        val vector = embed(runtime, listOf(query)).single()
+        val vector = embed(runtime, listOf(query.trim())).single()
         return repository.searchAssertions(namespace, runtime.model, vector)
     }
 
     override suspend fun embedQuote(quote: String): AssertionSearchRepository.Embedding {
         val runtime = requireRuntime()
-        return AssertionSearchRepository.Embedding(runtime.model, embed(runtime, listOf(quote)).single())
+        return AssertionSearchRepository.Embedding(runtime.model, embedQuotes(runtime, listOf(quote)).single())
     }
 
     suspend fun reindex(caller: SemanticMemoryCaller): AssertionSearchRepository.ReindexResult {
@@ -47,7 +49,7 @@ class AssertionSearchApplicationService(
         val vectors = if (batch.excerpts.isEmpty()) {
             check(requireRuntime() == runtime) { "Manual memory embedding configuration changed; start the operation again" }
             emptyList()
-        } else embed(runtime, batch.excerpts.map { it.quote })
+        } else embedQuotes(runtime, batch.excerpts.map { it.quote })
         return repository.publishReindexBatch(batch, vectors)
     }
 
@@ -59,25 +61,34 @@ class AssertionSearchApplicationService(
         val selection: AiRuntimeSelection,
         val resolved: ResolvedAiRuntime,
         val model: AssertionSearchRepository.Model,
-        val maxInputTokens: Int?,
     )
 
     private fun resolveRuntime(snapshot: AiCatalogSnapshot): Runtime? {
         val selection = snapshot.availableRuntimeSelectionFor(purpose) ?: return null
         val runtime = checkNotNull(snapshot.resolveRuntimeIfAvailable(selection))
         val spec = runtime.modelSpec
-        val limits = checkNotNull(spec.limits.embeddings) { "Assertion search embedding model has no embedding limits" }
         val model = AssertionSearchRepository.Model(
             selection.modelConfigurationId.value, runtime.connection.id.value, runtime.modelConfiguration.providerModelId,
             runtime.modelConfiguration.resolveEmbeddingDimensions(spec),
         )
-        return Runtime(selection, runtime, model, limits.maxInputTokens)
+        return Runtime(selection, runtime, model)
+    }
+
+    private suspend fun embedQuotes(runtime: Runtime, quotes: List<String>): List<List<Float>> = try {
+        embed(runtime, quotes)
+    } catch (error: AiCallException) {
+        if (error.failure.kind != AiCallFailure.Kind.INPUT_TOKEN_LIMIT) throw error
+        throw IllegalArgumentException(
+            "A quote is too long for the selected embedding model. Choose a shorter exact excerpt that preserves " +
+                "the key fact and important qualifications, or reconsider what to record.",
+            error,
+        )
     }
 
     private suspend fun embed(runtime: Runtime, texts: List<String>): List<List<Float>> {
         // The search index already stores these vectors. The shared cache does not distinguish connections.
         val response = embeddings.embed(AiEmbeddingRequest(
-            runtime.selection, texts.map { it.embeddingInput(runtime.maxInputTokens) }, useCache = false,
+            runtime.selection, texts, useCache = false,
         ))
         check(response.modelId == runtime.model.providerModelId && response.dimensions == runtime.model.dimensions) {
             "Assertion search received embeddings from a different model or dimension"
@@ -91,26 +102,4 @@ class AssertionSearchApplicationService(
     companion object {
         const val MAX_QUERY_LENGTH = 1024
     }
-}
-
-private fun String.embeddingInput(maxInputTokens: Int?): String {
-    val text = trim()
-    if (maxInputTokens == null) return text
-    // A UTF-8 byte budget is conservative for the configured model's token limit.
-    var bytes = 0
-    var end = 0
-    while (end < text.length) {
-        val codePoint = text.codePointAt(end)
-        val byteCount = when {
-            codePoint <= 0x7f -> 1
-            codePoint <= 0x7ff -> 2
-            codePoint <= 0xffff -> 3
-            else -> 4
-        }
-        if (bytes + byteCount > maxInputTokens) break
-        bytes += byteCount
-        end += Character.charCount(codePoint)
-    }
-    check(end > 0) { "Assertion search embedding token limit is too small" }
-    return text.substring(0, end)
 }

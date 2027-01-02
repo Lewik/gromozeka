@@ -654,7 +654,7 @@ class PostgresSemanticMemoryMcpTest {
     fun `MCP Assertion search sees the quote immediately on its publication revision`() = withGateway { api, context, _ ->
         val atlas = api.createEntity("Atlas")
         val postgres = api.createEntity("PostgreSQL")
-        val quote = "Atlas uses PostgreSQL for parallel writes."
+        val quote = longQuoteEndingWith("Atlas uses PostgreSQL for parallel writes.")
         val provider = context.getBean(SearchFixtureEmbeddingProvider::class.java)
         val recorded = api.recordSource(atlas, postgres, quote)
         assertEquals(listOf(quote), provider.inputs.toList())
@@ -674,25 +674,30 @@ class PostgresSemanticMemoryMcpTest {
         val atlas = api.createEntity("Atlas")
         val postgres = api.createEntity("PostgreSQL")
         val provider = context.getBean(SearchFixtureEmbeddingProvider::class.java)
-        val original = "Atlas uses PostgreSQL for reporting."
-        provider.rejectCalls = true
+        val original = longQuoteEndingWith("Atlas uses PostgreSQL for reporting.")
+        provider.failure = tokenLimitRejection
         val initialFailure = api.call(MEMORY_ASSERTION_RECORD_TOOL_NAME, api.recordInput(atlas, postgres, original))
         assertTrue(initialFailure.getValue("isError").jsonPrimitive.boolean)
-        assertContains(initialFailure.toString(), "AI endpoint returned an HTTP error")
+        assertQuoteLengthAdvice(initialFailure)
         assertEquals(JsonPrimitive(2), api.page(atlas).body["revision"])
         assertTrue(api.list(atlas).isEmpty())
         assertEquals(listOf(original), provider.inputs.toList(), "The failed operation must not enqueue a retry")
 
-        provider.rejectCalls = false
+        provider.failure = null
         val recorded = api.recordSource(atlas, postgres, original)
         val evidence = recorded.getValue("evidence").jsonObject
         val id = evidence.record("assertion", "id")
         val frameId = evidence.record("frame", "id")
-        provider.rejectCalls = true
-        val replacement = api.recordInput(atlas, postgres, "Atlas uses PostgreSQL for imports.", frameId)
+        provider.failure = AiCallFailure(AiCallFailure.Kind.HTTP_ERROR, AiCallFailure.Outcome.UNKNOWN,
+            attempts = 1, httpStatus = 503)
+        val newQuote = longQuoteEndingWith("Atlas uses PostgreSQL for imports.")
+        val replacement = api.recordInput(atlas, postgres, newQuote, frameId)
         val rejected = api.call(MEMORY_ASSERTION_CHANGE_TOOL_NAME,
             """{"assertion_id":$id,"action":"revise","replacement":$replacement}""")
         assertTrue(rejected.getValue("isError").jsonPrimitive.boolean)
+        assertContains(rejected.toString(), "AI endpoint returned an HTTP error")
+        assertFalse(rejected.toString().contains("shorter exact excerpt"))
+        assertEquals(newQuote, provider.inputs.last())
         assertEquals(recorded["revision"], api.page(atlas).body["revision"])
         assertEquals(listOf(evidence), api.list(atlas))
 
@@ -700,11 +705,14 @@ class PostgresSemanticMemoryMcpTest {
         val retracted = api.success(MEMORY_ASSERTION_CHANGE_TOOL_NAME, """{"assertion_id":$id,"action":"retract"}""")
         assertEquals(callsBeforeWithdrawal, provider.inputs.toList())
         val undo = """{"expected_revision":${retracted.getValue("revision")}}"""
-        assertTrue(api.call(MEMORY_REVISION_UNDO_TOOL_NAME, undo).getValue("isError").jsonPrimitive.boolean)
+        provider.failure = tokenLimitRejection
+        assertQuoteLengthAdvice(api.call(MEMORY_REVISION_UNDO_TOOL_NAME, undo))
+        assertEquals(original, provider.inputs.last())
         assertEquals(retracted["revision"], api.page(atlas).body["revision"])
         assertTrue(api.list(atlas).isEmpty())
-        provider.rejectCalls = false
+        provider.failure = null
         val restored = api.success(MEMORY_REVISION_UNDO_TOOL_NAME, undo)
+        assertEquals(original, provider.inputs.last())
         val result = api.success(MEMORY_ASSERTION_SEARCH_TOOL_NAME, """{"query":"reporting"}""")
         assertEquals(restored["revision"], result["revision"])
         assertEquals(JsonPrimitive(true), result["index_complete"])
@@ -715,33 +723,57 @@ class PostgresSemanticMemoryMcpTest {
     fun `MCP explicitly reindexes one project when its embedding model changes`() = withGateway { api, context, _ ->
         val atlas = api.createEntity("Atlas")
         val postgres = api.createEntity("PostgreSQL")
-        val quote = "Atlas uses PostgreSQL for reports."
+        val quote = longQuoteEndingWith("Atlas uses PostgreSQL for reports.")
         val recorded = api.recordSource(atlas, postgres, quote)
         val provider = context.getBean(SearchFixtureEmbeddingProvider::class.java)
         val configuration = context.getBean(AiConfigurationService::class.java)
         val baseline = configuration.snapshot
         val replacement = baseline.catalog.modelConfigurations.single { it.providerModelId == "text-embedding-3-small" }
-        configuration.replaceCatalog(baseline.catalog.copy(runtimeAssignments = baseline.catalog.runtimeAssignments.map {
+        val newModel = baseline.catalog.copy(runtimeAssignments = baseline.catalog.runtimeAssignments.map {
             if (it.purpose == AiRuntimeAssignment.Purpose.MANUAL_MEMORY_EMBEDDINGS) {
                 it.copy(selection = it.selection.copy(modelConfigurationId = replacement.id))
             } else it
-        }), baseline.revision)
+        })
+        configuration.replaceCatalog(newModel, baseline.revision)
 
         val query = """{"query":"reports"}"""
         val before = api.success(MEMORY_ASSERTION_SEARCH_TOOL_NAME, query)
         assertEquals(JsonPrimitive(false), before["index_complete"])
         assertTrue(before.getValue("matches").jsonArray.isEmpty())
+
+        provider.failure = tokenLimitRejection
+        assertQuoteLengthAdvice(api.call(MEMORY_ASSERTION_REINDEX_TOOL_NAME, "{}"))
+        assertEquals(quote, provider.inputs.last())
+        provider.failure = null
+        configuration.replaceCatalog(baseline.catalog, configuration.snapshot.revision)
+        val unchanged = api.success(MEMORY_ASSERTION_SEARCH_TOOL_NAME, query)
+        assertEquals(JsonPrimitive(true), unchanged["index_complete"])
+        assertEquals(recorded["revision"], unchanged["revision"])
+        assertEquals(listOf(recorded.getValue("evidence")), unchanged.getValue("matches").jsonArray.toList())
+        configuration.replaceCatalog(newModel, configuration.snapshot.revision)
+
         val rebuilt = api.success(MEMORY_ASSERTION_REINDEX_TOOL_NAME, "{}")
         assertEquals(JsonPrimitive(1), rebuilt["indexed"])
         assertEquals(JsonPrimitive(true), rebuilt["index_complete"])
         val after = api.success(MEMORY_ASSERTION_SEARCH_TOOL_NAME, query)
         assertEquals(recorded["revision"], after["revision"])
         assertEquals(listOf(recorded.getValue("evidence")), after.getValue("matches").jsonArray.toList())
-        assertEquals(listOf(quote, "reports", quote, "reports"), provider.inputs.toList())
+        assertEquals(listOf(quote, "reports", quote, "reports", quote, "reports"), provider.inputs.toList())
         val complete = api.success(MEMORY_ASSERTION_REINDEX_TOOL_NAME, "{}")
         assertEquals(JsonPrimitive(0), complete["indexed"])
         assertEquals(JsonPrimitive(true), complete["index_complete"])
-        assertEquals(4, provider.inputs.size)
+        assertEquals(6, provider.inputs.size)
+    }
+
+    private val tokenLimitRejection = AiCallFailure(AiCallFailure.Kind.INPUT_TOKEN_LIMIT, AiCallFailure.Outcome.REJECTED,
+        attempts = 1, httpStatus = 400)
+
+    private fun longQuoteEndingWith(fact: String): String = "界".repeat(3_000) + " " + fact
+
+    private fun assertQuoteLengthAdvice(result: JsonObject) {
+        assertTrue(result.getValue("isError").jsonPrimitive.boolean)
+        assertContains(result.toString(), "too long for the selected embedding model")
+        assertContains(result.toString(), "shorter exact excerpt that preserves the key fact and important qualifications")
     }
 
     private fun withFixtureEmbeddings(catalog: AiCatalog, enableManualEmbeddings: Boolean): AiCatalog {
@@ -765,13 +797,12 @@ class PostgresSemanticMemoryMcpTest {
 
     class SearchFixtureEmbeddingProvider : DirectAiEmbeddingProvider {
         val inputs = java.util.concurrent.CopyOnWriteArrayList<String>()
-        @Volatile var rejectCalls = false
+        @Volatile var failure: AiCallFailure? = null
 
         override suspend fun embed(runtime: ResolvedAiRuntime, request: AiEmbeddingRequest): AiEmbeddingResponse {
             assertFalse(request.useCache)
             inputs.addAll(request.inputs)
-            if (rejectCalls) throw AiCallException(AiCallFailure(AiCallFailure.Kind.HTTP_ERROR, AiCallFailure.Outcome.REJECTED,
-                attempts = 1, httpStatus = 503))
+            failure?.let { throw AiCallException(it) }
             val configuration = runtime.modelConfiguration
             val dimensions = configuration.resolveEmbeddingDimensions(runtime.modelSpec)
             val vector = List(dimensions) { if (it == 0) 1f else 0f }

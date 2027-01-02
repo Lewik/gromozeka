@@ -35,7 +35,7 @@ data class AiCallFailure(
     }
 
     @Serializable
-    enum class Kind { AUTHENTICATION, ACCESS_DENIED, RATE_LIMITED, HTTP_ERROR, TRANSPORT, TLS, INVALID_RESPONSE, DEADLINE_EXCEEDED, WORKER_FAILURE, CONFIGURATION }
+    enum class Kind { AUTHENTICATION, ACCESS_DENIED, RATE_LIMITED, HTTP_ERROR, TRANSPORT, TLS, INVALID_RESPONSE, DEADLINE_EXCEEDED, WORKER_FAILURE, CONFIGURATION, INPUT_TOKEN_LIMIT }
 
     @Serializable
     enum class Outcome { NOT_STARTED, REJECTED, UNKNOWN }
@@ -48,6 +48,7 @@ class AiCallException(val failure: AiCallFailure) : RuntimeException(buildString
         AiCallFailure.Kind.ACCESS_DENIED -> "AI endpoint denied access. Check permissions for the configured route."
         AiCallFailure.Kind.RATE_LIMITED -> "AI endpoint rejected the call because of a rate limit."
         AiCallFailure.Kind.HTTP_ERROR -> "AI endpoint returned an HTTP error."
+        AiCallFailure.Kind.INPUT_TOKEN_LIMIT -> "AI endpoint rejected input exceeding the model's token limit."
         AiCallFailure.Kind.TRANSPORT -> "AI transport failed."
         AiCallFailure.Kind.TLS -> "AI TLS connection failed. Check the endpoint certificate, hostname and configured CA bundle."
         AiCallFailure.Kind.INVALID_RESPONSE -> "AI endpoint returned an invalid or incomplete response."
