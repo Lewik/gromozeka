@@ -75,6 +75,14 @@ internal fun semanticMemoryStringSchema(maxLength: Int, description: String) = b
     put("description", description)
 }
 
+internal fun semanticMemoryObjectSchema(vararg required: String, description: String? = null, fields: JsonObjectBuilder.() -> Unit) = buildJsonObject {
+    put("type", "object")
+    description?.let { put("description", it) }
+    put("additionalProperties", false)
+    put("required", JsonArray(required.map(::JsonPrimitive)))
+    putJsonObject("properties", fields)
+}
+
 internal fun semanticMemoryToolSchema(required: List<String>, snapshot: Boolean = false, fields: JsonObjectBuilder.() -> Unit): String =
     buildJsonObject {
         put("type", "object")

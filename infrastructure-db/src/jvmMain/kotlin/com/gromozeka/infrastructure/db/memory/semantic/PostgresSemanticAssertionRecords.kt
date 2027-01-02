@@ -15,23 +15,24 @@ import java.sql.Connection
 import java.sql.PreparedStatement
 import java.sql.ResultSet
 import java.sql.Types
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
 internal class PostgresSemanticAssertionRecords(private val connection: Connection) {
+    private val frames = PostgresSemanticFrameContent(connection)
+
     fun prepare(head: MemorySnapshot, revision: Long, recording: AssertionRepository.Recording): PreparedRecording {
         val excerpt = prepareExcerpt(head, revision, AssertionRepository.ExcerptInput(recording.source, recording.anchor))
         val (source, anchor) = excerpt
         val (frame, definition) = when (val input = recording.frame) {
             is AssertionRepository.FrameInput.Existing -> {
-                val existing = requireNotNull(findFrame(head, input.id)) { "Frame not found in this memory bank" }
-                existing to loadDefinitions(head, setOf(existing.definitionId)).getValue(existing.definitionId)
+                val existing = requireNotNull(frames.find(head, input.id)) { "Frame not found in this memory bank" }
+                existing to frames.loadDefinitions(head, setOf(existing.definitionId)).getValue(existing.definitionId)
             }
             is AssertionRepository.FrameInput.New -> {
                 val schema = when (val selected = input.definition) {
-                    is AssertionRepository.DefinitionInput.Existing -> requireNotNull(loadDefinitions(head, setOf(selected.id))[selected.id]) {
+                    is AssertionRepository.DefinitionInput.Existing -> requireNotNull(frames.loadDefinitions(head, setOf(selected.id))[selected.id]) {
                         "FrameDefinition not found in this memory bank"
                     }
                     is AssertionRepository.DefinitionInput.New -> FrameDefinition(
@@ -315,8 +316,8 @@ internal class PostgresSemanticAssertionRecords(private val connection: Connecti
             } }
         }
         if (hits.isEmpty()) return emptyList()
-        val definitions = loadDefinitions(snapshot, hits.mapTo(hashSetOf()) { it.frame.definitionId })
-        val roleValues = loadRoleValues(snapshot.namespace, hits.mapTo(hashSetOf()) { it.frame.id })
+        val definitions = frames.loadDefinitions(snapshot, hits.mapTo(hashSetOf()) { it.frame.definitionId })
+        val roleValues = frames.loadRoleValues(snapshot.namespace, hits.mapTo(hashSetOf()) { it.frame.id })
         return hits.map { (assertion, frame, source, quote) ->
             Assertion.Evidence(assertion, frame.withRoleValues(roleValues.getValue(frame.id)),
                 definitions.getValue(frame.definitionId), source, quote)
@@ -336,19 +337,6 @@ internal class PostgresSemanticAssertionRecords(private val connection: Connecti
                 Source(meta.namespace, meta.id, rows.getString("content"), meta.locator, meta.observedAt, meta.createdInRevision)
             } else null
         }
-    }
-
-    private fun findFrame(snapshot: MemorySnapshot, id: Frame.Id): Frame? {
-        val header = connection.prepareStatement("""
-            SELECT frame_id, definition_id, created_in_revision AS frame_revision
-            FROM semantic_memory_frames WHERE namespace = ? AND frame_id = ? AND created_in_revision <= ?
-        """.trimIndent()).use { statement ->
-            statement.setString(1, snapshot.namespace.value)
-            statement.setString(2, id.value)
-            statement.setLong(3, snapshot.revision)
-            statement.executeQuery().use { rows -> if (rows.next()) rows.toFrameHeader(snapshot.namespace) else null }
-        } ?: return null
-        return header.withRoleValues(loadRoleValues(snapshot.namespace, setOf(id)).getValue(id))
     }
 
     private fun requireEntities(snapshot: MemorySnapshot, ids: Set<Entity.Id>) {
@@ -371,69 +359,6 @@ internal class PostgresSemanticAssertionRecords(private val connection: Connecti
         require(found == ids) { "One or more Frame role Entities were not found in this memory bank" }
     }
 
-    private fun loadDefinitions(snapshot: MemorySnapshot, ids: Set<FrameDefinition.Id>): Map<FrameDefinition.Id, FrameDefinition> =
-        connection.prepareStatement("""
-            SELECT d.definition_id, d.name, d.description, d.created_in_revision, roles.role_descriptions
-            FROM unnest(?::text[]) AS ids(definition_id)
-            CROSS JOIN LATERAL (
-                SELECT namespace, definition_id, name, description, created_in_revision
-                FROM semantic_memory_frame_definitions d
-                WHERE d.namespace = ? AND d.definition_id = ids.definition_id AND d.created_in_revision <= ?
-                LIMIT 1
-            ) d
-            CROSS JOIN LATERAL (
-                SELECT jsonb_object_agg(r.role_id, r.description) AS role_descriptions
-                FROM semantic_memory_frame_definition_roles r
-                WHERE r.namespace = d.namespace AND r.definition_id = d.definition_id
-            ) roles
-        """.trimIndent()).use { statement ->
-            statement.setString(2, snapshot.namespace.value)
-            statement.setLong(3, snapshot.revision)
-            connection.createArrayOf("text", ids.map { it.value }.toTypedArray()).useSqlArray { values ->
-                statement.setArray(1, values)
-                statement.executeQuery().use { rows -> buildMap {
-                    while (rows.next()) {
-                        val id = FrameDefinition.Id(rows.getString("definition_id"))
-                        val encoded = checkNotNull(rows.getString("role_descriptions")) { "A published FrameDefinition has no roles" }
-                        val roles = Json.decodeFromString<Map<String, String>>(encoded).map { (role, description) ->
-                            FrameDefinition.Role(FrameDefinition.Role.Id(role), description)
-                        }.associateBy(FrameDefinition.Role::id)
-                        put(id, FrameDefinition(snapshot.namespace, id, rows.getString("name"), rows.getString("description"),
-                            roles, rows.getLong("created_in_revision")))
-                    }
-                } }
-            }
-        }
-
-    private fun loadRoleValues(namespace: MemoryNamespace, ids: Set<Frame.Id>): Map<Frame.Id, Map<FrameDefinition.Role.Id, List<Frame.RoleValue>>> =
-        connection.prepareStatement("""
-            SELECT ids.frame_id, v.role_id, v.entity_id, v.text_value, v.integer_value
-            FROM unnest(?::text[]) AS ids(frame_id)
-            CROSS JOIN LATERAL (
-                SELECT v.role_id, v.ordinal, v.entity_id, v.text_value, v.integer_value
-                FROM semantic_memory_frame_role_values v
-                WHERE v.namespace = ? AND v.frame_id = ids.frame_id
-                ORDER BY v.role_id, v.ordinal
-                LIMIT ${FrameDefinition.MAX_ROLES * Frame.MAX_VALUES_PER_ROLE + 1}
-            ) v
-            ORDER BY ids.frame_id, v.role_id, v.ordinal
-        """.trimIndent()).use { statement ->
-            statement.setString(2, namespace.value)
-            connection.createArrayOf("text", ids.map { it.value }.toTypedArray()).useSqlArray { values ->
-                statement.setArray(1, values)
-                statement.executeQuery().use { rows ->
-                    val grouped = linkedMapOf<Frame.Id, MutableMap<FrameDefinition.Role.Id, MutableList<Frame.RoleValue>>>()
-                    while (rows.next()) {
-                        val frameId = Frame.Id(rows.getString("frame_id"))
-                        val roleId = FrameDefinition.Role.Id(rows.getString("role_id"))
-                        grouped.getOrPut(frameId) { linkedMapOf() }.getOrPut(roleId) { mutableListOf() }
-                            .add(rows.toRoleValue())
-                    }
-                    grouped
-                }
-            }
-        }
-
     private fun matchingDefinitionId(head: MemorySnapshot, definition: FrameDefinition): FrameDefinition.Id? {
         val candidates = selectIds("""
             SELECT definition_id FROM semantic_memory_frame_definitions
@@ -448,7 +373,7 @@ internal class PostgresSemanticAssertionRecords(private val connection: Connecti
             setString(5, definition.description)
         }.mapTo(linkedSetOf(), FrameDefinition::Id)
         if (candidates.isEmpty()) return null
-        val definitions = loadDefinitions(head, candidates)
+        val definitions = frames.loadDefinitions(head, candidates)
         return candidates.firstOrNull { definitions.getValue(it).roles == definition.roles }
     }
 
@@ -606,28 +531,10 @@ internal class PostgresSemanticAssertionRecords(private val connection: Connecti
         getTimestamp("observed_at")?.toKotlinInstant(), getLong("source_revision"),
     )
 
-    private fun ResultSet.toRoleValue(): Frame.RoleValue {
-        getString("entity_id")?.let { return Frame.RoleValue.EntityReference(Entity.Id(it)) }
-        getString("text_value")?.let { return Frame.RoleValue.Text(it) }
-        val integer = getLong("integer_value")
-        check(!wasNull()) { "A published Frame role value must have a value" }
-        return Frame.RoleValue.Integer(integer)
-    }
-
-    private fun ResultSet.toFrameHeader(namespace: MemoryNamespace) = FrameHeader(
-        namespace, Frame.Id(getString("frame_id")), FrameDefinition.Id(getString("definition_id")), getLong("frame_revision"),
-    )
-
     private data class AssertionRow(
         val assertion: Assertion,
-        val frame: FrameHeader,
+        val frame: PostgresSemanticFrameContent.Header,
         val source: Source.Metadata,
         val quote: String,
     )
-
-    private data class FrameHeader(
-        val namespace: MemoryNamespace, val id: Frame.Id, val definitionId: FrameDefinition.Id, val revision: Long,
-    ) {
-        fun withRoleValues(values: Map<FrameDefinition.Role.Id, List<Frame.RoleValue>>) = Frame(namespace, id, definitionId, values, revision)
-    }
 }
