@@ -117,6 +117,8 @@ private fun Assertion.Evidence.toToolJson() = buildJsonObject {
     put("definition", definition.toToolJson())
 }
 
+internal fun Assertion.Evidence.toQuoteToolJson() = buildJsonObject { putQuote(this@toQuoteToolJson) }
+
 private fun JsonObjectBuilder.putQuote(evidence: Assertion.Evidence) = with(evidence) {
     put("quote", quote)
     putJsonObject("assertion") {

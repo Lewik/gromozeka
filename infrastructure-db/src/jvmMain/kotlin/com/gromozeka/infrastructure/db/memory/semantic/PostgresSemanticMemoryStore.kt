@@ -6,6 +6,8 @@ import com.gromozeka.domain.model.memory.semantic.AssertionRepository
 import com.gromozeka.domain.model.memory.semantic.AssertionSearchRepository
 import com.gromozeka.domain.model.memory.semantic.Entity
 import com.gromozeka.domain.model.memory.semantic.EntityRepository
+import com.gromozeka.domain.model.memory.semantic.Frame
+import com.gromozeka.domain.model.memory.semantic.FrameReadRepository
 import com.gromozeka.domain.model.memory.semantic.MemoryRevision
 import com.gromozeka.domain.model.memory.semantic.MemoryRevisionUndoRepository
 import com.gromozeka.domain.model.memory.semantic.MemorySnapshot
@@ -26,7 +28,7 @@ import org.springframework.stereotype.Service
 class PostgresSemanticMemoryStore internal constructor(
     private val dataSource: DataSource,
     private val clock: Clock,
-) : EntityRepository, AssertionRepository, AssertionSearchRepository, MemoryRevisionUndoRepository {
+) : EntityRepository, AssertionRepository, AssertionSearchRepository, FrameReadRepository, MemoryRevisionUndoRepository {
     @Autowired
     constructor(dataSource: DataSource) : this(dataSource, Clock.System)
 
@@ -245,6 +247,25 @@ class PostgresSemanticMemoryStore internal constructor(
         limit: Int,
     ): EntityRepository.SearchResult = readSelectedSnapshot(namespace, selection) { snapshot ->
         PostgresSemanticEntityNames(this).search(snapshot, nameKey, limit, current = selection == MemorySnapshot.Selection())
+    }
+
+    override suspend fun searchFrames(
+        namespace: MemoryNamespace,
+        selection: MemorySnapshot.Selection,
+        exact: FrameReadRepository.Exact,
+        limit: Int,
+        after: Frame.Id?,
+    ): FrameReadRepository.Result = readSelectedSnapshot(namespace, selection) { snapshot ->
+        PostgresSemanticFrameRead(this).search(snapshot, exact, limit, after)
+    }
+
+    override suspend fun getFrames(
+        namespace: MemoryNamespace,
+        selection: MemorySnapshot.Selection,
+        ids: List<Frame.Id>,
+        includeQuotes: Boolean,
+    ): FrameReadRepository.Result = readSelectedSnapshot(namespace, selection) { snapshot ->
+        PostgresSemanticFrameRead(this).get(snapshot, ids, includeQuotes)
     }
 
     override suspend fun searchAssertions(

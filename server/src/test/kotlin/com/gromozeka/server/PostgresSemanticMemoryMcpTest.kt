@@ -10,6 +10,8 @@ import com.gromozeka.application.service.memory.MEMORY_ENTITY_CREATE_TOOL_NAME
 import com.gromozeka.application.service.memory.MEMORY_ENTITY_GET_TOOL_NAME
 import com.gromozeka.application.service.memory.MEMORY_ENTITY_RENAME_TOOL_NAME
 import com.gromozeka.application.service.memory.MEMORY_ENTITY_SEARCH_TOOL_NAME
+import com.gromozeka.application.service.memory.MEMORY_FRAME_GET_TOOL_NAME
+import com.gromozeka.application.service.memory.MEMORY_FRAME_SEARCH_TOOL_NAME
 import com.gromozeka.application.service.memory.MEMORY_REVISION_UNDO_TOOL_NAME
 import com.gromozeka.domain.model.Conversation
 import com.gromozeka.domain.model.Conversation.Message.ContentItem
@@ -670,6 +672,127 @@ class PostgresSemanticMemoryMcpTest {
     }
 
     @Test
+    fun `Frame search matches typed values in any role and returns one card per Frame`() = withGateway { api, context, _ ->
+        val atlas = api.createEntity("Atlas")
+        val boreal = api.createEntity("Boreal")
+        val port = """{"integer":8765}"""
+        val first = api.recordServiceFrame(atlas, port, port, "Atlas service setting recorded.")
+        val frame = first.record("frame", "id")
+        val definition = first.record("definition", "id")
+        api.addFrameQuote(frame, "Atlas service setting was also reported in the release notes.")
+        val otherRole = api.recordServiceFrame(boreal, """{"integer":9000}""", port,
+            "Boreal service setting recorded.", definition).record("frame", "id")
+        val text = api.recordServiceFrame(atlas, """{"text":"8765"}""", """{"integer":600}""",
+            "Atlas service setting as text.", definition).record("frame", "id")
+        val longPort = api.recordServiceFrame(atlas, """{"integer":9223372036854775807}""", """{"integer":700}""",
+            "Atlas maximum test setting.", definition).record("frame", "id")
+        val provider = context.getBean(SearchFixtureEmbeddingProvider::class.java)
+        val callsBefore = provider.inputs.toList()
+        val filters = """{"value":$port}"""
+        val all = api.success(MEMORY_FRAME_SEARCH_TOOL_NAME, """{"exact":{"filters":[$filters]}}""")
+        assertEquals(listOf(frame, otherRole).sortedBy { it.content }, all.frameIds())
+        val card = all.getValue("frames").jsonArray.map { it.jsonObject }.single { it["frame_id"] == frame }
+        assertEquals(JsonPrimitive("service_settings"), card["definition_name"])
+        assertEquals(Json.parseToJsonElement("""[["port","timeout"]]"""), card["matched_roles"])
+        assertEquals(JsonPrimitive(atlas.content), card.getValue("role_values_preview").jsonObject.getValue("service").jsonArray.single())
+        assertFalse(all.toString().contains("service setting recorded"))
+
+        suspend fun find(filters: String) = api.success(MEMORY_FRAME_SEARCH_TOOL_NAME, """{"exact":{"filters":[$filters]}}""").frameIds()
+        assertEquals(listOf(frame), find("""{"role_id":"port","value":$port}"""))
+        assertEquals(listOf(otherRole), find("""$filters,{"value":$boreal}"""))
+        assertTrue(find("""{"role_id":"port","value":$port},{"value":$boreal}""").isEmpty())
+        assertEquals(listOf(text), find("""{"value":{"text":"8765"}}"""))
+        assertEquals(listOf(longPort), find("""{"value":{"integer":9223372036854775807}}"""))
+        assertEquals(setOf(frame, otherRole, text, longPort), api.success(MEMORY_FRAME_SEARCH_TOOL_NAME,
+            """{"exact":{"definition_id":$definition}}""").frameIds().toSet())
+        for (input in listOf(
+            "{}", """{"exact":{}}""", """{"exact":{"filters":[{"value":{"integer":9223372036854775808}}]}}""",
+            """{"exact":{"filters":[{"value":{"integer":1.25}}]}}""",
+        )) assertTrue(api.call(MEMORY_FRAME_SEARCH_TOOL_NAME, input).getValue("isError").jsonPrimitive.boolean)
+        assertEquals(callsBefore, provider.inputs.toList())
+    }
+
+    @Test
+    fun `Frame get preserves ID order and returns exact quotes only on request`() = withGateway { api, context, _ ->
+        val atlas = api.createEntity("Atlas")
+        val port = """{"integer":8765}"""
+        val first = api.recordServiceFrame(atlas, port, port, "First report on Atlas.")
+        val frame = first.record("frame", "id")
+        val second = api.recordServiceFrame(atlas, """{"integer":9000}""", port, "A second Atlas setting.", first.record("definition", "id"))
+        val other = second.record("frame", "id")
+        val extras = listOf("Report 2 about Atlas.", "Report 3 about Atlas.", "Report 4 🧪 about Atlas.")
+        var revision = second.getValue("assertion").jsonObject.getValue("created_in_revision")
+        for (quote in extras) revision = api.addFrameQuote(frame, quote).getValue("revision")
+        val provider = context.getBean(SearchFixtureEmbeddingProvider::class.java)
+        val callsBefore = provider.inputs.toList()
+        val ids = """[$other,"frame:missing",$frame]"""
+        val bare = api.success(MEMORY_FRAME_GET_TOOL_NAME, """{"frame_ids":$ids,"revision":$revision}""")
+        assertEquals(revision, bare["revision"])
+        assertEquals(Json.parseToJsonElement("""["frame:missing"]"""), bare["not_found_ids"])
+        val bareFrames = bare.getValue("frames").jsonArray.map { it.jsonObject }
+        assertEquals(listOf(other, frame), bareFrames.map { it.record("frame", "id") })
+        assertTrue(bareFrames.all { "quotes" !in it && "has_more_quotes" !in it })
+        assertEquals(first["frame"], bareFrames.last()["frame"])
+        assertEquals(first["definition"], bareFrames.last()["definition"])
+        val withQuotes = api.success(MEMORY_FRAME_GET_TOOL_NAME,
+            """{"frame_ids":$ids,"revision":$revision,"include_quotes":true}""")
+        val quoted = withQuotes.getValue("frames").jsonArray.map { it.jsonObject }
+        assertEquals(listOf(other, frame), quoted.map { it.record("frame", "id") })
+        assertEquals(JsonPrimitive(false), quoted.first()["has_more_quotes"])
+        assertEquals(JsonPrimitive(true), quoted.last()["has_more_quotes"])
+        val quotes = quoted.last().getValue("quotes").jsonArray.map { it.jsonObject }
+        assertEquals(extras.reversed().map(::JsonPrimitive), quotes.map { it["quote"] })
+        assertTrue(quotes.all { "content" !in it.getValue("source").jsonObject && it.record("assertion", "frame_id") == frame })
+        assertFalse(withQuotes.toString().contains("Fixture prefix"))
+        assertTrue(api.call(MEMORY_FRAME_GET_TOOL_NAME, """{"frame_ids":[$frame,$frame]}""").getValue("isError").jsonPrimitive.boolean)
+        assertEquals(callsBefore, provider.inputs.toList())
+    }
+
+    @Test
+    fun `Frame cursor keeps its snapshot through writes and a last withdrawal and cannot cross projects`() = withGateway { api, context, owner ->
+        val atlas = api.createEntity("Atlas")
+        val port = """{"integer":8765}"""
+        val first = api.recordServiceFrame(atlas, port, """{"integer":600}""", "Atlas port first report.")
+        val definition = first.record("definition", "id")
+        val second = api.recordServiceFrame(atlas, port, """{"integer":700}""", "Atlas port second report.", definition)
+        val byId = listOf(first, second).associateBy { it.record("frame", "id") }
+        val exact = """{"exact":{"filters":[{"value":$port}]},"limit":1}"""
+        val page = api.success(MEMORY_FRAME_SEARCH_TOOL_NAME, exact)
+        val head = page.getValue("revision")
+        val cursor = page.getValue("next_cursor")
+        val other = (byId.keys - page.frameIds().toSet()).single()
+        val target = byId.getValue(other).record("assertion", "id")
+        val independent = api.addFrameQuote(other, "Another independent report about the same port.")
+        api.success(MEMORY_ASSERTION_CHANGE_TOOL_NAME, """{"assertion_id":$target,"action":"retract"}""")
+        val stillVisible = api.success(MEMORY_FRAME_GET_TOOL_NAME, """{"frame_ids":[$other],"include_quotes":true}""")
+        val active = stillVisible.getValue("frames").jsonArray.single().jsonObject.getValue("quotes").jsonArray.single().jsonObject
+        assertEquals(independent.getValue("evidence").jsonObject.record("assertion", "id"), active.record("assertion", "id"))
+        val last = active.record("assertion", "id")
+        api.success(MEMORY_ASSERTION_CHANGE_TOOL_NAME, """{"assertion_id":$last,"action":"retract"}""")
+        api.recordServiceFrame(atlas, port, """{"integer":800}""", "New Atlas port report.", definition)
+
+        val next = api.success(MEMORY_FRAME_SEARCH_TOOL_NAME, """{"cursor":$cursor}""")
+        assertEquals(head, next["revision"])
+        assertEquals(listOf(other), next.frameIds())
+        assertNull(next["next_cursor"])
+        assertFalse(api.success(MEMORY_FRAME_SEARCH_TOOL_NAME, """{"exact":{"filters":[{"value":$port}]}}""").frameIds().contains(other))
+        val current = api.success(MEMORY_FRAME_GET_TOOL_NAME, """{"frame_ids":[$other]}""")
+        assertEquals(JsonArray(listOf(other)), current["not_found_ids"])
+        val historical = api.success(MEMORY_FRAME_GET_TOOL_NAME, """{"frame_ids":[$other],"revision":$head,"include_quotes":true}""")
+        val quote = historical.getValue("frames").jsonArray.single().jsonObject.getValue("quotes").jsonArray.single().jsonObject
+        assertEquals(target, quote.record("assertion", "id"))
+        assertTrue(api.call(MEMORY_FRAME_SEARCH_TOOL_NAME, """{"cursor":$cursor,"revision":$head}""").getValue("isError").jsonPrimitive.boolean)
+
+        val foreignProject = context.getBean(ProjectAccessService::class.java).create(owner, "Another bank")
+        val foreign = Caller(api.http, api.token, foreignProject.id)
+        assertTrue(foreign.success(MEMORY_FRAME_SEARCH_TOOL_NAME, exact).frameIds().isEmpty())
+        val unreadable = foreign.success(MEMORY_FRAME_GET_TOOL_NAME, """{"frame_ids":[$other],"include_quotes":true}""")
+        assertEquals(JsonArray(listOf(other)), unreadable["not_found_ids"])
+        assertTrue(unreadable.getValue("frames").jsonArray.isEmpty())
+        assertTrue(foreign.call(MEMORY_FRAME_SEARCH_TOOL_NAME, """{"cursor":$cursor}""").getValue("isError").jsonPrimitive.boolean)
+    }
+
+    @Test
     fun `MCP requires a manual memory model for embedding without blocking exact reads`() = withGateway(enableManualEmbeddings = false) { api, context, _ ->
         val atlas = api.createEntity("Atlas")
         val postgres = api.createEntity("PostgreSQL")
@@ -1058,6 +1181,34 @@ class PostgresSemanticMemoryMcpTest {
                 }
             }.toString()
 
+        suspend fun recordServiceFrame(entity: JsonPrimitive, port: String, timeout: String, quote: String, definitionId: JsonPrimitive? = null): JsonObject {
+            val recorded = success(MEMORY_ASSERTION_RECORD_TOOL_NAME, buildJsonObject {
+                putJsonObject("source") { put("content", "Fixture prefix: $quote") }
+                putJsonObject("anchor") { put("quote", quote) }
+                putJsonObject("frame") {
+                    putJsonObject("definition") {
+                        if (definitionId != null) put("id", definitionId) else {
+                            put("name", "service_settings")
+                            put("description", "Settings for a service.")
+                            putJsonObject("roles") { put("port", "Network port."); put("timeout", "Timeout in milliseconds."); put("service", "Service using these settings.") }
+                        }
+                    }
+                    putJsonObject("role_values") {
+                        put("service", JsonArray(listOf(entity)))
+                        put("port", JsonArray(listOf(Json.parseToJsonElement(port))))
+                        put("timeout", JsonArray(listOf(Json.parseToJsonElement(timeout))))
+                    }
+                }
+            }.toString())
+            return recorded.getValue("evidence").jsonObject
+        }
+
+        suspend fun addFrameQuote(frameId: JsonPrimitive, quote: String) = success(MEMORY_ASSERTION_RECORD_TOOL_NAME, buildJsonObject {
+            putJsonObject("source") { put("content", "Fixture prefix: $quote") }
+            putJsonObject("anchor") { put("quote", quote) }
+            putJsonObject("frame") { put("id", frameId) }
+        }.toString())
+
         suspend fun list(entityId: JsonPrimitive, revision: Long? = null) = success(MEMORY_ASSERTION_LIST_TOOL_NAME,
             listInput(entityId, revision = revision)).getValue("assertions").jsonArray.toList()
 
@@ -1077,5 +1228,7 @@ class PostgresSemanticMemoryMcpTest {
 
     private data class Page(val body: JsonObject, val text: String)
 }
+
+private fun JsonObject.frameIds() = getValue("frames").jsonArray.map { it.jsonObject.getValue("frame_id").jsonPrimitive }
 
 private fun JsonObject.record(key: String, field: String) = getValue(key).jsonObject.getValue(field).jsonPrimitive

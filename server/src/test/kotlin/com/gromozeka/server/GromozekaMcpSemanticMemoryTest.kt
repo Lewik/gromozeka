@@ -8,6 +8,7 @@ import com.gromozeka.application.service.ParallelToolExecutor
 import com.gromozeka.application.service.memory.*
 import com.gromozeka.application.service.memory.semantic.AssertionApplicationService
 import com.gromozeka.application.service.memory.semantic.EntityApplicationService
+import com.gromozeka.application.service.memory.semantic.FrameReadApplicationService
 import com.gromozeka.application.service.memory.semantic.MemoryRevisionUndoService
 import com.gromozeka.domain.model.AuthenticatedUser
 import com.gromozeka.domain.model.ProjectPermission
@@ -252,19 +253,36 @@ class GromozekaMcpSemanticMemoryTest {
         Mockito.verify(undo).undo(expected, actor, embedder)
     }
 
+    @Test
+    fun `Frame read tools check project READ before accessing the bank`() = runBlocking<Unit> {
+        val frames = UnifiedMcpTestFixture.mock<FrameReadRepository>()
+        val (fixture, _) = fixture(frames = frames)
+        Mockito.`when`(fixture.projects.requirePermission(fixture.user.id, fixture.project.id, ProjectPermission.READ))
+            .thenThrow(ProjectAccessDeniedException())
+        val context = """"_grz":{"project_id":"${fixture.project.id.value}"}"""
+        assertTrue(fixture.call(MEMORY_FRAME_SEARCH_TOOL_NAME,
+            """{$context,"exact":{"filters":[{"value":{"integer":8765}}]}}""").isError)
+        assertTrue(fixture.call(MEMORY_FRAME_GET_TOOL_NAME,
+            """{$context,"frame_ids":["frame:test"]}""").isError)
+        Mockito.verifyNoInteractions(frames)
+    }
+
     private suspend fun fixture(
         assertions: AssertionRepository = UnifiedMcpTestFixture.mock(),
         undo: MemoryRevisionUndoRepository = UnifiedMcpTestFixture.mock(),
+        frames: FrameReadRepository = UnifiedMcpTestFixture.mock(),
     ): Pair<UnifiedMcpTestFixture, EntityRepository> {
         var callbacks = emptyList<AiToolCallback>()
         val fixture = UnifiedMcpTestFixture(object : AiToolProvider { override fun getTools() = callbacks }).initialize()
         val repository = UnifiedMcpTestFixture.mock<EntityRepository>()
         val service = EntityApplicationService(repository, fixture.projects)
         val assertionService = AssertionApplicationService(assertions, fixture.projects, embedder)
+        val frameService = FrameReadApplicationService(frames, fixture.projects)
         callbacks = listOf(MemoryEntityCreateToolCallback(service), MemoryEntityGetToolCallback(service),
             MemoryEntitySearchToolCallback(service), MemoryEntityRenameToolCallback(service),
             MemoryAssertionRecordToolCallback(assertionService), MemoryAssertionChangeToolCallback(assertionService),
             MemoryAssertionListToolCallback(assertionService),
+            MemoryFrameSearchToolCallback(frameService), MemoryFrameGetToolCallback(frameService),
             MemoryRevisionUndoToolCallback(MemoryRevisionUndoService(undo, fixture.projects, embedder)),
             mcpTestTool("memory_remember"), mcpTestTool("memory_maintenance"))
         return fixture to repository

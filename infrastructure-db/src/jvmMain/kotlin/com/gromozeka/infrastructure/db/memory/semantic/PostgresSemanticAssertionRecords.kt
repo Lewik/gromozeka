@@ -271,6 +271,30 @@ internal class PostgresSemanticAssertionRecords(private val connection: Connecti
         }
     }
 
+    fun loadActiveForFrames(snapshot: MemorySnapshot, ids: List<Frame.Id>, quoteLimit: Int): Map<Frame.Id, List<Assertion.Evidence>> =
+        connection.createArrayOf("text", ids.map { it.value }.toTypedArray()).useSqlArray { array ->
+            val page = """
+                WITH $FRAME_READ_SNAPSHOT,
+                page AS MATERIALIZED (
+                    SELECT snapshot.namespace, picked.assertion_id, requested.ord, picked.created_in_revision
+                    FROM snapshot
+                    CROSS JOIN unnest(?::text[]) WITH ORDINALITY AS requested(frame_id, ord)
+                    CROSS JOIN LATERAL (
+                        SELECT a.assertion_id, a.created_in_revision
+                        $ACTIVE_ASSERTIONS_FOR_FRAME
+                        ORDER BY a.created_in_revision DESC, a.assertion_id DESC
+                        LIMIT ?
+                    ) picked
+                )
+            """.trimIndent()
+            loadEvidence(snapshot, page, "p.ord, p.created_in_revision DESC, p.assertion_id DESC") { statement ->
+                statement.setString(1, snapshot.namespace.value)
+                statement.setLong(2, snapshot.revision)
+                statement.setArray(3, array)
+                statement.setInt(4, quoteLimit)
+            }.groupBy { it.frame.id }
+        }
+
     private fun loadEvidence(
         snapshot: MemorySnapshot,
         page: String,

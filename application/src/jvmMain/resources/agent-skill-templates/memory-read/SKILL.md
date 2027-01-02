@@ -5,6 +5,7 @@ description: Find prior decisions, constraints, or evidence needed for the curre
 
 Use this when the task needs past context. Read the current project's memory; do not write.
 
+- **Known Frame value or ID:** Use `memory_frame_search` for an exact role value, for example `{"exact":{"filters":[{"value":{"integer":8765}}]}}`. Do not guess a role ID; add `role_id` only if you know it. Read chosen IDs with `memory_frame_get` at the search revision. Set `include_quotes: true` only when you need evidence or a Source reference.
 - **Entity ID known:** Call `memory_assertion_list`. Otherwise, use `memory_entity_search` with the full name or alias of the person, system, or object. Search for `car`, not `wash` or `ticket`; look for those in the car's Assertions. If the search misses, is ambiguous, or returns `has_more`, try another name or ask for clarification.
 - **Only a clue:** If `memory_assertion_search` is available, use a short phrase to find related active Assertions. Check their exact quotes before choosing an Entity or reporting a fact. A close match is not proof, and an incomplete index can miss relevant records.
 - **Several subjects:** Look up each one you need. Keep the same bank revision for one view. If asked about the past, use the requested snapshot separately. Follow `next_cursor` only if you still need evidence.

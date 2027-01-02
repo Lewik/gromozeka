@@ -1759,6 +1759,40 @@ mixing vectors. Until that batch succeeds, new Assertions that would mix models
 fail with a reindex instruction. Existing vectors are kept on upgrade when the
 model does not change.
 
+#### Exact Frame reads
+
+`memory_frame_search` reads the roles of Frames with at least one active
+Assertion in this project. It does not search Source text or call a model.
+For example, `{"exact":{"filters":[{"value":{"integer":8765}}]}}` matches a
+number in any role, not the text `"8765"`. Set `role_id` on a filter to restrict
+it to one role. Use the same value format as `memory_assertion_record`: an
+Entity ID, `{"text":"..."}`, or `{"integer":...}`. Multiple filters must all
+match the same Frame. Text comparison is exact and case-sensitive. An optional
+`definition_id` restricts the Frame definition; it can also be used alone.
+
+Search returns `revision` and one compact card per Frame, in Frame ID order.
+Each card has a definition name, a bounded role-value preview, and the matching
+roles for each filter in the same order as the input filters. If a `next_cursor`
+is present, pass it back as `cursor` without a top-level `exact`, `revision`, or
+`known_at`. The cursor carries the project, exact filters, revision and last
+Frame ID. The server uses the same published snapshot even after other writes.
+The database selects a bounded page before loading the cards. A page can be
+shorter than `limit` to stay within the tool result budget.
+
+Use `memory_frame_get` with `frame_ids` and the returned `revision` to read the
+complete Frames and definitions in input order. A missing or inactive Frame
+is listed in `not_found_ids`. No Source text is queried by default. Set
+`include_quotes: true` to return up to three exact quotes from active Assertions
+per Frame, with Source references, not the complete Sources. `has_more_quotes`
+indicates that more quotes were available than fit in the sample or tool result.
+If the Frames themselves exceed the result budget, request fewer IDs.
+
+A Frame with no active Assertion disappears from a new search or read, but
+ordinary retractions do not affect earlier snapshots. As with Assertion reads,
+a revision removed by emergency Undo is no longer readable.
+
+#### Assertion reads and changes
+
 `memory_assertion_list` finds Assertions that reference an Entity in any role
 on the selected revision. It returns each Assertion once even if more than one
 role references the Entity. The database selects a page by Entity and revision
