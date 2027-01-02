@@ -523,7 +523,7 @@ private class GatewayAuthenticationRepository(
 }
 
 /** Test-only fake network peer; it is not a production transport or compatibility path. */
-private class KtorPeerSocket(private val session: io.ktor.server.websocket.DefaultWebSocketServerSession) : ServerSocketConnection {
+internal class KtorPeerSocket(private val session: io.ktor.server.websocket.DefaultWebSocketServerSession) : ServerSocketConnection {
     override suspend fun receive(): ServerSocketMessage? {
         while (true) {
             when (val frame = session.incoming.receiveCatching().getOrNull() ?: return null) {

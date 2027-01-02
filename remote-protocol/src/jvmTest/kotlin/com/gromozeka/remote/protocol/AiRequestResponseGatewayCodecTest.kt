@@ -17,6 +17,8 @@ import com.gromozeka.domain.model.Artifact
 import com.gromozeka.domain.model.Conversation
 import com.gromozeka.domain.model.SpeechAudioFormat
 import com.gromozeka.domain.model.UserProfile
+import com.gromozeka.domain.model.ai.AiCallException
+import com.gromozeka.domain.model.ai.AiCallFailure
 import com.gromozeka.domain.model.ai.AiConnection
 import com.gromozeka.domain.model.ai.AiContextUsage
 import com.gromozeka.domain.model.ai.AiExecutionTarget
@@ -45,6 +47,9 @@ import kotlin.time.Instant
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class AiRequestResponseGatewayCodecTest {
     @Test
@@ -227,6 +232,25 @@ class AiRequestResponseGatewayCodecTest {
         val result = AiRequestResponseGatewayCodec.execute(AiRequestResponseGatewayCodec.encodeModelsRequest(connection, Instant.parse("2026-11-07T10:00:00Z")),
             handler, com.gromozeka.domain.service.ConversationRuntimeWorkerId("worker"))
         assertEquals(failure, assertFailsWith<com.gromozeka.domain.model.ai.AiCallException> { AiRequestResponseGatewayCodec.decodeModelsResponse(result) }.failure)
+    }
+
+    @Test
+    fun `Worker embedding token limit survives the wire without private exceptions`() = runBlocking {
+        val fixture = TestHandler()
+        val failure = AiCallFailure(AiCallFailure.Kind.INPUT_TOKEN_LIMIT, AiCallFailure.Outcome.REJECTED, 1, 400)
+        val handler = object : AiRequestResponseExecutionHandler by fixture {
+            override suspend fun embed(runtime: ResolvedAiRuntime, request: AiEmbeddingRequest): AiEmbeddingResponse =
+                throw AiCallException(failure).apply {
+                    addSuppressed(IllegalStateException("synthetic-private-embedding-error"))
+                }
+        }
+        val request = AiRequestResponseGatewayCodec.encodeEmbeddingRequest(fixture.runtime, fixture.embeddingRequest)
+        val response = AiRequestResponseGatewayCodec.execute(request, handler)
+        assertFalse(response.decodeToString().contains("synthetic-private-embedding-error"))
+        val error = assertFailsWith<AiCallException> { AiRequestResponseGatewayCodec.decodeEmbeddingResponse(response) }
+        assertEquals(failure, error.failure)
+        assertNull(error.cause)
+        assertTrue(error.suppressed.isEmpty())
     }
 
     @Test

@@ -20,6 +20,7 @@ import com.gromozeka.domain.model.ai.AiCallException
 import com.gromozeka.domain.model.ai.AiCallFailure
 import com.gromozeka.domain.model.ai.AiCatalog
 import com.gromozeka.domain.model.ai.AiConnection
+import com.gromozeka.domain.model.ai.AiExecutionTarget
 import com.gromozeka.domain.model.ai.AiRuntimeAssignment
 import com.gromozeka.domain.model.ai.resolveEmbeddingDimensions
 import com.gromozeka.domain.model.memory.MemoryNamespace
@@ -33,17 +34,50 @@ import com.gromozeka.domain.service.AiConfigurationService
 import com.gromozeka.domain.service.AiEmbeddingRequest
 import com.gromozeka.domain.service.AiEmbeddingResponse
 import com.gromozeka.domain.service.AiEmbeddingVector
+import com.gromozeka.domain.service.AiRequestResponseExecutionHandler
 import com.gromozeka.domain.service.AuthenticationService
 import com.gromozeka.domain.service.DirectAiEmbeddingProvider
 import com.gromozeka.domain.service.ConversationDomainService
+import com.gromozeka.domain.service.ConversationRuntimeCapability
+import com.gromozeka.domain.service.ConversationRuntimeWorkerId
+import com.gromozeka.domain.service.ConversationRuntimeWorkerIdentity
+import com.gromozeka.domain.service.ConversationRuntimeWorkerRegistration
+import com.gromozeka.domain.service.ConversationRuntimeWorkerRegistry
+import com.gromozeka.domain.service.ConversationRuntimeWorkerSessionId
 import com.gromozeka.domain.service.FirstUserBootstrapToken
 import com.gromozeka.domain.service.ProjectAccessService
 import com.gromozeka.domain.service.ResolvedAiRuntime
+import com.gromozeka.domain.service.WorkerEnvironmentProfile
+import com.gromozeka.domain.service.WorkerNativeShell
+import com.gromozeka.domain.service.WorkerOperatingSystem
+import com.gromozeka.remote.protocol.AiRequestResponseGatewayCodec
+import com.gromozeka.remote.protocol.WorkerGatewayMessage
+import com.gromozeka.remote.protocol.WorkerGatewayOperation
 import com.gromozeka.server.testsupport.app.ServerTestHarness
+import com.gromozeka.worker.runtime.KtorWorkerGatewayTransport
+import com.gromozeka.worker.runtime.SnapshotWorkerRequestJournal
+import com.gromozeka.worker.runtime.WorkerGatewayOutbound
+import com.gromozeka.worker.runtime.WorkerGatewayRuntime
+import com.gromozeka.worker.runtime.WorkerRequestHandler
+import com.gromozeka.worker.runtime.WorkerRequestSnapshotStore
+import io.ktor.client.plugins.websocket.WebSockets as ClientWebSockets
+import io.ktor.http.HttpHeaders
+import io.ktor.server.application.install
+import io.ktor.server.routing.routing
+import io.ktor.server.testing.testApplication
+import io.ktor.server.websocket.WebSockets as ServerWebSockets
+import io.ktor.server.websocket.webSocket
 import java.sql.DriverManager
 import java.util.UUID
 import kotlin.test.*
+import kotlin.time.Clock
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.*
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable
 import org.mockito.Mockito
@@ -720,6 +754,43 @@ class PostgresSemanticMemoryMcpTest {
     }
 
     @Test
+    fun `MCP exposes quote length advice without publishing when a Worker rejects the embedding`() = withGateway(
+        enableWorkerEnrollment = true,
+    ) { api, context, owner ->
+        val atlas = api.createEntity("Atlas")
+        val postgres = api.createEntity("PostgreSQL")
+        val quote = longQuoteEndingWith("Atlas uses PostgreSQL for reporting.")
+        val received = CompletableDeferred<AiEmbeddingRequest>()
+        val handler = object : AiRequestResponseExecutionHandler by Mockito.mock(AiRequestResponseExecutionHandler::class.java) {
+            override suspend fun embed(runtime: ResolvedAiRuntime, request: AiEmbeddingRequest): AiEmbeddingResponse {
+                check(runtime.connection.executionTarget is AiExecutionTarget.Worker)
+                check(received.complete(request)) { "Expected one Worker embedding request" }
+                throw AiCallException(tokenLimitRejection)
+            }
+        }
+        withEmbeddingWorker(context, owner, handler) { workerId ->
+            val configuration = context.getBean(AiConfigurationService::class.java)
+            val baseline = configuration.snapshot
+            val selection = assertNotNull(baseline.catalog.runtimeSelectionFor(AiRuntimeAssignment.Purpose.MANUAL_MEMORY_EMBEDDINGS))
+            val runtime = assertNotNull(baseline.resolveRuntimeIfAvailable(selection))
+            val connection = assertIs<AiConnection.OpenAiApi>(runtime.connection).copy(executionTarget = AiExecutionTarget.Worker(workerId.value))
+            configuration.replaceCatalog(baseline.catalog.copy(connections = baseline.catalog.connections.map {
+                if (it.id == connection.id) connection else it
+            }), baseline.revision)
+
+            val response = api.call(MEMORY_ASSERTION_RECORD_TOOL_NAME, api.recordInput(atlas, postgres, quote))
+            assertTrue(received.isCompleted, "The embedding did not reach the Worker: $response")
+            val request = received.await()
+            assertEquals(listOf(quote), request.inputs)
+            assertFalse(request.useCache)
+            assertTrue(context.getBean(SearchFixtureEmbeddingProvider::class.java).inputs.isEmpty())
+            assertQuoteLengthAdvice(response)
+            assertEquals(JsonPrimitive(2), api.page(atlas).body["revision"])
+            assertTrue(api.list(atlas).isEmpty())
+        }
+    }
+
+    @Test
     fun `MCP explicitly reindexes one project when its embedding model changes`() = withGateway { api, context, _ ->
         val atlas = api.createEntity("Atlas")
         val postgres = api.createEntity("PostgreSQL")
@@ -763,6 +834,71 @@ class PostgresSemanticMemoryMcpTest {
         assertEquals(JsonPrimitive(0), complete["indexed"])
         assertEquals(JsonPrimitive(true), complete["index_complete"])
         assertEquals(6, provider.inputs.size)
+    }
+
+    private fun withEmbeddingWorker(
+        context: ConfigurableApplicationContext,
+        owner: User.Id,
+        handler: AiRequestResponseExecutionHandler,
+        block: suspend (ConversationRuntimeWorkerId) -> Unit,
+    ) = testApplication {
+        val enrollment = context.getBean(WorkerEnrollmentService::class.java)
+        val bootstrap = enrollment.consume(enrollment.create(owner).token, "semantic-memory-worker")
+        val workerId = ConversationRuntimeWorkerId(bootstrap.workerId)
+        val identity = ConversationRuntimeWorkerIdentity(workerId, ConversationRuntimeWorkerSessionId("semantic-memory-session"))
+        val capabilities = setOf(ConversationRuntimeCapability.AI_REQUEST_RESPONSE)
+        val now = Clock.System.now()
+        val registration = ConversationRuntimeWorkerRegistration(
+            identity, capabilities, tools = emptyList(),
+            environmentProfile = WorkerEnvironmentProfile(
+                observedAt = now,
+                operatingSystem = WorkerOperatingSystem(WorkerOperatingSystem.Family.LINUX, "Linux", "test"),
+                architecture = "x86_64",
+                nativeShell = WorkerNativeShell(WorkerNativeShell.Kind.POSIX_SH, "/bin/sh"),
+                timezoneId = "UTC", localeTag = "en-US", logicalProcessorCount = 1,
+                totalMemoryBytes = null, availableExecutables = emptyList(),
+            ),
+            version = "test", startedAt = now, lastHeartbeatAt = now,
+        )
+        val auth = context.getBean(WorkerGatewayAuthenticationService::class.java)
+        val gateway = context.getBean(WorkerGatewayService::class.java)
+        val workers = context.getBean(ConversationRuntimeWorkerRegistry::class.java)
+        application {
+            install(ServerWebSockets)
+            routing {
+                webSocket("/worker/ws") {
+                    gateway.handle(KtorPeerSocket(this), checkNotNull(auth.authenticate(call.request.headers[HttpHeaders.Authorization])))
+                }
+            }
+        }
+        val client = createClient { install(ClientWebSockets) }
+        val worker = WorkerGatewayRuntime(
+            transport = KtorWorkerGatewayTransport(client, "/worker/ws", bootstrap.gatewayCredential),
+            journal = SnapshotWorkerRequestJournal(object : WorkerRequestSnapshotStore {
+                private var snapshot: String? = null
+                override suspend fun read(): String? = snapshot
+                override suspend fun write(snapshot: String) { this.snapshot = snapshot }
+            }),
+            registration = { registration },
+            outbound = WorkerGatewayOutbound(capabilities),
+            handler = WorkerRequestHandler { request ->
+                check(request.operation == WorkerGatewayOperation.AI_REQUEST_RESPONSE)
+                val payload = AiRequestResponseGatewayCodec.execute(request.payload, handler, workerId)
+                WorkerGatewayMessage.Response(request.id, WorkerGatewayMessage.Response.Status.SUCCEEDED, payload)
+            },
+            prepare = { WorkerGatewayMessage.Ready(emptyList()) },
+            updateCatalog = {},
+            onFailure = { error, _ -> throw error },
+        )
+        coroutineScope {
+            val job = launch { worker.run() }
+            try {
+                withTimeout(5_000) { while (workers.find(workerId)?.identity != identity) delay(10) }
+                block(workerId)
+            } finally {
+                job.cancelAndJoin()
+            }
+        }
     }
 
     private val tokenLimitRejection = AiCallFailure(AiCallFailure.Kind.INPUT_TOKEN_LIMIT, AiCallFailure.Outcome.REJECTED,
@@ -821,6 +957,7 @@ class PostgresSemanticMemoryMcpTest {
     private fun withGateway(
         additionalSources: List<Class<*>> = emptyList(),
         enableManualEmbeddings: Boolean = true,
+        enableWorkerEnrollment: Boolean = false,
         block: suspend (Caller, ConfigurableApplicationContext, User.Id) -> Unit,
     ) = runBlocking<Unit> {
         val url = requireNotNull(System.getenv("GROMOZEKA_POSTGRES_URL"))
@@ -834,6 +971,7 @@ class PostgresSemanticMemoryMcpTest {
                 "gromozeka.postgres.jdbc-url" to url, "gromozeka.postgres.username" to username,
                 "gromozeka.postgres.password" to password, "gromozeka.postgres.schema" to schema,
                 "gromozeka.llm.cassette.mode" to "off",
+                "gromozeka.worker-enrollment.enabled" to enableWorkerEnrollment.toString(),
             )).use { harness ->
                 val context = harness.context
                 val configuration = context.getBean(AiConfigurationService::class.java)
