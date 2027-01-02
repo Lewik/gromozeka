@@ -87,11 +87,19 @@ class MemoryFrameSearchToolCallback(
 }
 
 @Component
-class MemoryFrameDefinitionSearchToolCallback(private val frames: FrameReadApplicationService) : SemanticMemoryToolCallback() {
+class MemoryFrameDefinitionSearchToolCallback(
+    private val frames: FrameReadApplicationService,
+    private val contextSearch: FrameSearchApplicationService,
+) : SemanticMemoryToolCallback() {
     override val definition = AiToolDefinition(
         name = MEMORY_FRAME_DEFINITION_SEARCH_TOOL_NAME,
-        description = "Find reusable Frame definitions by exact name in the selected project, oldest first. Returns definition IDs, descriptions, and roles, including definitions with no active Frames. Several definitions may share a name; compare their meaning and roles before using an ID in memory_assertion_record. Use revision or known_at to read a past snapshot. No model call.",
-        inputSchema = semanticMemoryToolSchema(listOf("name"), snapshot = true) {
+        description = "Find reusable Frame definitions in the selected project, even if they have no active Frames. " +
+            "Use name for an exact lookup, oldest first, without a model. Use context for a short description of the schema you need " +
+            "when you do not know its name. Context search uses embeddings and only the latest revision, up to 10 matches. " +
+            "Pass either name or context. Compare the returned descriptions and roles before reusing an ID in memory_assertion_record.",
+        inputSchema = semanticMemoryToolSchema(emptyList(), snapshot = true) {
+            put("context", semanticMemoryStringSchema(FrameSearchApplicationService.MAX_CONTEXT_LENGTH,
+                "Describe the relation and roles you are looking for, not examples from the Source. Latest revision only."))
             putJsonObject("name") {
                 put("type", "string")
                 put("pattern", FrameDefinition.NAME_PATTERN)
@@ -101,24 +109,33 @@ class MemoryFrameDefinitionSearchToolCallback(private val frames: FrameReadAppli
                 put("type", "integer")
                 put("minimum", 1)
                 put("maximum", FrameReadApplicationService.MAX_SEARCH_LIMIT)
-                put("default", FrameReadApplicationService.DEFAULT_SEARCH_LIMIT)
+                put("description", "Name: default 20, max 50. Context: default and max 10.")
             }
         },
         annotations = AiToolAnnotations(readOnlyHint = true),
     )
 
     override suspend fun invoke(toolInput: String, caller: SemanticMemoryCaller): JsonObject {
-        val input = decodeMemoryToolInput("Frame definition search", "expected a name and optional limit or snapshot selector") {
+        val input = decodeMemoryToolInput("Frame definition search", "expected name or context, with an optional limit") {
             decodeFromString<Input>(toolInput)
         }
-        val result = frames.searchDefinitions(caller, frameSnapshot(input.revision, input.knownAt), input.name, input.limit)
-        return frameDefinitionSearchJson(result, input.limit)
+        input.context?.let { context ->
+            require(input.name == null && input.revision == null && input.knownAt == null) {
+                "Use context without name, revision or known_at"
+            }
+            return frameDefinitionContextJson(contextSearch.searchDefinitions(caller, context, input.limit ?: FrameSearchRepository.CANDIDATE_LIMIT))
+        }
+        val name = requireNotNull(input.name) { "Specify a definition name or context" }
+        val limit = input.limit ?: FrameReadApplicationService.DEFAULT_SEARCH_LIMIT
+        val result = frames.searchDefinitions(caller, frameSnapshot(input.revision, input.knownAt), name, limit)
+        return frameDefinitionSearchJson(result, limit)
     }
 
     @Serializable
     private data class Input(
-        val name: String,
-        val limit: Int = FrameReadApplicationService.DEFAULT_SEARCH_LIMIT,
+        val name: String? = null,
+        val context: String? = null,
+        val limit: Int? = null,
         val revision: Long? = null,
         @SerialName("known_at") val knownAt: String? = null,
     )

@@ -32,14 +32,14 @@ class ManualMemoryEmbeddingService(
         return MemoryEmbedding(runtime.model, embedQuotes(runtime, listOf(quote)).single())
     }
 
-    override suspend fun embedFrames(texts: List<String>): List<MemoryEmbedding> = embedFrames(requireRuntime(), texts)
+    override suspend fun embedFrameTexts(texts: List<String>): List<MemoryEmbedding> = embedFrameTexts(requireRuntime(), texts)
 
-    internal suspend fun embedFrames(runtime: Runtime, texts: List<String>): List<MemoryEmbedding> = try {
+    internal suspend fun embedFrameTexts(runtime: Runtime, texts: List<String>): List<MemoryEmbedding> = try {
         embed(runtime, texts).map { MemoryEmbedding(runtime.model, it) }
     } catch (error: AiCallException) {
         if (error.failure.kind != AiCallFailure.Kind.INPUT_TOKEN_LIMIT) throw error
         throw IllegalArgumentException(
-            "A Frame search text is too long for the selected embedding model. Reduce Frame details without losing " +
+            "A Frame search text is too long for the selected embedding model. Reduce Frame or definition details without losing " +
                 "important qualifications, or use an appropriate embedding model.", error,
         )
     }

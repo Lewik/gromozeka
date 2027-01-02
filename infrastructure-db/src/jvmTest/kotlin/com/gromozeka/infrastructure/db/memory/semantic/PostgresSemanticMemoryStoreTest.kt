@@ -31,6 +31,8 @@ class PostgresSemanticMemoryStoreTest {
         const val SYNCHRONOUS_SEARCH_MIGRATION = "V124__synchronous_assertion_search.sql"
         const val EXACT_FRAME_READ_MIGRATION = "V125__semantic_memory_exact_frame_read.sql"
         const val FRAME_SEARCH_MIGRATION = "V126__semantic_memory_frame_search.sql"
+        const val FRAME_DEFINITION_NAME_MIGRATION = "V127__semantic_memory_frame_definition_name.sql"
+        const val FRAME_DEFINITION_EMBEDDINGS_MIGRATION = "V128__semantic_memory_frame_definition_embeddings.sql"
     }
 
     private val project = MemoryNamespace("project:atlas")
@@ -671,7 +673,8 @@ class PostgresSemanticMemoryStoreTest {
             }
         }
         applyMemoryMigrations(source, ROLE_LITERALS_MIGRATION, FRAME_FINGERPRINTS_MIGRATION,
-            ASSERTION_SEARCH_MIGRATION, SYNCHRONOUS_SEARCH_MIGRATION, EXACT_FRAME_READ_MIGRATION, FRAME_SEARCH_MIGRATION)
+            ASSERTION_SEARCH_MIGRATION, SYNCHRONOUS_SEARCH_MIGRATION, EXACT_FRAME_READ_MIGRATION,
+            FRAME_SEARCH_MIGRATION, FRAME_DEFINITION_NAME_MIGRATION, FRAME_DEFINITION_EMBEDDINGS_MIGRATION)
         val originalFrameId = Frame.Id("frame:existing")
         val input = recording(atlas)
         val duplicate = assertFailsWith<DuplicateMemoryRecordException> {
@@ -1038,7 +1041,7 @@ class PostgresSemanticMemoryStoreTest {
             for (port in 8001..8010) legacyWrite(source, portFrame(port, first.definition.id), publishQuoteVector = true)
             legacyWrite(source, recording(atlas).withQuote("Another quote for the first Frame.", first.frame.id), publishQuoteVector = true)
             val quotes = store.searchAssertions(project, model, unitVector)
-            applyMemoryMigrations(source, FRAME_SEARCH_MIGRATION)
+            applyMemoryMigrations(source, FRAME_SEARCH_MIGRATION, FRAME_DEFINITION_NAME_MIGRATION, FRAME_DEFINITION_EMBEDDINGS_MIGRATION)
             val context = MemoryEmbedding(model, unitVector)
             val missing = store.searchFrameContext(project, context, 10)
             assertFalse(missing.indexComplete)
@@ -1047,11 +1050,13 @@ class PostgresSemanticMemoryStoreTest {
             assertEquals(FrameSearchRepository.REINDEX_BATCH_SIZE, firstBatch.documents.size)
             assertEquals(10, firstBatch.documents.map { it.frameId }.distinct().size)
             assertTrue(firstBatch.documents.all { "Atlas" in it.text && "Another quote" !in it.text && "entity:atlas" !in it.text })
-            assertEquals(FrameSearchRepository.ReindexResult(10, false),
-                store.publishFrameReindexBatch(firstBatch, List(10) { context }))
+            assertEquals(listOf(first.definition.id), firstBatch.definitionDocuments.map { it.definitionId })
+            assertEquals(FrameSearchRepository.ReindexResult(10, 1, false),
+                store.publishFrameReindexBatch(firstBatch, List(10) { context }, listOf(context)))
             val second = store.prepareFrameReindexBatch(project, model)
             assertEquals(1, second.documents.size)
-            assertEquals(FrameSearchRepository.ReindexResult(1, true), store.publishFrameReindexBatch(second, listOf(context)))
+            assertEquals(FrameSearchRepository.ReindexResult(1, 0, true),
+                store.publishFrameReindexBatch(second, listOf(context), emptyList()))
             assertEquals(11, storedFrameVectors(source).size)
             assertEquals(quotes.snapshot, store.searchFrameContext(project, context, 10).snapshot)
             assertEquals(quotes, store.searchAssertions(project, model, unitVector))
@@ -1061,12 +1066,51 @@ class PostgresSemanticMemoryStoreTest {
             assertFalse(store.searchFrameContext(project, another, 10).indexComplete)
             val rotation = store.prepareFrameReindexBatch(project, otherModel)
             val obsolete = store.prepareFrameReindexBatch(project, model)
-            assertEquals(FrameSearchRepository.ReindexResult(10, false),
-                store.publishFrameReindexBatch(rotation, List(10) { another }))
+            assertEquals(FrameSearchRepository.ReindexResult(10, 1, false),
+                store.publishFrameReindexBatch(rotation, List(10) { another }, listOf(another)))
             assertFalse(store.searchFrameContext(project, context, 10).indexComplete)
             assertTrue(store.searchFrameContext(project, context, 10).frames.isEmpty())
-            assertFailsWith<IllegalStateException> { store.publishFrameReindexBatch(obsolete, emptyList()) }
+            assertTrue(store.searchFrameDefinitionContext(project, context, 10).definitions.isEmpty())
+            assertEquals(listOf(first.definition), store.searchFrameDefinitionContext(project, another, 10).definitions)
+            assertFailsWith<IllegalStateException> { store.publishFrameReindexBatch(obsolete, emptyList(), emptyList()) }
             assertEquals(quotes, store.searchAssertions(project, model, unitVector))
+        }
+
+    @Test
+    fun `Frame definition migration backfills schemas without replacing existing Frame and quote vectors`() =
+        withDatabase(includeDefinitionEmbeddings = false) { source ->
+            val store = PostgresSemanticMemoryStore(source)
+            store.create(project, atlas, "Atlas", emptySet(), actor)
+            val first = legacyWrite(source, portFrame(8765), publishQuoteVector = true)
+            val vector = MemoryEmbedding(model, unitVector)
+            source.connection.use { connection ->
+                connection.autoCommit = false
+                PostgresSemanticFrameSearch(connection, project).put(first.frame.id, vector)
+                connection.commit()
+            }
+            val precedingVectors = storedFrameVectors(source)
+            val precedingQuotes = store.searchAssertions(project, model, unitVector)
+            val preceding = store.searchFrameContext(project, vector, 10)
+            applyMemoryMigrations(source, FRAME_DEFINITION_EMBEDDINGS_MIGRATION)
+            assertEquals(preceding, store.searchFrameContext(project, vector, 10))
+            val missing = store.searchFrameDefinitionContext(project, vector, 10)
+            assertTrue(missing.definitions.isEmpty())
+            assertFalse(missing.indexComplete)
+            val batch = store.prepareFrameReindexBatch(project, model)
+            assertTrue(batch.documents.isEmpty())
+            val document = batch.definitionDocuments.single()
+            assertEquals(first.definition.id, document.definitionId)
+            assertContains(document.text, "port: Setting role.")
+            assertFalse(document.text.contains("Atlas"))
+            assertFalse(document.text.contains("8765"))
+            assertEquals(FrameSearchRepository.ReindexResult(0, 1, true),
+                store.publishFrameReindexBatch(batch, emptyList(), listOf(vector)))
+            val indexed = store.searchFrameDefinitionContext(project, vector, 10)
+            assertEquals(preceding.snapshot, indexed.snapshot)
+            assertEquals(listOf(first.definition), indexed.definitions)
+            assertTrue(indexed.indexComplete)
+            assertEquals(precedingVectors, storedFrameVectors(source))
+            assertEquals(precedingQuotes, store.searchAssertions(project, model, unitVector))
         }
 
     private fun storedFrameVectors(source: PGSimpleDataSource): Map<Frame.Id, String> = source.connection.use { connection ->
@@ -1203,6 +1247,7 @@ class PostgresSemanticMemoryStoreTest {
         includeAssertionSearch: Boolean = includeRoleLiterals,
         includeFrameRead: Boolean = includeAssertionSearch,
         includeFrameSearch: Boolean = includeFrameRead,
+        includeDefinitionEmbeddings: Boolean = includeFrameSearch,
         block: suspend (PGSimpleDataSource) -> Unit,
     ) = runBlocking<Unit> {
         val schema = "semantic_memory_${UUID.randomUUID().toString().replace("-", "")}"
@@ -1220,7 +1265,8 @@ class PostgresSemanticMemoryStoreTest {
             if (includeRoleLiterals) applyMemoryMigrations(source, ROLE_LITERALS_MIGRATION, FRAME_FINGERPRINTS_MIGRATION)
             if (includeAssertionSearch) applyMemoryMigrations(source, ASSERTION_SEARCH_MIGRATION, SYNCHRONOUS_SEARCH_MIGRATION)
             if (includeFrameRead) applyMemoryMigrations(source, EXACT_FRAME_READ_MIGRATION)
-            if (includeFrameSearch) applyMemoryMigrations(source, FRAME_SEARCH_MIGRATION)
+            if (includeFrameSearch) applyMemoryMigrations(source, FRAME_SEARCH_MIGRATION, FRAME_DEFINITION_NAME_MIGRATION)
+            if (includeDefinitionEmbeddings) applyMemoryMigrations(source, FRAME_DEFINITION_EMBEDDINGS_MIGRATION)
             block(source)
         } finally {
             admin.connection.use { connection -> connection.createStatement().use { it.execute("DROP SCHEMA $schema CASCADE") } }

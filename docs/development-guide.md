@@ -1738,7 +1738,8 @@ reads work without an assignment.
 
 Recording and revising generate an embedding before taking the bank write lock.
 The server rechecks the evidence under the lock and publishes the revision and
-required quote and Frame vectors in one transaction. The quote goes to the model in full, without
+required quote, Frame, and new definition vectors in one transaction. The quote
+goes to the model in full, without
 truncation. An embedding error leaves the bank unchanged. If the model rejects
 the length, choose a shorter exact excerpt that preserves the key fact and
 important qualifications. A retraction needs no model call; an Undo that reopens
@@ -1762,17 +1763,27 @@ model does not change.
 
 #### Find a Frame definition before writing
 
-Call `memory_frame_definition_search` with an exact lower snake case `name`,
-for example `{"name":"service_port"}`. It returns definition IDs, descriptions,
-and roles for the selected project, oldest first, even when there are no active
-Frames using the definition. Use `revision` or `known_at` to read an earlier
-snapshot. This tool does not call a model. The default `limit` is 20, the maximum
-is 50, and `has_more` means the response did not contain every match.
+`memory_frame_definition_search` returns definition IDs, descriptions and
+roles for the selected project, even when a definition has no active Frames.
+For an exact lookup, pass a lower snake case `name`, for example
+`{"name":"service_port"}`. This mode orders definitions oldest first, accepts
+`revision` or `known_at`, and does not call a model. The default `limit` is 20
+and the maximum is 50.
 
-Definitions can share a name. Compare the descriptions and roles before reusing
-an ID in `frame.definition`. A name match alone does not make two definitions
-interchangeable. Create a new definition through `memory_assertion_record` only
-when no suitable one is available.
+When the name is unknown, pass a short description of the relation and its roles
+as `context`, for example `{"context":"Network port on which a service listens"}`.
+This reads the current revision and returns up to ten candidates. Do not combine
+`context` with `name` or a snapshot selector. The model embeds definition names,
+descriptions and role descriptions, not Frame values or quotes. PostgreSQL ranks
+schema vectors within the current project's Frame model generation, separately
+from Frame and quote search. If `index_complete` is false, some definitions
+have not been indexed with the selected model. `has_more` reports results omitted
+from the response (for context search, from the bounded candidate list).
+
+Definitions can share a name. Compare descriptions and roles before reusing an
+ID in `frame.definition`; neither a matching name nor a high similarity score
+makes two definitions interchangeable. Create a new definition through
+`memory_assertion_record` only when no suitable one is available.
 
 #### Exact Frame reads
 
@@ -1826,10 +1837,13 @@ write. Adding another quote to an indexed Frame does not re-embed the Frame.
 The last retraction removes the Frame from context search.
 
 Use `memory_frame_reindex` on request after an upgrade or model change. It
-requires project `WRITE` and fills up to ten missing Frame vectors per call
-without publishing a memory revision. Repeat while `index_complete` is false;
-stop on error. A model change rotates this project's Frame generation without
-changing the quote index. Index coverage does not measure ranking quality.
+requires project `WRITE` and fills up to ten missing Frame vectors and ten
+missing Frame definition vectors per call, without publishing a memory revision.
+`indexed` counts Frames, `definitions_indexed` counts definitions, and
+`index_complete` covers both in this tool. Repeat while `index_complete` is
+false; stop on error. A model change rotates this project's Frame and definition
+vectors without changing the quote index. Index coverage does not measure
+ranking quality.
 
 Renaming an Entity referenced by up to ten distinct active Frames updates their
 vectors and the name in the same transaction. With more than ten, the name is
