@@ -23,6 +23,25 @@ internal class PostgresSemanticFrameContent(private val connection: Connection) 
         return header.withRoleValues(loadRoleValues(snapshot.namespace, setOf(id)).getValue(id))
     }
 
+    fun searchDefinitions(snapshot: MemorySnapshot, name: String, limit: Int): List<FrameDefinition> {
+        val ids = connection.prepareStatement("""
+            SELECT definition_id FROM semantic_memory_frame_definitions
+            WHERE namespace = ? AND name COLLATE "C" = ? AND created_in_revision <= ?
+            ORDER BY created_in_revision, definition_id LIMIT ?
+        """.trimIndent()).use { statement ->
+            statement.setString(1, snapshot.namespace.value)
+            statement.setString(2, name)
+            statement.setLong(3, snapshot.revision)
+            statement.setInt(4, limit)
+            statement.executeQuery().use { rows -> buildList {
+                while (rows.next()) add(FrameDefinition.Id(rows.getString(1)))
+            } }
+        }
+        if (ids.isEmpty()) return emptyList()
+        val definitions = loadDefinitions(snapshot, ids.toSet())
+        return ids.map(definitions::getValue)
+    }
+
     fun loadDefinitions(snapshot: MemorySnapshot, ids: Set<FrameDefinition.Id>): Map<FrameDefinition.Id, FrameDefinition> =
         connection.prepareStatement("""
             SELECT d.definition_id, d.name, d.description, d.created_in_revision, roles.role_descriptions

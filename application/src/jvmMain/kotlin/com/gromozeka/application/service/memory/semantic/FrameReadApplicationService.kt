@@ -3,6 +3,7 @@ package com.gromozeka.application.service.memory.semantic
 import com.gromozeka.domain.model.Project
 import com.gromozeka.domain.model.ProjectPermission
 import com.gromozeka.domain.model.memory.semantic.Frame
+import com.gromozeka.domain.model.memory.semantic.FrameDefinition
 import com.gromozeka.domain.model.memory.semantic.FrameReadRepository
 import com.gromozeka.domain.model.memory.semantic.MemorySnapshot
 import com.gromozeka.domain.service.ProjectAccessService
@@ -30,6 +31,18 @@ class FrameReadApplicationService(
             cursor.exact to MemorySnapshot.Selection(revision = cursor.revision)
         }
         return SearchPage(query, frames.searchFrames(namespace, selected, query, limit + 1, cursor?.afterFrameId))
+    }
+
+    suspend fun searchDefinitions(
+        caller: SemanticMemoryCaller,
+        selection: MemorySnapshot.Selection,
+        name: String,
+        limit: Int,
+    ): FrameReadRepository.DefinitionSearchResult {
+        val namespace = caller.bank(projects, ProjectPermission.READ)
+        FrameDefinition.requireValidName(name)
+        require(limit in 1..MAX_SEARCH_LIMIT) { "Frame definition search limit must be between 1 and $MAX_SEARCH_LIMIT" }
+        return frames.searchDefinitions(namespace, selection, name, limit + 1)
     }
 
     suspend fun get(

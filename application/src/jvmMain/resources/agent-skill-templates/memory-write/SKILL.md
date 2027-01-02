@@ -6,7 +6,7 @@ description: Save lasting facts and decisions from completed work with evidence 
 Use on request or as part of an agreed wrap-up. Do not write automatically on each turn or after compaction.
 
 1. Pick what will help in another task: a decision and its reason, a constraint, or a verified result. Find the original source and an exact quote. A compaction summary or an answer from `grz_agent_query_context` can point to a source, but is not the source. If you cannot check the original, skip the candidate.
-2. Find existing Entities and check their active Assertions. Reuse matching Entities and Frame definitions by ID; reuse a Frame when it is the same content. Supply original text or an existing Source ID, an exact `anchor.quote`, and a source reference when known.
+2. Find existing Entities and check their active Assertions. If you know a likely definition name, use `memory_frame_definition_search`. Compare the description and roles before reusing its ID; a name match alone is not enough. Reuse a Frame when it has the same content. Supply original text or an existing Source ID, an exact `anchor.quote`, and a source reference when known.
 3. Choose the write:
    - Same assertion from the same passage already stored: skip.
    - New fact or independent evidence: `memory_assertion_record`. Disagreement alone does not replace an earlier record.

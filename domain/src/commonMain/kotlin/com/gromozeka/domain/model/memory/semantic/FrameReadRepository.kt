@@ -20,6 +20,16 @@ interface FrameReadRepository {
         includeQuotes: Boolean,
     ): Result
 
+    /** Exact schema name, oldest first. Includes definitions that have no active Frames. */
+    suspend fun searchDefinitions(
+        namespace: MemoryNamespace,
+        selection: MemorySnapshot.Selection,
+        name: String,
+        limit: Int,
+    ): DefinitionSearchResult
+
+    data class DefinitionSearchResult(val snapshot: MemorySnapshot, val definitions: List<FrameDefinition>)
+
     data class Exact(
         val definitionId: FrameDefinition.Id? = null,
         val filters: List<RoleFilter> = emptyList(),
