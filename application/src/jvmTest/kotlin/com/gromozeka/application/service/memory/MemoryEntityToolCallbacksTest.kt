@@ -30,7 +30,8 @@ class MemoryEntityToolCallbacksTest {
     private val requestedRevisions = mutableListOf<MemorySnapshot.Selection>()
     private val projects = Mockito.mock(ProjectAccessService::class.java)
     private val repository = RecordingRepository()
-    private val service = EntityApplicationService(entities = repository, projects = projects)
+    private val service = EntityApplicationService(entities = repository, projects = projects,
+        frames = FrameSearchRepository.Embedder { error("Unexpected Frame embedding") })
 
     private fun findRevision(bank: MemoryNamespace, selection: MemorySnapshot.Selection): MemoryRevision? {
         assertEquals(namespace, bank)
@@ -189,7 +190,7 @@ class MemoryEntityToolCallbacksTest {
         }
 
         override suspend fun rename(namespace: MemoryNamespace, id: Entity.Id, canonicalName: String,
-            actor: MemoryRevision.Actor): EntityRepository.WriteResult {
+            actor: MemoryRevision.Actor, frameEmbedder: FrameSearchRepository.Embedder): EntityRepository.WriteResult {
             writes += namespace to actor
             return EntityRepository.WriteResult(MemorySnapshot(namespace, 3),
                 Entity.State(Entity(namespace, id, 1), canonicalName, emptySet(), 3, recordedAt), changed = true)

@@ -24,7 +24,11 @@ data class MemoryRevision(
 
     data class Actor(val userId: User.Id, val agentDefinitionId: AgentDefinition.Id? = null)
 
-    data class UndoResult(val undoneRevision: Long, val snapshot: MemorySnapshot)
+    data class UndoResult(
+        val undoneRevision: Long,
+        val snapshot: MemorySnapshot,
+        val warning: MemoryWriteWarning? = null,
+    )
 }
 
 /** A fixed read point within one bank. Revision zero denotes the empty bank. */
@@ -54,6 +58,7 @@ fun interface MemoryRevisionUndoRepository {
     suspend fun undo(
         expected: MemorySnapshot,
         actor: MemoryRevision.Actor,
-        embedder: AssertionSearchRepository.QuoteEmbedder,
+        quoteEmbedder: AssertionSearchRepository.QuoteEmbedder,
+        frameEmbedder: FrameSearchRepository.Embedder,
     ): MemoryRevision.UndoResult
 }

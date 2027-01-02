@@ -46,6 +46,31 @@ internal class PostgresSemanticEntityNames(private val connection: Connection) {
         }
     }
 
+    fun canonicalNames(snapshot: MemorySnapshot, ids: Set<Entity.Id>): Map<Entity.Id, String> {
+        if (ids.isEmpty()) return emptyMap()
+        return connection.prepareStatement("""
+            SELECT ids.entity_id, canonical.display_name
+            FROM unnest(?::text[]) AS ids(entity_id)
+            CROSS JOIN LATERAL (
+                SELECT display_name, to_revision FROM semantic_memory_entity_names n
+                WHERE n.namespace = ? AND n.entity_id = ids.entity_id AND n.name_slot = 0 AND n.from_revision <= ?
+                ORDER BY n.from_revision DESC LIMIT 1
+            ) canonical
+            WHERE canonical.to_revision IS NULL OR ? < canonical.to_revision
+        """.trimIndent()).use { statement ->
+            statement.setString(2, snapshot.namespace.value)
+            statement.setLong(3, snapshot.revision)
+            statement.setLong(4, snapshot.revision)
+            connection.createArrayOf("text", ids.map { it.value }.toTypedArray()).useSqlArray { values ->
+                statement.setArray(1, values)
+                statement.executeQuery().use { rows ->
+                    buildMap { while (rows.next()) put(Entity.Id(rows.getString(1)), rows.getString(2)) }
+                        .also { check(it.keys == ids) { "A Frame references an Entity without a canonical name on the selected revision" } }
+                }
+            }
+        }
+    }
+
     fun search(snapshot: MemorySnapshot, nameKey: String, limit: Int, current: Boolean): EntityRepository.SearchResult {
         if (snapshot.revision == 0L) return EntityRepository.SearchResult(snapshot, emptyList())
         val visibleName = if (current) "n.to_revision IS NULL" else "n.from_revision <= ? AND (n.to_revision IS NULL OR ? < n.to_revision)"
@@ -127,6 +152,21 @@ internal class PostgresSemanticEntityNames(private val connection: Connection) {
             val counts = statement.executeBatch()
             check(counts.size == names.size && counts.all { it == 1 || it == java.sql.Statement.SUCCESS_NO_INFO }) {
                 "Memory publication must insert every Entity name"
+            }
+        }
+    }
+
+    fun renamedIn(snapshot: MemorySnapshot): Entity.Id? = connection.prepareStatement("""
+        SELECT n.entity_id FROM semantic_memory_entity_names n
+        JOIN semantic_memory_entities e USING (namespace, entity_id)
+        WHERE n.namespace = ? AND n.from_revision = ? AND n.name_slot = 0 AND e.created_in_revision < n.from_revision
+        LIMIT 2
+    """.trimIndent()).use { statement ->
+        statement.setString(1, snapshot.namespace.value)
+        statement.setLong(2, snapshot.revision)
+        statement.executeQuery().use { rows ->
+            if (!rows.next()) null else Entity.Id(rows.getString(1)).also {
+                check(!rows.next()) { "A revision may rename at most one Entity" }
             }
         }
     }

@@ -42,7 +42,8 @@ class ManualMemoryRuntimeSettingsTest {
         fun save() = onNodeWithText("Save").performScrollTo().assertIsEnabled().performClick()
 
         row.performScrollTo().assertIsDisplayed()
-        onNodeWithText("Manual memory / Assertion search").assertIsDisplayed()
+        onNodeWithText("Manual memory / Embeddings").assertIsDisplayed()
+        onNodeWithText("The selected connection receives Frame details", substring = true).assertIsDisplayed()
         picker("Not configured").performClick()
         onNodeWithText("Shared embeddings · embedding-test · Personal API").assertIsDisplayed()
         onNodeWithText("Shared embeddings · embedding-test · Chat subscription").assertDoesNotExist()

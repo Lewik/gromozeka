@@ -4,6 +4,7 @@ import com.gromozeka.application.service.memory.semantic.EntityApplicationServic
 import com.gromozeka.application.service.memory.semantic.SemanticMemoryCaller
 import com.gromozeka.domain.model.memory.semantic.Entity
 import com.gromozeka.domain.model.memory.semantic.EntityRepository
+import com.gromozeka.domain.model.memory.semantic.FrameSearchRepository
 import com.gromozeka.domain.model.memory.semantic.MemorySnapshot
 import com.gromozeka.domain.tool.AiToolAnnotations
 import com.gromozeka.domain.tool.AiToolDefinition
@@ -46,7 +47,7 @@ class MemoryEntityCreateToolCallback(private val entities: EntityApplicationServ
 class MemoryEntityRenameToolCallback(private val entities: EntityApplicationService) : SemanticMemoryToolCallback() {
     override val definition = AiToolDefinition(
         name = MEMORY_ENTITY_RENAME_TOOL_NAME,
-        description = "Rename an Entity in the current revision of the selected project, preserving its ID and name history. The old canonical name is not added as an alias. If the new name was an alias, it becomes the canonical name. An unchanged name does not publish a revision. A name taken by another Entity returns duplicate and leaves both names unchanged.",
+        description = "Rename an Entity in the current revision of the selected project, preserving its ID and name history. The old canonical name is not added as an alias. If the new name was an alias, it becomes the canonical name. An unchanged name does not publish a revision. A name taken by another Entity returns duplicate and leaves both names unchanged. Updates vectors for up to ${FrameSearchRepository.RENAME_EMBEDDING_LIMIT} active Frames; above that limit, the rename succeeds with a warning and leaves their vectors unchanged.",
         inputSchema = semanticMemoryToolSchema(listOf("entity_id", "canonical_name")) {
             put("entity_id", semanticMemoryEntityIdSchema)
             put("canonical_name", canonicalNameSchema)
@@ -60,6 +61,7 @@ class MemoryEntityRenameToolCallback(private val entities: EntityApplicationServ
             put("status", if (result.changed) "renamed" else "unchanged")
             put("revision", result.snapshot.revision)
             put("entity", result.entity.toToolJson())
+            result.warning?.let { put("warning", it.toToolText()) }
         }
     }
 }

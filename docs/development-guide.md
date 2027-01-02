@@ -1729,20 +1729,21 @@ Recording or revising also rejects an active Assertion with the same Source ID,
 exact range, and Frame ID. A rejected revision does not close its target.
 An inactive Assertion does not block a later recording of that passage.
 
-To record, revise, or search Assertions by meaning, select an embedding model
-under **Settings → AI → Runtime → Manual memory / Assertion search**. This uses
-an OpenAI API or OpenAI-compatible connection, separate from the old memory
-assignment. The connection receives exact quote excerpts and search queries,
-not the surrounding Source text. Exact reads work without the assignment.
+For Assertion writes or semantic search, select an embedding model under
+**Settings → AI → Runtime → Manual memory / Embeddings**. Assertion quotes
+and Frame context search share this OpenAI API or OpenAI-compatible assignment,
+not the old memory assignment. The connection receives exact excerpts, Frame
+roles and Entity names, and search text, not the surrounding Source. Exact
+reads work without an assignment.
 
 Recording and revising generate an embedding before taking the bank write lock.
 The server rechecks the evidence under the lock and publishes the revision and
-vector in one transaction. The quote goes to the model in full, without
+required quote and Frame vectors in one transaction. The quote goes to the model in full, without
 truncation. An embedding error leaves the bank unchanged. If the model rejects
 the length, choose a shorter exact excerpt that preserves the key fact and
 important qualifications. A retraction needs no model call; an Undo that reopens
-an Assertion embeds its original quote before restoring it. Undo of an ordinary
-write needs no embedding.
+an Assertion embeds its original quote and any missing Frame vector before
+restoring it. Undo of an ordinary write needs no embedding.
 
 `memory_assertion_search` ranks up to five active Assertions by their saved
 quotes in the bank's own HNSW partition. Check the quotes and follow Entity IDs at
@@ -1761,8 +1762,8 @@ model does not change.
 
 #### Exact Frame reads
 
-`memory_frame_search` reads the roles of Frames with at least one active
-Assertion in this project. It does not search Source text or call a model.
+In exact mode, `memory_frame_search` reads the roles of Frames with at least one
+active Assertion in this project. It does not search Source text or call a model.
 For example, `{"exact":{"filters":[{"value":{"integer":8765}}]}}` matches a
 number in any role, not the text `"8765"`. Set `role_id` on a filter to restrict
 it to one role. Use the same value format as `memory_assertion_record`: an
@@ -1790,6 +1791,39 @@ If the Frames themselves exceed the result budget, request fewer IDs.
 A Frame with no active Assertion disappears from a new search or read, but
 ordinary retractions do not affect earlier snapshots. As with Assertion reads,
 a revision removed by emergency Undo is no longer readable.
+
+#### Frame context enrichment
+
+Pass a text fragment to `memory_frame_search`, for example
+`{"context":"Atlas staging: connection parameters and deployment restrictions"}`.
+Do not combine it
+with `exact`, a cursor, `revision`, or `known_at`. The Server embeds the fragment
+as given, without generating a question or an answer. It returns up to ten
+related Frame cards, in similarity order, at the current bank revision. Each
+card includes a preview of typed role values, with current canonical names for
+visible Entity references. Use `memory_frame_get` on that revision to read more;
+quotes are still opt-in. Results are candidates, not facts validated by a model.
+
+The Frame index uses one vector per active Frame, separate from quote vectors.
+Its input is built from the definition, role descriptions, values and canonical
+Entity names. The Server does not add aliases, Source excerpts, or a generated
+paraphrase. A new or newly active Frame gets its vector with the Assertion
+write. Adding another quote to an indexed Frame does not re-embed the Frame.
+The last retraction removes the Frame from context search.
+
+Use `memory_frame_reindex` on request after an upgrade or model change. It
+requires project `WRITE` and fills up to ten missing Frame vectors per call
+without publishing a memory revision. Repeat while `index_complete` is false;
+stop on error. A model change rotates this project's Frame generation without
+changing the quote index. Index coverage does not measure ranking quality.
+
+Renaming an Entity referenced by up to ten distinct active Frames updates their
+vectors and the name in the same transaction. With more than ten, the name is
+changed, none of those vectors are updated, and **only the mutation response**
+warns that context search may miss Frames under the new name. Undo of a rename
+uses the same limit. This does not affect exact lookup, and there is no pending
+rename state or automatic repair. Reindexing missing vectors with the same
+model does not refresh those existing vectors.
 
 #### Assertion reads and changes
 

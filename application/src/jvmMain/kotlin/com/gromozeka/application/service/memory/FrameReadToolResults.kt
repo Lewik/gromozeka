@@ -2,9 +2,11 @@ package com.gromozeka.application.service.memory
 
 import com.gromozeka.application.service.memory.semantic.FrameReadApplicationService
 import com.gromozeka.domain.model.Project
+import com.gromozeka.domain.model.memory.semantic.Entity
 import com.gromozeka.domain.model.memory.semantic.Frame
 import com.gromozeka.domain.model.memory.semantic.FrameDefinition
 import com.gromozeka.domain.model.memory.semantic.FrameReadRepository
+import com.gromozeka.domain.model.memory.semantic.FrameSearchRepository
 import kotlinx.serialization.json.*
 
 private const val FRAME_CARD_VALUES = 8
@@ -33,6 +35,27 @@ internal fun framePageJson(projectId: Project.Id, limit: Int, page: FrameReadApp
     return checkNotNull(accepted) { "A Frame card is too large for one tool result" }
 }
 
+internal fun frameContextJson(result: FrameSearchRepository.Result): JsonObject {
+    fun render(cards: List<JsonObject>, truncated: Boolean) = buildJsonObject {
+        put("revision", result.snapshot.revision)
+        put("frames", JsonArray(cards))
+        put("index_complete", result.indexComplete)
+        put("result_truncated", truncated)
+    }
+    val cards = mutableListOf<JsonObject>()
+    var accepted = render(emptyList(), result.frames.isNotEmpty())
+    for (entry in result.frames) {
+        cards += entry.toCard(exact = null, entityNames = result.entityNames)
+        val candidate = render(cards.toList(), cards.size < result.frames.size)
+        if (!candidate.fitsToolPreview()) {
+            check(cards.size > 1) { "A Frame card is too large for one tool result" }
+            break
+        }
+        accepted = candidate
+    }
+    return accepted
+}
+
 private fun FrameReadRepository.Exact.toToolJson() = buildJsonObject {
     definitionId?.let { put("definition_id", it.value) }
     if (filters.isNotEmpty()) putJsonArray("filters") {
@@ -43,22 +66,39 @@ private fun FrameReadRepository.Exact.toToolJson() = buildJsonObject {
     }
 }
 
-private fun FrameReadRepository.Entry.toCard(exact: FrameReadRepository.Exact): JsonObject {
+private fun FrameReadRepository.Entry.toCard(
+    exact: FrameReadRepository.Exact?,
+    entityNames: Map<Entity.Id, String> = emptyMap(),
+): JsonObject {
     val values = frame.roleValues.flatMap { (role, items) -> items.map { role to it } }
-    val matchedRoles = exact.filters.map { filter ->
+    val matchedRoles = exact?.filters?.map { filter ->
         values.filter { (role, value) -> filter.matches(role, value) }.map { it.first.value }.distinct().also {
             check(it.isNotEmpty()) { "Exact search returned a Frame that does not match its filter" }
         }
     }
-    val (matching, rest) = values.partition { (role, value) -> exact.filters.any { it.matches(role, value) } }
-    val preview = (matching + rest).take(FRAME_CARD_VALUES).groupBy({ it.first }, { it.second })
+    val ordered = if (exact != null) {
+        val (matching, rest) = values.partition { (role, value) -> exact.filters.any { it.matches(role, value) } }
+        matching + rest
+    } else {
+        // Give distinct roles room in a context card before showing more values from the same role.
+        val (firstValues, rest) = values.partition { (role, value) -> frame.roleValues.getValue(role).first() == value }
+        firstValues + rest
+    }
+    val preview = ordered.take(FRAME_CARD_VALUES).groupBy({ it.first }, { it.second })
     return buildJsonObject {
         put("frame_id", frame.id.value)
         put("definition_id", definition.id.value)
         put("definition_name", definition.name)
         put("role_values_preview", preview.toRoleValuesToolJson())
         put("role_values_truncated", values.size > FRAME_CARD_VALUES)
-        put("matched_roles", JsonArray(matchedRoles.map { roles -> JsonArray(roles.map(::JsonPrimitive)) }))
+        if (matchedRoles != null) put("matched_roles", JsonArray(matchedRoles.map { roles -> JsonArray(roles.map(::JsonPrimitive)) }))
+        else {
+            put("definition_description", definition.description)
+            val visibleEntities = preview.values.flatten().filterIsInstance<Frame.RoleValue.EntityReference>().map { it.entityId }.distinct()
+            if (visibleEntities.isNotEmpty()) putJsonObject("entity_names") {
+                visibleEntities.forEach { put(it.value, entityNames.getValue(it)) }
+            }
+        }
     }
 }
 

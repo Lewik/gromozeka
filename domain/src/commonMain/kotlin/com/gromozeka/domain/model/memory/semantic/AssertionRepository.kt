@@ -9,7 +9,8 @@ interface AssertionRepository {
         namespace: MemoryNamespace,
         recording: Recording,
         actor: MemoryRevision.Actor,
-        embedder: AssertionSearchRepository.QuoteEmbedder,
+        quoteEmbedder: AssertionSearchRepository.QuoteEmbedder,
+        frameEmbedder: FrameSearchRepository.Embedder,
         validateEvidence: (Assertion.Evidence) -> Unit = {},
     ): WriteResult
 
@@ -21,7 +22,8 @@ interface AssertionRepository {
         namespace: MemoryNamespace,
         request: ChangeRequest,
         actor: MemoryRevision.Actor,
-        embedder: AssertionSearchRepository.QuoteEmbedder,
+        quoteEmbedder: AssertionSearchRepository.QuoteEmbedder,
+        frameEmbedder: FrameSearchRepository.Embedder,
         validateEvidence: (Assertion.Evidence) -> Unit = {},
     ): ChangeResult
 

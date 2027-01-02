@@ -174,6 +174,31 @@ internal class PostgresSemanticAssertionRecords(private val connection: Connecti
         }
     }
 
+    fun frameOf(snapshot: MemorySnapshot, id: Assertion.Id): Frame.Id = connection.prepareStatement("""
+        SELECT frame_id FROM semantic_memory_assertions WHERE namespace = ? AND assertion_id = ? AND created_in_revision <= ?
+    """.trimIndent()).use { statement ->
+        statement.setString(1, snapshot.namespace.value)
+        statement.setString(2, id.value)
+        statement.setLong(3, snapshot.revision)
+        statement.executeQuery().use { rows ->
+            check(rows.next()) { "An active Assertion must have a Frame" }
+            Frame.Id(rows.getString(1))
+        }
+    }
+
+    fun framePublishedByAssertion(snapshot: MemorySnapshot): Frame.Id? = connection.prepareStatement("""
+        SELECT frame_id FROM semantic_memory_assertions WHERE namespace = ? AND created_in_revision = ?
+        LIMIT 2
+    """.trimIndent()).use { statement ->
+        statement.setString(1, snapshot.namespace.value)
+        statement.setLong(2, snapshot.revision)
+        statement.executeQuery().use { rows ->
+            if (!rows.next()) null else Frame.Id(rows.getString(1)).also {
+                check(!rows.next()) { "A revision may publish at most one Assertion" }
+            }
+        }
+    }
+
     fun restoredByUndo(snapshot: MemorySnapshot): Assertion.Id? = connection.prepareStatement("""
         SELECT target_assertion_id FROM semantic_memory_assertion_changes WHERE namespace = ? AND created_in_revision = ?
         LIMIT 2

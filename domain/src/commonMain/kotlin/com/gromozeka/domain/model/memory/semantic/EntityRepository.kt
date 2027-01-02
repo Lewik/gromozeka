@@ -18,6 +18,7 @@ interface EntityRepository {
         id: Entity.Id,
         canonicalName: String,
         actor: MemoryRevision.Actor,
+        frameEmbedder: FrameSearchRepository.Embedder,
     ): WriteResult
 
     /** Select the bank snapshot and read the Entity from that same database view. */
@@ -28,7 +29,12 @@ interface EntityRepository {
 
     data class FindResult(val snapshot: MemorySnapshot, val entity: Entity.State?)
     data class SearchResult(val snapshot: MemorySnapshot, val matches: List<EntitySearchHit>)
-    data class WriteResult(val snapshot: MemorySnapshot, val entity: Entity.State, val changed: Boolean)
+    data class WriteResult(
+        val snapshot: MemorySnapshot,
+        val entity: Entity.State,
+        val changed: Boolean,
+        val warning: MemoryWriteWarning? = null,
+    )
 }
 
 data class EntitySearchHit(val entityId: Entity.Id, val canonicalName: String, val match: Match) {

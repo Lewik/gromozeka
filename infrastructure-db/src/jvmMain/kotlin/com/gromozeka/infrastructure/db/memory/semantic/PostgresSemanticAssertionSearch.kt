@@ -3,23 +3,21 @@ package com.gromozeka.infrastructure.db.memory.semantic
 import com.gromozeka.domain.model.memory.MemoryNamespace
 import com.gromozeka.domain.model.memory.semantic.Assertion
 import com.gromozeka.domain.model.memory.semantic.AssertionSearchRepository
+import com.gromozeka.domain.model.memory.semantic.MemoryEmbedding
 import com.gromozeka.domain.model.memory.semantic.MemorySnapshot
 import java.sql.Connection
 import java.sql.PreparedStatement
 
 internal class PostgresSemanticAssertionSearch(private val connection: Connection, private val namespace: MemoryNamespace) {
-    private data class Bank(val generation: Long, val model: AssertionSearchRepository.Model) {
-        init { check(generation > 0) { "Invalid Assertion search generation" } }
-        val partition get() = "semantic_assertion_vectors_g$generation"
-    }
+    private val generation = PostgresSemanticSearchGeneration(connection, namespace, PostgresSemanticSearchGeneration.Index.ASSERTION)
 
     fun search(
         snapshot: MemorySnapshot,
-        model: AssertionSearchRepository.Model,
+        model: MemoryEmbedding.Model,
         query: List<Float>,
     ): AssertionSearchRepository.Result {
         model.requireVector(query)
-        val bank = findBank()?.takeIf { it.model == model }
+        val bank = generation.current()?.takeIf { it.model == model }
         if (bank == null) return AssertionSearchRepository.Result(snapshot, emptyList(), !hasItems())
         val ids = connection.prepareStatement("""
             SELECT assertion_id FROM semantic_memory_assertion_search_vectors
@@ -37,13 +35,9 @@ internal class PostgresSemanticAssertionSearch(private val connection: Connectio
         return AssertionSearchRepository.Result(snapshot, assertions, !hasMissingVectors(bank.generation))
     }
 
-    fun generationForWrite(model: AssertionSearchRepository.Model): Long {
-        val bank = findBank() ?: rotate(null, model)
-        check(bank.model == model) { "Assertion search uses another embedding model; run memory_assertion_reindex for this project" }
-        return bank.generation
-    }
+    fun generationForWrite(model: MemoryEmbedding.Model): Long = generation.forWrite(model)
 
-    fun add(assertionId: Assertion.Id, generation: Long, embedding: AssertionSearchRepository.Embedding) {
+    fun add(assertionId: Assertion.Id, generation: Long, embedding: MemoryEmbedding) {
         connection.prepareStatement("""
             WITH active AS (
                 INSERT INTO semantic_memory_assertion_search_items (namespace, assertion_id, indexed_generation)
@@ -71,8 +65,8 @@ internal class PostgresSemanticAssertionSearch(private val connection: Connectio
         }
     }
 
-    fun prepareReindexBatch(model: AssertionSearchRepository.Model): AssertionSearchRepository.ReindexBatch {
-        val current = findBank()
+    fun prepareReindexBatch(model: MemoryEmbedding.Model): AssertionSearchRepository.ReindexBatch {
+        val current = generation.current()
         val indexedBefore = current?.takeIf { it.model == model }?.generation ?: Long.MAX_VALUE
         val excerpts = connection.prepareStatement("""
             WITH missing AS MATERIALIZED (
@@ -110,12 +104,12 @@ internal class PostgresSemanticAssertionSearch(private val connection: Connectio
         require(batch.namespace == namespace && batch.excerpts.size <= AssertionSearchRepository.REINDEX_BATCH_SIZE &&
             batch.excerpts.size == vectors.size) { "Invalid Assertion reindex batch" }
         vectors.forEach(batch.model::requireVector)
-        val current = findBank()
+        val current = generation.current()
         check(current?.generation == batch.expectedGeneration) { "Assertion search index changed; start the reindex batch again" }
         if (current == null && batch.excerpts.isEmpty()) {
             return AssertionSearchRepository.ReindexResult(indexed = 0, indexComplete = !hasItems())
         }
-        val bank = current?.takeIf { it.model == batch.model } ?: rotate(current, batch.model)
+        val bank = current?.takeIf { it.model == batch.model } ?: generation.rotate(current, batch.model)
         val indexed = connection.prepareStatement("""
             WITH ready AS (
                 UPDATE semantic_memory_assertion_search_items SET indexed_generation = ?
@@ -139,57 +133,6 @@ internal class PostgresSemanticAssertionSearch(private val connection: Connectio
         return AssertionSearchRepository.ReindexResult(indexed, !hasMissingVectors(bank.generation))
     }
 
-    private fun rotate(current: Bank?, model: AssertionSearchRepository.Model): Bank {
-        connection.createStatement().use {
-            // Mutations touch search items before their vectors. Keep the same lock order for partition DDL.
-            it.execute("LOCK TABLE ONLY semantic_memory_assertion_search_items IN SHARE ROW EXCLUSIVE MODE")
-            it.execute("LOCK TABLE ONLY semantic_memory_assertion_search_vectors IN ACCESS EXCLUSIVE MODE")
-        }
-        if (current != null) {
-            connection.createStatement().use { it.execute("DROP TABLE ${current.partition}") }
-            connection.prepareStatement("DELETE FROM semantic_memory_assertion_search_banks WHERE namespace = ?").use {
-                it.setString(1, namespace.value)
-                check(it.executeUpdate() == 1) { "Assertion search bank disappeared" }
-            }
-        }
-        val generation = connection.prepareStatement("""
-            INSERT INTO semantic_memory_assertion_search_banks
-                (namespace, configuration_id, connection_id, provider_model_id, dimensions)
-            VALUES (?, ?, ?, ?, ?) RETURNING generation
-        """.trimIndent()).use { statement ->
-            statement.setString(1, namespace.value)
-            statement.setString(2, model.configurationId)
-            statement.setString(3, model.connectionId)
-            statement.setString(4, model.providerModelId)
-            statement.setInt(5, model.dimensions)
-            statement.executeQuery().use { rows -> check(rows.next()); rows.getLong(1) }
-        }
-        val bank = Bank(generation, model)
-        // Only the requested bank and model generation should participate in nearest-neighbor ranking.
-        connection.createStatement().use { statement ->
-            statement.execute("""
-                CREATE TABLE ${bank.partition} PARTITION OF semantic_memory_assertion_search_vectors
-                FOR VALUES IN (${bank.generation})
-            """.trimIndent())
-            statement.execute("""
-                CREATE INDEX ON ${bank.partition} USING hnsw ((embedding::halfvec(${model.dimensions})) halfvec_cosine_ops)
-            """.trimIndent())
-        }
-        return bank
-    }
-
-    private fun findBank(): Bank? = connection.prepareStatement("""
-        SELECT generation, configuration_id, connection_id, provider_model_id, dimensions
-        FROM semantic_memory_assertion_search_banks WHERE namespace = ?
-    """.trimIndent()).use { statement ->
-        statement.setString(1, namespace.value)
-        statement.executeQuery().use { rows ->
-            if (!rows.next()) null else Bank(rows.getLong(1), AssertionSearchRepository.Model(
-                rows.getString(2), rows.getString(3), rows.getString(4), rows.getInt(5),
-            ))
-        }
-    }
-
     private fun hasItems(): Boolean = exists("""
         SELECT EXISTS (SELECT 1 FROM semantic_memory_assertion_search_items WHERE namespace = ?)
     """.trimIndent()) { it.setString(1, namespace.value) }
@@ -210,4 +153,4 @@ internal class PostgresSemanticAssertionSearch(private val connection: Connectio
     }
 }
 
-private fun List<Float>.asHalfvec(): String = joinToString(prefix = "[", postfix = "]")
+internal fun List<Float>.asHalfvec(): String = joinToString(prefix = "[", postfix = "]")
