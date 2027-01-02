@@ -8,7 +8,9 @@ import com.gromozeka.domain.model.AgentDefinition
 import com.gromozeka.domain.model.Project
 import com.gromozeka.domain.model.User
 import com.gromozeka.domain.model.safeToolOutputText
+import com.gromozeka.domain.model.memory.semantic.FrameSearchRepository
 import com.gromozeka.domain.model.memory.semantic.MemoryRevision
+import com.gromozeka.domain.model.memory.semantic.MemoryWriteWarning
 import com.gromozeka.domain.tool.AiToolAccessPolicy
 import com.gromozeka.domain.tool.AiToolCallResult
 import com.gromozeka.domain.tool.AiToolCallback
@@ -27,7 +29,7 @@ val semanticMemoryToolNames = setOf(
     MEMORY_ENTITY_CREATE_TOOL_NAME, MEMORY_ENTITY_GET_TOOL_NAME, MEMORY_ENTITY_SEARCH_TOOL_NAME, MEMORY_ENTITY_RENAME_TOOL_NAME,
     MEMORY_ASSERTION_RECORD_TOOL_NAME, MEMORY_ASSERTION_CHANGE_TOOL_NAME, MEMORY_ASSERTION_LIST_TOOL_NAME,
     MEMORY_ASSERTION_SEARCH_TOOL_NAME, MEMORY_ASSERTION_REINDEX_TOOL_NAME,
-    MEMORY_FRAME_SEARCH_TOOL_NAME, MEMORY_FRAME_GET_TOOL_NAME,
+    MEMORY_FRAME_SEARCH_TOOL_NAME, MEMORY_FRAME_GET_TOOL_NAME, MEMORY_FRAME_REINDEX_TOOL_NAME,
     MEMORY_REVISION_UNDO_TOOL_NAME,
 )
 
@@ -63,6 +65,12 @@ abstract class SemanticMemoryToolCallback : AiToolCallback {
     }
 
     protected abstract suspend fun invoke(toolInput: String, caller: SemanticMemoryCaller): JsonObject
+}
+
+internal fun MemoryWriteWarning.toToolText(): String = when (this) {
+    MemoryWriteWarning.FRAME_EMBEDDINGS_NOT_UPDATED ->
+        "More than ${FrameSearchRepository.RENAME_EMBEDDING_LIMIT} active Frames reference this Entity. " +
+            "Their embeddings were not updated; context search may miss them under the current name."
 }
 
 internal val semanticMemoryEntityIdSchema = semanticMemoryStringSchema(Entity.MAX_ENTITY_ID_LENGTH, "Stable Entity ID returned by memory tools.")

@@ -3,6 +3,7 @@ package com.gromozeka.application.service.memory.semantic
 import com.gromozeka.domain.model.ProjectPermission
 import com.gromozeka.domain.model.memory.semantic.Entity
 import com.gromozeka.domain.model.memory.semantic.EntityRepository
+import com.gromozeka.domain.model.memory.semantic.FrameSearchRepository
 import com.gromozeka.domain.model.memory.semantic.MemorySnapshot
 import com.gromozeka.domain.model.memory.semantic.entityNameKey
 import com.gromozeka.domain.service.ProjectAccessService
@@ -13,6 +14,7 @@ import org.springframework.stereotype.Service
 class EntityApplicationService(
     private val entities: EntityRepository,
     private val projects: ProjectAccessService,
+    private val frames: FrameSearchRepository.Embedder,
 ) {
     suspend fun create(caller: SemanticMemoryCaller, canonicalName: String, aliases: List<String>): EntityRepository.WriteResult {
         val namespace = caller.bank(projects, ProjectPermission.WRITE)
@@ -28,7 +30,7 @@ class EntityApplicationService(
     suspend fun rename(caller: SemanticMemoryCaller, id: Entity.Id, canonicalName: String): EntityRepository.WriteResult {
         val namespace = caller.bank(projects, ProjectPermission.WRITE)
         Entity.requireValidName(canonicalName)
-        return entities.rename(namespace, id, canonicalName, caller.actor)
+        return entities.rename(namespace, id, canonicalName, caller.actor, frames)
     }
 
     suspend fun find(caller: SemanticMemoryCaller, id: Entity.Id, selection: MemorySnapshot.Selection): EntityRepository.FindResult =

@@ -2,6 +2,7 @@ package com.gromozeka.application.service.memory
 
 import com.gromozeka.application.service.memory.semantic.MemoryRevisionUndoService
 import com.gromozeka.application.service.memory.semantic.SemanticMemoryCaller
+import com.gromozeka.domain.model.memory.semantic.FrameSearchRepository
 import com.gromozeka.domain.tool.AiToolAnnotations
 import com.gromozeka.domain.tool.AiToolDefinition
 import kotlinx.serialization.json.JsonObject
@@ -18,7 +19,7 @@ const val MEMORY_REVISION_UNDO_TOOL_NAME = "memory_revision_undo"
 class MemoryRevisionUndoToolCallback(private val revisions: MemoryRevisionUndoService) : SemanticMemoryToolCallback() {
     override val definition = AiToolDefinition(
         name = MEMORY_REVISION_UNDO_TOOL_NAME,
-        description = "Destructive and irreversible. Permanently remove the effects of the latest live revision from the selected project memory bank. There is no redo. Use only in an emergency when the user directly asks for this Undo after a mistaken write. Never call it on your own initiative. Do not use it for ordinary corrections or retractions. If Undo restores an Assertion, its quote must be embedded before Undo can publish.",
+        description = "Destructive and irreversible. Permanently remove the effects of the latest live revision from the selected project memory bank. There is no redo. Use only in an emergency when the user directly asks for this Undo after a mistaken write. Never call it on your own initiative. Do not use it for ordinary corrections or retractions. If Undo restores an Assertion or a previous Entity name, relevant search vectors are prepared before publication. Undo of a name change affecting more than ${FrameSearchRepository.RENAME_EMBEDDING_LIMIT} active Frames leaves their vectors unchanged and returns a warning.",
         inputSchema = semanticMemoryToolSchema(listOf("expected_revision")) {
             putJsonObject("expected_revision") {
                 put("type", "integer")
@@ -42,6 +43,7 @@ class MemoryRevisionUndoToolCallback(private val revisions: MemoryRevisionUndoSe
             put("status", "undone")
             put("undone_revision", result.undoneRevision)
             put("revision", result.snapshot.revision)
+            result.warning?.let { put("warning", it.toToolText()) }
         }
     }
 }

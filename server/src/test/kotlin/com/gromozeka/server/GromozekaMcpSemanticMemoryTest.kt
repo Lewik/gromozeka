@@ -9,6 +9,7 @@ import com.gromozeka.application.service.memory.*
 import com.gromozeka.application.service.memory.semantic.AssertionApplicationService
 import com.gromozeka.application.service.memory.semantic.EntityApplicationService
 import com.gromozeka.application.service.memory.semantic.FrameReadApplicationService
+import com.gromozeka.application.service.memory.semantic.FrameSearchApplicationService
 import com.gromozeka.application.service.memory.semantic.MemoryRevisionUndoService
 import com.gromozeka.domain.model.AuthenticatedUser
 import com.gromozeka.domain.model.ProjectPermission
@@ -28,6 +29,7 @@ import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post
 
 class GromozekaMcpSemanticMemoryTest {
     private val embedder = AssertionSearchRepository.QuoteEmbedder { error("Unexpected model call") }
+    private val frameEmbedder = FrameSearchRepository.Embedder { error("Unexpected Frame embedding") }
 
     @Test
     fun `only manual semantic memory tools are listed and require a project`() = runBlocking<Unit> {
@@ -50,7 +52,7 @@ class GromozekaMcpSemanticMemoryTest {
         val actor = MemoryRevision.Actor(fixture.user.id)
         val id = Entity.Id("entity:atlas")
         val state = Entity.State(Entity(namespace, id, 1), "Orion", emptySet(), 2, fixture.now)
-        Mockito.`when`(repository.rename(namespace, id, "Orion", actor))
+        Mockito.`when`(repository.rename(namespace, id, "Orion", actor, frameEmbedder))
             .thenReturn(EntityRepository.WriteResult(MemorySnapshot(namespace, 2), state, changed = true))
 
         val token = "memory-test-session"
@@ -78,7 +80,7 @@ class GromozekaMcpSemanticMemoryTest {
             assertEquals(JsonPrimitive(2), result.getValue("structuredContent").jsonObject["revision"])
         }
         Mockito.verify(fixture.projects).requirePermission(fixture.user.id, fixture.project.id, ProjectPermission.WRITE)
-        Mockito.verify(repository).rename(namespace, id, "Orion", actor)
+        Mockito.verify(repository).rename(namespace, id, "Orion", actor, frameEmbedder)
     }
 
     @Test
@@ -246,11 +248,11 @@ class GromozekaMcpSemanticMemoryTest {
         val namespace = MemoryNamespace.forProject(fixture.project.id)
         val expected = MemorySnapshot(namespace, 7)
         val actor = MemoryRevision.Actor(fixture.user.id)
-        Mockito.`when`(undo.undo(expected, actor, embedder)).thenReturn(MemoryRevision.UndoResult(7, MemorySnapshot(namespace, 6)))
+        Mockito.`when`(undo.undo(expected, actor, embedder, frameEmbedder)).thenReturn(MemoryRevision.UndoResult(7, MemorySnapshot(namespace, 6)))
         val result = fixture.call(MEMORY_REVISION_UNDO_TOOL_NAME, input)
         assertFalse(result.isError, result.renderText())
         assertEquals(JsonPrimitive(6), result.structuredContent?.get("revision"))
-        Mockito.verify(undo).undo(expected, actor, embedder)
+        Mockito.verify(undo).undo(expected, actor, embedder, frameEmbedder)
     }
 
     @Test
@@ -275,15 +277,17 @@ class GromozekaMcpSemanticMemoryTest {
         var callbacks = emptyList<AiToolCallback>()
         val fixture = UnifiedMcpTestFixture(object : AiToolProvider { override fun getTools() = callbacks }).initialize()
         val repository = UnifiedMcpTestFixture.mock<EntityRepository>()
-        val service = EntityApplicationService(repository, fixture.projects)
-        val assertionService = AssertionApplicationService(assertions, fixture.projects, embedder)
+        val service = EntityApplicationService(repository, fixture.projects, frameEmbedder)
+        val assertionService = AssertionApplicationService(assertions, fixture.projects, embedder, frameEmbedder)
         val frameService = FrameReadApplicationService(frames, fixture.projects)
+        val contextSearch = UnifiedMcpTestFixture.mock<FrameSearchApplicationService>()
         callbacks = listOf(MemoryEntityCreateToolCallback(service), MemoryEntityGetToolCallback(service),
             MemoryEntitySearchToolCallback(service), MemoryEntityRenameToolCallback(service),
             MemoryAssertionRecordToolCallback(assertionService), MemoryAssertionChangeToolCallback(assertionService),
             MemoryAssertionListToolCallback(assertionService),
-            MemoryFrameSearchToolCallback(frameService), MemoryFrameGetToolCallback(frameService),
-            MemoryRevisionUndoToolCallback(MemoryRevisionUndoService(undo, fixture.projects, embedder)),
+            MemoryFrameSearchToolCallback(frameService, contextSearch), MemoryFrameGetToolCallback(frameService),
+            MemoryFrameReindexToolCallback(contextSearch),
+            MemoryRevisionUndoToolCallback(MemoryRevisionUndoService(undo, fixture.projects, embedder, frameEmbedder)),
             mcpTestTool("memory_remember"), mcpTestTool("memory_maintenance"))
         return fixture to repository
     }

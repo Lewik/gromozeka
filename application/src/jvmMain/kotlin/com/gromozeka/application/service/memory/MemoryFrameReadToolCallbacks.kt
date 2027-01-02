@@ -1,11 +1,13 @@
 package com.gromozeka.application.service.memory
 
 import com.gromozeka.application.service.memory.semantic.FrameReadApplicationService
+import com.gromozeka.application.service.memory.semantic.FrameSearchApplicationService
 import com.gromozeka.application.service.memory.semantic.SemanticMemoryCaller
 import com.gromozeka.domain.model.Project
 import com.gromozeka.domain.model.memory.semantic.Frame
 import com.gromozeka.domain.model.memory.semantic.FrameDefinition
 import com.gromozeka.domain.model.memory.semantic.FrameReadRepository
+import com.gromozeka.domain.model.memory.semantic.FrameSearchRepository
 import com.gromozeka.domain.model.memory.semantic.MEMORY_RECORD_ID_MAX_LENGTH
 import com.gromozeka.domain.model.memory.semantic.MemorySnapshot
 import com.gromozeka.domain.tool.AiToolAnnotations
@@ -19,37 +21,55 @@ const val MEMORY_FRAME_SEARCH_TOOL_NAME = "memory_frame_search"
 const val MEMORY_FRAME_GET_TOOL_NAME = "memory_frame_get"
 
 @Component
-class MemoryFrameSearchToolCallback(private val frames: FrameReadApplicationService) : SemanticMemoryToolCallback() {
+class MemoryFrameSearchToolCallback(
+    private val frames: FrameReadApplicationService,
+    private val contextSearch: FrameSearchApplicationService,
+) : SemanticMemoryToolCallback() {
     override val definition = AiToolDefinition(
         name = MEMORY_FRAME_SEARCH_TOOL_NAME,
-        description = "Find Frames with active Assertions in the selected project by exact typed role values or definition ID. A value can match any role if you omit role_id. All filters must match the same Frame. Returns one card per Frame, not quotes. Use revision or known_at for a historical snapshot. To continue, pass next_cursor as cursor instead of exact and snapshot selectors. Read chosen Frames with memory_frame_get on the returned revision. No model call.",
+        description = "Find Frames with active Assertions in the selected project. Pass context as a short text fragment to enrich, " +
+            "for example 'Atlas staging: connection parameters and deployment restrictions'. This uses the embedding model, " +
+            "returns up to 10 cards at the latest revision, and cannot be combined with exact, cursor, revision or known_at. " +
+            "Use exact for typed values or a definition ID without any model call. Omit role_id to match a value in any role. " +
+            "All filters must match the same Frame. Exact search accepts revision or known_at; pass next_cursor as cursor " +
+            "instead of exact and snapshot selectors. No quotes or generated answer; read chosen IDs with memory_frame_get on the returned revision.",
         inputSchema = semanticMemoryToolSchema(emptyList(), snapshot = true) {
+            put("context", semanticMemoryStringSchema(FrameSearchApplicationService.MAX_CONTEXT_LENGTH,
+                "Short text to enrich with related Frames, not an instruction. Latest revision only, no cursor."))
             put("exact", frameExactSchema)
             put("cursor", frameCursorSchema)
             putJsonObject("limit") {
                 put("type", "integer")
                 put("minimum", 1)
                 put("maximum", FrameReadApplicationService.MAX_SEARCH_LIMIT)
-                put("default", FrameReadApplicationService.DEFAULT_SEARCH_LIMIT)
+                put("description", "Exact: default 20, max 50. Context: default and max 10, no continuation.")
             }
         },
         annotations = AiToolAnnotations(readOnlyHint = true),
     )
 
     override suspend fun invoke(toolInput: String, caller: SemanticMemoryCaller): JsonObject {
-        val input = decodeMemoryToolInput("Frame search", "expected exact filters or a continuation cursor") {
+        val input = decodeMemoryToolInput("Frame search", "expected context, exact filters or a continuation cursor") {
             decodeFromString<SearchInput>(toolInput)
         }
+        input.context?.let { context ->
+            require(input.exact == null && input.cursor == null && input.revision == null && input.knownAt == null) {
+                "Use context without exact, cursor, revision or known_at"
+            }
+            return frameContextJson(contextSearch.enrich(caller, context, input.limit ?: FrameSearchRepository.CANDIDATE_LIMIT))
+        }
         val selection = frameSnapshot(input.revision, input.knownAt)
-        val result = frames.search(caller, input.exact?.toExact(), selection, input.limit, input.cursor?.toCursor())
-        return framePageJson(caller.projectId, input.limit, result)
+        val limit = input.limit ?: FrameReadApplicationService.DEFAULT_SEARCH_LIMIT
+        val result = frames.search(caller, input.exact?.toExact(), selection, limit, input.cursor?.toCursor())
+        return framePageJson(caller.projectId, limit, result)
     }
 
     @Serializable
     private data class SearchInput(
+        val context: String? = null,
         val exact: FrameExactInput? = null,
         val cursor: CursorInput? = null,
-        val limit: Int = FrameReadApplicationService.DEFAULT_SEARCH_LIMIT,
+        val limit: Int? = null,
         val revision: Long? = null,
         @SerialName("known_at") val knownAt: String? = null,
     )
